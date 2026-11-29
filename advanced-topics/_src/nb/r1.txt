@@ -1,0 +1,988 @@
+##MD
+# 进阶专题 04：DeepSeek-R1 推理强化学习
+
+> 论文：*DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning*，arXiv 2501.12948（v1 2025-01-22；v2 2026-01-04 修订，v2 发表于 Nature 645, 633–638 (2025)）。两个版本的数字有出入，本章引用时都写明 v1 / v2。
+
+**本章目标**
+
+1. 说清楚 R1 的核心主张：**不给人工写的推理轨迹，只靠「答案对不对」的规则奖励做大规模 RL，模型就会自己学会长推理**（R1-Zero）。
+2. 会写 R1 用到的全部「零件」：GRPO 损失、k3 KL 估计、规则奖励（格式 + 准确率）、语言一致性奖励、拒绝采样。
+3. 在 CPU 上几分钟跑完一个**玩具 R1-Zero**：从一个「base」小模型出发，只用规则奖励做 GRPO，画出奖励、格式正确率、准确率、回答长度的曲线，并如实解读。
+4. 理解 R1 完整的四阶段流程、蒸馏为什么比「小模型直接 RL」好、PRM / MCTS 为什么没成功。
+
+**前置知识**
+
+- MiniMind 第 6 章（`minimind-tutorial/06_强化学习_PPO_GRPO.ipynb`）：策略梯度、基线、PPO 的 ratio/clip、GAE、GRPO 的组内优势、k1/k2/k3。本章 2 节只复习一页，**不重复推导**。
+- MiniMind 第 3 章 SFT（交叉熵只算 assistant 部分）：本章 5、6、7 节的预训练、冷启动、蒸馏都是同一个 SFT 循环。
+- `agent-posttraining-tutorial`：用 GRPO 训练带记忆的 agent，和本章的规则奖励是同一类「可验证奖励（RLVR）」。
+- 前面 3 个进阶专题（MLA、MoE、MTP）拼出来的 DeepSeek-V3-Base 就是 R1 的起点。
+
+| 节 | 内容 | 代码 / 实验 |
+|---|---|---|
+| 1 | 背景：测试时扩展，R1 的主张 | 论文关键数字 |
+| 2 | GRPO 复习（一页） | `grpo_loss`、k3 KL，和手算对比 |
+| 3 | R1-Zero：模板 + 规则奖励 | `format_reward` / `accuracy_reward` + 单元测试，练习 1 |
+| 4 | aha moment、长度增长、可读性问题 | 论文现象 |
+| 5 | **玩具 R1-Zero 实验（核心）** | 奇偶校验任务 + 小 Transformer + GRPO，**动画** |
+| 6 | R1 四阶段流程 | 冷启动 → 带语言一致性奖励的 RL → 拒绝采样，练习 2 |
+| 7 | 蒸馏 vs 小模型直接 RL | 论文表 5/表 6 + 玩具对比 |
+| 8 | 失败的尝试：PRM、MCTS | |
+| 9 | 真实规模：R1-Zero 一次 RL 要算多少 | 可复现的估算代码 |
+| 10 | 面试题、延伸阅读 | |
+
+**符号约定**（和 R1 论文 / DeepSeekMath 一致）
+
+```text
+q            一道题（prompt）
+o_1..o_G     对同一道题采样的 G 个输出（output），G = 组大小
+r_i          第 i 个输出的标量奖励（规则判分）
+A_i          第 i 个输出的优势，组内标准化后的 r_i；同一输出的每个 token 共享
+π_θ / π_old / π_ref   当前策略 / 采样时的策略 / 参考策略（冻结）
+ε, β         clip 范围、KL 系数
+logp         [N, R]  每个回答 token 的 log 概率（N = 回答条数，R = 回答长度）
+mask         [N, R]  1 = 有效回答 token（到第一个 <eos> 为止，含 <eos>）
+```
+
+##CODE
+import sys, os; sys.path.insert(0, ".")
+from adv_utils import setup_plot, check, exercise, show_anim
+import math, time, random, re, copy
+from fractions import Fraction
+import torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt, numpy as np
+# 共享 4 核 CPU 上实测：本章这种极小模型用 1 个线程比 2 个线程快约 3 倍（线程间同步开销 > 计算量）。
+# 自己的机器上可以改成 2 或 4。
+torch.set_num_threads(1)
+setup_plot(); torch.manual_seed(0); random.seed(0)
+T_START = time.time()
+print(f"torch {torch.__version__}，线程数 {torch.get_num_threads()}")
+
+##MD
+---
+## 1. 背景：测试时扩展与 R1 的主张
+
+**测试时扩展（test-time scaling）**：2024 年 OpenAI o1 展示了一个现象——让模型在回答前「多想一会儿」（生成更长的思维链），推理题的正确率会随思考长度持续上升。于是问题变成：**怎么让模型学会长而有效的思考？**
+
+常见的思路是先收集大量人工写的推理过程做 SFT，或者训练过程奖励模型（PRM）一步步打分、做 MCTS 搜索。R1 的回答更激进：
+
+> **R1-Zero 的主张**：直接从 DeepSeek-V3-Base 出发，不做任何 SFT，只用规则判分（答案对不对 + 格式对不对）做大规模 GRPO，模型就会**自己**学出越来越长的推理、反思、验证。
+
+论文里的关键数字（AIME 2024 pass@1，数学竞赛题）：
+
+| 模型 | AIME 2024 pass@1 | 出处 |
+|---|---|---|
+| DeepSeek-R1-Zero，RL 开始前 | 15.6% | v1、v2 |
+| DeepSeek-R1-Zero，RL 结束 | 71.0%（v1） / 77.9%（v2） | v1 图 2 / v2 |
+| DeepSeek-R1-Zero，多数投票 | cons@64 = 86.7%（v1）；自洽解码 86.7%（v2） | |
+| DeepSeek-R1 | 79.8（MATH-500 97.3） | v1 表 4 |
+| OpenAI-o1-1217 | 79.2（MATH-500 96.4） | v1 表 4 |
+
+R1-Zero 推理很强但**可读性差、语言混杂**（中英文混着想），所以正式的 DeepSeek-R1 又加了冷启动 SFT、语言一致性奖励等阶段（第 6 节）。R1 和 V3 一样是 MoE：总参数 671B、每 token 激活 37B（v1 表 4）。
+
+##MD
+---
+## 2. GRPO 复习（一页）
+
+第 6 章已经推过一遍，这里只把 R1 用的形式摆出来。R1 v2 的式 1–3（出自 DeepSeekMath，arXiv 2402.03300，4.1.1 节式 3–4）：
+
+$$\mathcal J_{GRPO}(\theta)=\mathbb E_{q,\{o_i\}_{i=1}^G\sim\pi_{\theta_{old}}}\frac1G\sum_{i=1}^G\Big(\min\Big(\frac{\pi_\theta(o_i|q)}{\pi_{\theta_{old}}(o_i|q)}A_i,\ \mathrm{clip}\Big(\frac{\pi_\theta(o_i|q)}{\pi_{\theta_{old}}(o_i|q)},1-\varepsilon,1+\varepsilon\Big)A_i\Big)-\beta\,\mathbb D_{KL}(\pi_\theta\|\pi_{ref})\Big)$$
+
+$$\mathbb D_{KL}(\pi_\theta\|\pi_{ref})=\frac{\pi_{ref}(o_i|q)}{\pi_\theta(o_i|q)}-\log\frac{\pi_{ref}(o_i|q)}{\pi_\theta(o_i|q)}-1,\qquad A_i=\frac{r_i-\mathrm{mean}(\{r_1,\dots,r_G\})}{\mathrm{std}(\{r_1,\dots,r_G\})}$$
+
+- R1 论文为了简洁把 ratio 写在**整条输出** $o_i$ 上；DeepSeekMath 的原式（以及几乎所有实现）是**逐 token** 的：ratio 用 $\pi_\theta(o_{i,t}|q,o_{i,<t})/\pi_{old}(o_{i,t}|q,o_{i,<t})$，KL 也逐 token 算，再在每条输出内按 $1/|o_i|$ 平均。下面的实现用逐 token 形式。
+- **去掉 critic 的意义**：PPO 要训练一个和策略一样大的价值网络（还带一份优化器状态），而 LLM 的奖励本来只在结尾给一次，逐 token 的价值很难估准。GRPO 用「同一道题 G 个回答的平均奖励」当基线，省掉 critic；代价是每道题要采样 G 次（R1-Zero 用 G = 16，v2）。
+- KL 用的是 **k3 估计**（第 6 章 6.3 节）：$x-\log x-1\ge 0$，$x=\pi_{ref}/\pi_\theta$，在 $\pi_\theta$ 的样本上期望等于真实 KL。
+- R1-Zero 的超参（v2）：学习率 3e-6、KL 系数 β = 0.001、每题 G = 16。
+
+##CODE
+def group_advantage(r, G, eps=1e-4):
+    """r: [N*G] 一维奖励，同一道题的 G 个回答相邻（repeat_interleave 的顺序）。返回 [N*G] 优势。"""
+    g = r.view(-1, G)                                            # [N, G]：一行 = 一道题的一组
+    mean = g.mean(1, keepdim=True)                               # 组内均值 = 基线
+    std = g.std(1, unbiased=False, keepdim=True)                 # 组内标准差（除以 G；论文没说用哪种，MiniMind 用 unbiased=False）
+    return ((g - mean) / (std + eps)).view(-1)                   # 全组奖励相同 → std=0 → 优势全为 0
+
+def k3_kl(logp, ref_logp):
+    """逐 token 的 k3 估计：x - log x - 1，x = π_ref / π_θ。"""
+    log_x = ref_logp - logp
+    return torch.exp(log_x) - log_x - 1
+
+def grpo_loss(logp, old_logp, ref_logp, adv, mask, eps=0.2, beta=0.04):
+    """
+    logp     [N, R]  当前策略 π_θ 下每个回答 token 的 log 概率（带梯度）
+    old_logp [N, R]  采样时 π_old 的 log 概率（no_grad）
+    ref_logp [N, R]  参考策略 π_ref 的 log 概率（no_grad）
+    adv      [N]     每条回答一个优势，广播到它的所有 token
+    mask     [N, R]  1 = 有效 token
+    返回：标量 loss（要最小化，所以是 -J），以及两个监控量
+    """
+    ratio = torch.exp(logp - old_logp)                           # 逐 token 重要性采样比
+    A = adv[:, None]                                             # [N, 1] → 广播到 [N, R]
+    surr = torch.min(ratio * A, torch.clamp(ratio, 1 - eps, 1 + eps) * A)   # PPO 式悲观裁剪
+    kl = k3_kl(logp, ref_logp)                                   # [N, R]
+    per_tok = -(surr - beta * kl)                                # 每个 token 的 loss
+    per_seq = (per_tok * mask).sum(1) / mask.sum(1).clamp(min=1) # 1/|o_i| Σ_t：每条回答内按 token 平均
+    stats = {"kl": ((kl * mask).sum() / mask.sum()).item(),
+             "clip_frac": ((((ratio - 1).abs() > eps).float() * mask).sum() / mask.sum()).item()}
+    return per_seq.mean(), stats                                 # 再对 N 条回答平均（1/G Σ_i）
+
+print("已定义：group_advantage, k3_kl, grpo_loss")
+
+##MD
+**数值检查**：用一个 2 道题 × G=3 的小张量，把上面的向量化实现和「逐条、逐 token 写 for 循环」的朴素实现对比；再检查优势的手算值和 k3 估计的无偏性。
+
+##CODE
+torch.manual_seed(1)
+G, N, R = 3, 6, 4                                   # 2 道题 × 3 个回答，回答最长 4 个 token
+r = torch.tensor([2., 1., 0., 1., 1., 1.])          # 第二道题三个回答奖励相同
+adv = group_advantage(r, G)
+# 手算第一组：mean = 1，std(除以 3) = sqrt(2/3) = 0.8165 → A = [1.2247, 0, -1.2247]；第二组 std = 0 → A = 0
+check("组内优势（手算）", adv, torch.tensor([1.2247, 0., -1.2247, 0., 0., 0.]), atol=1e-3)
+
+logp = (torch.randn(N, R) * 0.5 - 1.0).requires_grad_()
+old = (logp + torch.randn(N, R) * 0.3).detach()      # π_old 和 π_θ 有点差距，让 clip 起作用
+ref = (logp + torch.randn(N, R) * 0.2).detach()
+mask = torch.tensor([[1, 1, 1, 1], [1, 1, 0, 0], [1, 1, 1, 0], [1, 0, 0, 0], [1, 1, 1, 1], [1, 1, 0, 0]]).float()
+loss, st = grpo_loss(logp, old, ref, adv, mask, eps=0.2, beta=0.04)
+
+def grpo_loss_naive(logp, old, ref, adv, mask, eps, beta):
+    tot = 0.0
+    for i in range(logp.size(0)):                    # 每条回答
+        s, n = 0.0, 0
+        for t in range(logp.size(1)):                # 每个 token
+            if mask[i, t] == 0: continue
+            ratio = math.exp(logp[i, t].item() - old[i, t].item())
+            obj = min(ratio * adv[i].item(), max(1 - eps, min(1 + eps, ratio)) * adv[i].item())
+            x = math.exp(ref[i, t].item() - logp[i, t].item())
+            s += -(obj - beta * (x - math.log(x) - 1)); n += 1
+        tot += s / n
+    return tot / logp.size(0)
+check("grpo_loss vs 朴素循环", loss, torch.tensor(grpo_loss_naive(logp, old, ref, adv, mask, 0.2, 0.04)))
+print(f"clip 比例 = {st['clip_frac']:.2f}，平均 k3 KL = {st['kl']:.4f}")
+
+# 梯度方向：第一组第一个回答优势为正 → loss 对它的 logp 的梯度应为负（最小化 loss 会提高它的概率）
+loss.backward()
+print("回答 0（A>0）各 token 的 ∂loss/∂logp：", [round(v, 3) for v in logp.grad[0].tolist()])
+print("回答 2（A<0）各 token 的 ∂loss/∂logp：", [round(v, 3) for v in logp.grad[2][:3].tolist()])
+
+# k3 无偏性：从 π_θ 采样，k3 的均值 ≈ 精确 KL(π_θ || π_ref)
+p = torch.softmax(torch.randn(50), 0); q = torch.softmax(torch.randn(50), 0)
+x = torch.multinomial(p, 200000, replacement=True, generator=torch.Generator().manual_seed(0))
+k3 = (q[x] / p[x]) - torch.log(q[x] / p[x]) - 1
+check("k3 均值 ≈ 精确 KL", k3.mean(), (p * (p / q).log()).sum(), atol=0.02)
+
+##MD
+三件事都对上了：
+
+- 优势和手算一致；**第二组奖励全相同，优势全为 0，这组不产生任何策略梯度**（只剩 KL 项）。R1 用规则奖励，太简单（全对）或太难（全错）的题都会变成「无效组」，DAPO 的动态采样就是专门过滤这种组。
+- 向量化 loss 和朴素循环逐元素一致；A>0 的回答梯度为负（最小化 loss 会提高这些 token 的概率），A<0 的为正。部分 token 的梯度只剩很小的 KL 项，是因为 ratio 已经跑出 $[0.8,1.2]$ 被裁掉了。
+- k3 在 $\pi_\theta$ 的样本上取平均，等于精确 KL。
+
+---
+## 3. R1-Zero：模板 + 规则奖励
+
+### 3.1 训练模板
+
+R1-Zero 不做 SFT，只用一个模板告诉 base 模型「先想再答」（v1 表 1，大意）：
+
+```text
+A conversation between User and Assistant. The user asks a question, and the Assistant solves it.
+The assistant first thinks about the reasoning process in the mind and then provides the user with the answer.
+The reasoning process and answer are enclosed within <think> </think> and <answer> </answer> tags, respectively,
+i.e., <think> reasoning process here </think> <answer> answer here </answer>. User: {prompt}. Assistant:
+```
+
+论文刻意**只约束结构、不约束内容**（不要求「必须反思」「必须用某种解题策略」），这样才能观察模型在 RL 中自然长出什么。
+
+### 3.2 规则奖励 = 准确率奖励 + 格式奖励
+
+- **准确率奖励**：数学题要求把最终答案放在指定格式里（比如 `\boxed{}` 或 `<answer>`），抽出来和标准答案比；代码题用编译器跑测试用例。
+- **格式奖励**：思考过程必须放在 `<think>` 和 `</think>` 之间。
+- 两者**等权相加**（v2 式 4）。
+- **不用神经奖励模型（无论结果式 ORM 还是过程式 PRM）**。原文的理由：神经奖励模型在大规模 RL 中容易被 **reward hacking**（策略找到奖励模型的漏洞拿高分，而不是真的解对题）；重新训练奖励模型又要额外资源、让流程更复杂。
+
+规则奖励的好处是「骗不了」，但规则本身也要写严：下面的实现里，多个 `<answer>`、标签嵌套、答案后面多余的文字都判为格式错误，否则模型很快会学会「多写几个答案碰运气」之类的漏洞。
+
+##CODE
+NO_TAG = r"(?:(?!</?think>|</?answer>).)*"           # 一段不含任何 think/answer 标签的文本
+FORMAT_RE = re.compile(rf"^\s*<think>({NO_TAG})</think>\s*<answer>({NO_TAG})</answer>\s*$", re.S)
+ANSWER_RE = re.compile(r"<answer>(.*?)</answer>", re.S)
+
+def format_reward(resp):
+    """1 = 恰好是 <think>…</think><answer>…</answer>，前后只允许空白，标签不能嵌套或重复。"""
+    return 1.0 if FORMAT_RE.match(resp) else 0.0
+
+def extract_answer(resp):
+    """整段回答里恰好有一个 <answer> 块才抽取，否则 None（多个答案 = 投机，直接判错）。"""
+    ms = ANSWER_RE.findall(resp)
+    return ms[0] if len(ms) == 1 else None
+
+def normalize_answer(s):
+    """去空白、去 \\boxed{}、去句号；能解析成有理数的统一成 Fraction（6 = 6.0 = 12/2，0.5 = 1/2）。"""
+    s = s.strip()
+    m = re.fullmatch(r"\\boxed\{(.*)\}", s)
+    if m: s = m.group(1)
+    s = s.replace(" ", "").rstrip("。.")
+    try:
+        return Fraction(s)                     # Fraction 能解析 "6"、"-3"、"0.5"、"1/2"
+    except (ValueError, ZeroDivisionError):
+        return s
+
+def accuracy_reward(resp, gt):
+    a = extract_answer(resp)
+    if a is None or a.strip() == "": return 0.0
+    return 1.0 if normalize_answer(a) == normalize_answer(gt) else 0.0
+
+def rule_reward(resp, gt):
+    return accuracy_reward(resp, gt) + format_reward(resp)   # 等权相加（v2 式 4）
+
+# ---- 单元测试：(回答, 标准答案, 期望格式分, 期望准确分) ----
+cases = [
+    ("<think>3+4=7</think><answer>7</answer>", "7", 1, 1),               # 标准形式
+    ("<think>\n3+4=7\n</think>\n<answer> 7 </answer>\n", "7", 1, 1),      # 标签之间、答案两侧有空白/换行
+    ("<think>3+4=7</think><answer>8</answer>", "7", 1, 0),               # 格式对、答案错
+    ("<think></think><answer>7</answer>", "7", 1, 1),                    # 空思考：格式规则允许（玩具实验里会看到）
+    ("<answer>7</answer>", "7", 0, 1),                                   # 缺 think：格式 0，准确率仍可得分
+    ("<think>3+4=7<answer>7</answer>", "7", 0, 1),                       # 缺 </think>
+    ("7", "7", 0, 0),                                                    # 裸答案：抽不出答案
+    ("前言<think>x</think><answer>7</answer>", "7", 0, 1),                # think 前有多余文本
+    ("<think>x</think><answer>7</answer>还有话", "7", 0, 1),              # answer 后有多余文本
+    ("<think>x</think><answer>6</answer><answer>7</answer>", "7", 0, 0), # 两个答案：格式和准确都 0
+    ("<think>a<think>b</think></think><answer>7</answer>", "7", 0, 1),   # 嵌套标签
+    ("<think>x</think><answer></answer>", "7", 1, 0),                    # 空答案
+    ("<think>x</think><answer>\\boxed{7}</answer>", "7", 1, 1),          # \boxed{}
+    ("<think>x</think><answer>7.</answer>", "7", 1, 1),                  # 末尾句号
+    ("<think>x</think><answer>7.0</answer>", "7", 1, 1),                 # 数值等价
+    ("<think>x</think><answer>0.5</answer>", "1/2", 1, 1),               # 分数和小数
+    ("<think>x</think><answer>x = 7</answer>", "7", 1, 0),               # 带变量名的不认（规则要严）
+]
+for resp, gt_, ef, ea in cases:
+    assert format_reward(resp) == ef and accuracy_reward(resp, gt_) == ea, (resp, format_reward(resp), accuracy_reward(resp, gt_))
+print(f"✔ {len(cases)} 个规则奖励单元测试全部通过")
+
+##MD
+最后一条 `x = 7` 被判错是**有意的**：规则奖励宁可漏判也不要误判。误判（把错的判成对）会被 RL 放大成系统性的 hacking；漏判只是浪费一点样本。真实系统会做更完整的数学表达式等价判断（LaTeX 解析、化简），但原则相同。
+
+### 练习 1：从 `\boxed{}` 里抽答案（支持嵌套大括号）
+
+数学题的标准答案常写在 `\boxed{}` 里，而且答案本身可能带大括号，比如 `\boxed{\frac{1}{2}}`。正则 `\\boxed\{(.*?)\}` 会在第一个 `}` 处截断。写 `extract_boxed(s)`：返回**最后一个** `\boxed{...}` 里的完整内容（按括号配对），没有或括号不配对返回 `None`。
+
+##CODE
+def extract_boxed(s):
+    # 提示：找到最后一个 "\\boxed{" 的位置，从它后面开始数括号深度，深度回到 0 时截止
+    raise NotImplementedError
+
+def test_boxed():
+    assert extract_boxed(r"答案是 \boxed{7}") == "7"
+    assert extract_boxed(r"\boxed{\frac{1}{2}}") == r"\frac{1}{2}"
+    assert extract_boxed(r"先 \boxed{3}，修正后 \boxed{x^{2}+1}") == "x^{2}+1"
+    assert extract_boxed("没有框") is None
+    assert extract_boxed(r"\boxed{\frac{1}{2}") is None
+exercise("extract_boxed", test_boxed)
+
+##MD
+<details><summary>参考答案</summary>
+
+```python
+def extract_boxed(s):
+    i = s.rfind("\\boxed{")
+    if i < 0: return None
+    j = i + len("\\boxed{"); depth = 1
+    for k in range(j, len(s)):
+        if s[k] == "{": depth += 1
+        elif s[k] == "}":
+            depth -= 1
+            if depth == 0: return s[j:k]
+    return None
+```
+</details>
+
+---
+## 4. aha moment、长度增长、可读性问题
+
+论文报告了 R1-Zero 在 RL 中的三个现象：
+
+1. **回答长度稳步增长**（v1 图 3：训练集上的平均回答长度随 RL 步数持续上升）。没有任何奖励直接鼓励「写长」，长度是作为「解对题」的手段被学出来的：模型发现多想、回头检查能拿到更多准确率奖励。
+2. **「aha moment」**：v1 表 3 给了一个中间检查点的例子，模型在推理中途写出「Wait, wait. Wait. That's an aha moment I can flag here.」然后重新审视前面的步骤。v2 把它描述得更量化：反思时 **「wait」一词使用量的突增**。论文的解读是：反思、验证、尝试别的解法这些行为不是人教的，是 RL 在「答对有奖」的压力下自发长出来的。
+3. **可读性差、语言混杂**：思维链里中英文混用、格式混乱，不适合直接给人看。这是正式版 R1 要解决的问题（第 6 节）。
+
+两个需要冷静看待的点（面试常问）：
+
+- 「aha」不一定是 RL 「创造」出来的能力。后续工作 *Understanding R1-Zero-Like Training: A Critical Perspective*（arXiv 2503.20783）发现「几乎所有 base 模型都已经表现出 aha moment，包括 DeepSeek-V3-Base」，RL 更多是在**放大 base 里已有的行为**。下面的玩具实验也会看到同样的事：RL 选中的是 base 本来就会、但用得不多的「写中间步骤」这种模式。
+- 长度增长**也可能部分来自损失函数的偏置**：按 $1/|o_i|$ 在每条回答内平均时，错误回答越长，每个 token 分到的负梯度越小，会让错误回答「越写越长」。同一篇论文据此提出 Dr. GRPO（去掉长度归一和 std 归一）。
+
+---
+## 5. 玩具 R1-Zero 实验（核心）
+
+### 5.1 任务设计：为什么选「奇偶校验」
+
+我们需要一个满足三个条件的任务：
+
+1. **规则可验证**：答案唯一，可以写规则奖励。
+2. **「先写中间步骤再答」明显更容易**：否则 RL 没有理由让回答变长。
+3. 小模型、CPU、几分钟。
+
+**奇偶校验（parity）**正好：给 4～8 个比特，问 1 的个数是奇数还是偶数（答案 `1` 或 `0`）。
+
+- **直接答**：要一次性算所有比特的异或。奇偶函数对每个输入都敏感，是公认对小 Transformer 很难「一步到位」学会的函数——直接答基本等于猜（50%）。
+- **写中间步骤**：从右往左写出「到目前为止的奇偶」（running parity），每一步只是「上一步的结果 XOR 一个比特」，是一个 4 格的查表，非常容易。最后一步的结果就是答案。
+
+```text
+prompt（左侧用 _ 补齐到 8 位）：  ___10110=
+直接答（短）：                     <think></think><answer>1</answer>
+写中间步骤（长）：                 <think>0 1 1 0 1</think><answer>1</answer>
+                                  从右往左：0 → 0^1=1 → 1^1=0 … 等等，见下面 cot_str
+```
+
+### 5.2 「base 模型」：在混合语料上预训练
+
+真实的 V3-Base 是在网页语料上预训练的，里面**什么风格的文本都有**：直接给答案的、带推理过程的、格式乱的。我们用一个混合语料模拟这一点，让小模型先学会「好几种说话方式」：
+
+| 语料里的回答风格 | 比例 | 例子 | 规则奖励 |
+|---|---|---|---|
+| 裸答案（不带标签） | 30% | `1` | 0（抽不出答案） |
+| 带标签直接答 | 45% | `<think></think><answer>1</answer>` | 格式 1 + 准确 50%～60% |
+| 带标签 + 中间步骤 | 25% | `<think>0 1 b 0 1</think><answer>1</answer>` | 格式 1 + 准确率高 |
+
+另外模拟 R1-Zero 的**语言混杂**：中间步骤里每个数字有 30% 的概率写成「另一种语言」（0→`a`，1→`b`），意思完全一样，就像思维链里中英文混用。
+
+R1-Zero 里，RL 之前的 base 也会偶尔「先想再答」，只是不稳定。我们关心的是：**只给「答案对不对 + 格式对不对」的奖励，RL 会不会自己把模型推向「写中间步骤」，回答长度会不会随之变长？**
+
+##CODE
+# ---- 词表：字符级 + 4 个标签 token ----
+VOCAB = ["_", "<eos>"] + list("0123456789") + list("abcdefghij") + [" ", "=", "<think>", "</think>", "<answer>", "</answer>"]
+stoi = {s: i for i, s in enumerate(VOCAB)}; PAD, EOS = stoi["_"], stoi["<eos>"]
+TOK_RE = re.compile(r"</?think>|</?answer>|<eos>|.", re.S)
+def enc(s): return [stoi[t] for t in TOK_RE.findall(s)]
+def dec(ids):
+    out = []
+    for i in ids:
+        if i == EOS: break
+        out.append(VOCAB[i])
+    return "".join(out)
+
+NMIN, NMAX = 4, 8                          # 比特数 4～8
+OTHER = "ab"                               # 「另一种语言」：0→a，1→b
+def make_q(rng):  return [rng.randint(0, 1) for _ in range(rng.randint(NMIN, NMAX))]
+def prompt_str(bits): return "_" * (NMAX - len(bits)) + "".join(map(str, bits)) + "="   # 左补齐：prompt 长度固定为 9
+def gt(bits): return str(sum(bits) % 2)
+def cot_str(bits, p_other, rng):
+    s, steps = 0, []
+    for b in reversed(bits):               # 从右往左：每一步 = 上一步 XOR 当前比特
+        s ^= b
+        steps.append(OTHER[s] if rng.random() < p_other else str(s))
+    return " ".join(steps)
+def base_response(bits, rng, mix=(0.30, 0.45, 0.25), p_other=0.3):
+    u, a = rng.random(), gt(bits)
+    if u < mix[0]: return a                                                   # 裸答案
+    if u < mix[0] + mix[1]: return f"<think></think><answer>{a}</answer>"     # 带标签直接答
+    return f"<think>{cot_str(bits, p_other, rng)}</think><answer>{a}</answer>"   # 带标签 + 中间步骤
+
+PLEN = NMAX + 1
+rng = random.Random(1)
+for _ in range(4):
+    b = make_q(rng); print(f"{prompt_str(b)}  →  {base_response(b, rng)}")
+
+##MD
+### 5.3 模型：一个 10 万参数的字符级 Transformer
+
+结构和 MiniMind 一样是 pre-norm decoder-only，只是缩到 d=64、2 层、4 头（用 LayerNorm + 学习位置编码，因为序列最长只有 30）。训练用 MiniMind 第 3 章同样的 SFT 损失：**只在回答 token 上算交叉熵**。
+
+##CODE
+class Block(nn.Module):
+    def __init__(self, d, h):
+        super().__init__(); self.h = h
+        self.ln1, self.ln2 = nn.LayerNorm(d), nn.LayerNorm(d)
+        self.qkv, self.o = nn.Linear(d, 3 * d), nn.Linear(d, d)
+        self.mlp = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d))
+    def forward(self, x):
+        B, T, D = x.shape
+        q, k, v = self.qkv(self.ln1(x)).view(B, T, 3, self.h, D // self.h).permute(2, 0, 3, 1, 4)   # 各 [B, h, T, d/h]
+        a = F.scaled_dot_product_attention(q, k, v, is_causal=True).transpose(1, 2).reshape(B, T, D)
+        x = x + self.o(a)
+        return x + self.mlp(self.ln2(x))
+
+class TinyGPT(nn.Module):
+    def __init__(self, d=64, L=2, h=4, ctx=32):
+        super().__init__()
+        self.tok, self.pos = nn.Embedding(len(VOCAB), d), nn.Embedding(ctx, d)
+        self.blocks = nn.ModuleList([Block(d, h) for _ in range(L)])
+        self.ln, self.head = nn.LayerNorm(d), nn.Linear(d, len(VOCAB), bias=False)
+    def forward(self, idx):                                  # idx [B, T] → logits [B, T, V]
+        x = self.tok(idx) + self.pos.weight[: idx.size(1)]
+        for b in self.blocks: x = b(x)
+        return self.head(self.ln(x))
+
+def batchify(pairs):
+    """[(prompt_ids, resp_ids)] → X [B, L]，Y [B, L]（只有回答 token 有标签，其余 -100）"""
+    L = max(len(p) + len(r) for p, r in pairs)
+    X = torch.full((len(pairs), L), PAD); Y = torch.full((len(pairs), L), -100)
+    for i, (p, r) in enumerate(pairs):
+        s = p + r; X[i, :len(s)] = torch.tensor(s); Y[i, len(p) - 1:len(s) - 1] = torch.tensor(r)
+    return X, Y
+
+def sft_step(model, opt, pairs):
+    X, Y = batchify(pairs); logits = model(X)
+    loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)), Y.reshape(-1), ignore_index=-100)
+    opt.zero_grad(); loss.backward(); opt.step()
+    return loss.item()
+
+@torch.no_grad()
+def generate(model, prompts, max_new=22, temp=1.0, greedy=False):
+    """prompts: 等长的 prompt id 列表（我们的 prompt 都左补齐到 9）。返回 [B, R] 生成的 token，<eos> 之后填 <eos>。"""
+    x = torch.tensor(prompts); done = torch.zeros(len(prompts), dtype=torch.bool); out = []
+    for _ in range(max_new):
+        lg = model(x)[:, -1] / temp
+        nt = lg.argmax(-1) if greedy else torch.multinomial(F.softmax(lg, -1), 1).squeeze(-1)
+        nt = torch.where(done, torch.full_like(nt, EOS), nt)
+        out.append(nt); x = torch.cat([x, nt[:, None]], 1); done |= nt == EOS
+        if done.all(): break
+    return torch.stack(out, 1)
+
+def mode_of(s):
+    m = FORMAT_RE.match(s)
+    if m: return "带标签+步骤" if m.group(1).strip() else "带标签直接答"
+    return "其他（无标签）"
+
+def evaluate(model, n=500, seed=99):
+    """固定 500 道测试题，temperature=1 采样，按回答风格统计数量和准确率。"""
+    er = random.Random(seed); qs = [make_q(er) for _ in range(n)]
+    torch.manual_seed(seed)
+    ss = [dec(r.tolist()) for r in generate(model, [enc(prompt_str(q)) for q in qs])]
+    st = {}
+    for s, q in zip(ss, qs):
+        a = st.setdefault(mode_of(s), [0, 0]); a[0] += 1
+        a[1] += accuracy_reward(s, gt(q)) if FORMAT_RE.match(s) else float(s.strip() == gt(q))   # 无标签的按裸答案算对错
+    acc = sum(rule_reward(s, gt(q)) == 2 for s, q in zip(ss, qs)) / n
+    return {"格式且答对": acc, "风格分布": {k: f"{v[0]} 条，答对 {v[1] / v[0]:.0%}" for k, v in sorted(st.items())}}
+
+model = TinyGPT(); print(f"参数量：{sum(p.numel() for p in model.parameters()):,}")
+
+##MD
+预训练 600 步（batch 128，AdamW，lr 3e-3，cosine）。**第 300 步存一份快照**当作「弱 base」，第 600 步的是「强 base」：两者见过的语料一样，只是练得多少不同，用来回答「base 的能力对 R1-Zero 有多重要」。
+
+##CODE
+t0 = time.time()
+rng = random.Random(1)
+corpus = []
+for _ in range(20000):
+    q = make_q(rng); corpus.append((enc(prompt_str(q)), enc(base_response(q, rng)) + [EOS]))
+torch.manual_seed(0)
+model = TinyGPT(); g = random.Random(0); STEPS = 600
+opt = torch.optim.AdamW(model.parameters(), lr=3e-3, weight_decay=0.01)
+sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1, (s + 1) / 50) * 0.5 * (1 + math.cos(math.pi * s / STEPS)))
+pre_loss = []
+for st in range(STEPS):
+    pre_loss.append(sft_step(model, opt, g.sample(corpus, 128))); sched.step()
+    if st == 299: weak_base = copy.deepcopy(model)
+strong_base = model
+print(f"预训练 {STEPS} 步，用时 {time.time() - t0:.0f}s，最后 loss {np.mean(pre_loss[-20:]):.3f}")
+for name, m in [("弱 base（300 步）", weak_base), ("强 base（600 步）", strong_base)]:
+    print(name, evaluate(m))
+
+##MD
+两个 base 都会三种说话方式，比例和语料差不多（温度 1 采样，写步骤的约占 20%～25%）。关键差别在「带标签 + 步骤」这一行的准确率：**强 base 写步骤时 99% 答对，弱 base 只有 76%**。「直接答」两者都只有 54%～61%，比瞎猜（50%）好不了多少——和 5.1 节的预期一致。所以两个 base 的「格式且答对」只有 37% 和 51%：会写步骤的能力是有的，只是不常用。
+
+### 5.4 先看一步 GRPO：一道题、6 个回答
+
+在跑完整训练之前，先把**一步** GRPO 拆开看清楚（这也是下面动画的前半部分）。从强 base 出发，挑一道题，采样 G=6 个回答：逐个规则打分 → 组内标准化得到优势 → 在这一组上做 2 次梯度更新（第 2 次时 π_θ 已经和 π_old 不同，ratio 和 clip 才会起作用）→ 看每个回答的 log 概率怎么变。
+
+##CODE
+def resp_mask(R):
+    """R [N, Rlen] 生成的 token → mask [N, Rlen]：到第一个 <eos> 为止（含）为 1"""
+    is_eos = (R == EOS).int()
+    return ((is_eos.cumsum(1) - is_eos) == 0).float()
+
+def token_logps(model, full, plen):
+    """full = prompt + 回答 [N, P+R] → 每个回答 token 的 log π [N, R]"""
+    logits = model(full[:, :-1])
+    lp = logits.log_softmax(-1).gather(-1, full[:, 1:, None]).squeeze(-1)
+    return lp[:, plen - 1:]
+
+def frozen(m):
+    r = copy.deepcopy(m).eval()
+    for p in r.parameters(): p.requires_grad_(False)
+    return r
+
+# 挑一道「组内奖励有 0、1、2 三档、且至少 2 个回答写了中间步骤」的题，方便展示（按种子顺序找第一个）
+G6 = 6
+for seed in range(100):
+    rq = random.Random(1000 + seed); q = make_q(rq)
+    if len(q) < 6: continue
+    torch.manual_seed(seed)
+    P6 = torch.tensor([enc(prompt_str(q))] * G6)
+    R6 = generate(strong_base, P6.tolist())
+    S6 = [dec(r.tolist()) for r in R6]
+    rew6 = torch.tensor([rule_reward(s, gt(q)) for s in S6])
+    if {0.0, 1.0, 2.0} <= set(rew6.tolist()) and sum(mode_of(s) == "带标签+步骤" for s in S6) >= 2: break
+print("题目：", prompt_str(q), " 标准答案：", gt(q), f"（种子 {seed}）")
+adv6 = group_advantage(rew6, G6)
+for i, s in enumerate(S6):
+    print(f"o{i + 1}: {s:42s} 格式 {format_reward(s):.0f} + 准确 {accuracy_reward(s, gt(q)):.0f} = r {rew6[i]:.0f}   A = {adv6[i]:+.3f}")
+print(f"mean = {rew6.mean():.4f}，std = {rew6.std(unbiased=False):.4f}")
+
+##CODE
+demo = copy.deepcopy(strong_base); ref6 = frozen(strong_base)
+full6 = torch.cat([P6, R6], 1); mask6 = resp_mask(R6)
+opt6 = torch.optim.AdamW(demo.parameters(), lr=1e-3, weight_decay=0.0)
+with torch.no_grad():
+    old6 = token_logps(demo, full6, PLEN); ref_lp6 = token_logps(ref6, full6, PLEN)
+for it in range(2):
+    lp6 = token_logps(demo, full6, PLEN)
+    loss6, st6 = grpo_loss(lp6, old6, ref_lp6, adv6, mask6, eps=0.2, beta=0.04)
+    if it == 1:   # 第 2 次更新前：π_θ 已经被第 1 次更新改过
+        ratio6 = torch.exp(lp6 - old6).detach()
+        kl6 = ((k3_kl(lp6, ref_lp6) * mask6).sum(1) / mask6.sum(1)).detach()
+    opt6.zero_grad(); loss6.backward(); opt6.step()
+    print(f"第 {it + 1} 次更新：loss {loss6.item():+.4f}，clip 比例 {st6['clip_frac']:.2f}，KL {st6['kl']:.4f}")
+with torch.no_grad():
+    new6 = token_logps(demo, full6, PLEN)
+seq_ratio = ((ratio6 * mask6).sum(1) / mask6.sum(1))
+before = (old6 * mask6).sum(1); after = (new6 * mask6).sum(1)
+print("\n回答  平均ratio(第2次)  超出[0.8,1.2]的token  逐回答KL   log π(o) 更新前 → 更新后")
+for i in range(G6):
+    nclip = int((((ratio6[i] - 1).abs() > 0.2).float() * mask6[i]).sum())
+    print(f" o{i + 1}   {seq_ratio[i]:.3f}            {nclip}/{int(mask6[i].sum())}               {kl6[i]:.4f}    {before[i]:+.3f} → {after[i]:+.3f}  (Δ {after[i] - before[i]:+.3f})")
+j = next(i for i in range(G6) if mode_of(S6[i]) == "带标签+步骤")      # 第一个写了步骤的回答，看逐 token 的 ratio
+toks = [VOCAB[t] for t in R6[j][: int(mask6[j].sum())].tolist()]
+print(f"\no{j + 1} 逐 token 的 ratio（第 2 次更新前）：")
+print(" ".join(f"{t}:{v:.3f}" for t, v in zip(toks, ratio6[j][: len(toks)].tolist())))
+
+##MD
+读这组输出：
+
+- 组内均值 7/6 ≈ 1.17。三个奖励 2 的回答优势 +0.93；格式对但答错的 o5 是 −0.19；两个裸答案「0」**其实答对了**，但没有标签、规则抽不出答案，奖励 0，优势 −1.30。
+- 在这一组里，**直接答对的 o1 和写步骤答对的 o3、o4 优势完全一样**。规则奖励不关心答案是怎么来的；「写步骤」的好处要在很多组上统计才显现（直接答只有一半左右的组能答对）。
+- 第 1 次更新时 ratio ≡ 1（π_θ 就是 π_old），clip 不可能触发（clip 比例 0.00）；第 2 次时 ratio 已经偏离 1，9% 的 token 超出 $[0.8,1.2]$ 被裁掉，不再贡献梯度（o3 里第一个「a」的 ratio 是 1.203）。所以「clip 有没有用」取决于**一批 rollout 更新几次**：R1-Zero（v2）每次 rollout 生成 8192 个输出、切成 16 个 mini-batch 各更新一次，后面的 mini-batch 用的已经是更新过的 π_θ，clip 就会起作用。
+- 更新后，优势为正的回答 log 概率上升（+0.46～+0.73），裸答案下降最多（−1.97）。o5 优势只有 −0.19 却下降了 1.02：它和 o1 只差答案那一个 token，推高 o1 的「0」就等于压低 o5 的「1」。KL 整体还小（平均 0.05），离参考模型最远的是被压低最狠的两个裸答案（0.68）。
+
+下面的动画把这一步拆成 8 个画面，格子里的数就是上面这组真实输出；后半部分是训练全景（玩具曲线、论文曲线、四阶段流程、蒸馏）。
+
+**操作**：点 ▶ 自动播放，或用键盘 ← → 翻页、拖动底部进度条跳到任意一步；鼠标悬停在格子上能看到精确数值。
+
+##CODE tags=anim:r1
+show_anim("r1", height=820)
+
+##MD
+### 5.5 完整的玩具 R1-Zero：GRPO + 规则奖励
+
+每一步：随机抽 Q=16 道题，每题采样 G=8 个回答（共 128 条，temperature=1）→ 规则打分（格式 + 准确，等权）→ 组内优势 → 在这批数据上更新 μ=2 次（ε=0.2，β=0.02，lr=5e-4）。参考模型就是出发时的 base，冻结。
+
+和 R1-Zero 的对应关系（右边是 v2 的设置）：
+
+| | 玩具 | R1-Zero（v2） |
+|---|---|---|
+| 起点 | 10 万参数的 TinyGPT（混合语料预训练） | DeepSeek-V3-Base（671B MoE） |
+| 每步题数 × G | 16 × 8 = 128 | 32 × 16 = 512 |
+| 奖励 | 格式 + 准确（规则） | 格式 + 准确（规则） |
+| KL 系数 / lr | 0.02 / 5e-4 | 0.001 / 3e-6 |
+| 步数 | 100 | 10,400 |
+| 最大长度 | 22 token | 32,768（8.2k 步后 65,536） |
+
+每步记录：平均奖励、格式正确率、准确率、平均回答长度（token 数，含 `<eos>`）、「带步骤」回答的比例、步骤里「主语言」（数字）的比例。
+
+##CODE
+def lang_ratio(s):
+    """思维链里「主语言」token（数字）的比例；没有思维链返回 None。"""
+    m = FORMAT_RE.match(s)
+    if not m or not m.group(1).strip(): return None
+    toks = m.group(1).split()
+    return sum(t.isdigit() for t in toks) / len(toks)
+
+def grpo_train(policy, ref, steps, Q=16, G=8, lr=5e-4, beta=0.02, eps=0.2, mu=2, seed=0, lang_w=0.0, log_every=20):
+    rng = random.Random(seed); torch.manual_seed(seed)
+    opt = torch.optim.AdamW(policy.parameters(), lr=lr, weight_decay=0.0)
+    hist = []
+    for st in range(steps):
+        qs = [make_q(rng) for _ in range(Q)]
+        P = torch.tensor([enc(prompt_str(q)) for q in qs]).repeat_interleave(G, 0)   # [Q*G, 9]，同一道题相邻
+        R = generate(policy, P.tolist())                                              # rollout
+        ss = [dec(x.tolist()) for x in R]; gts = [gt(q) for q in qs for _ in range(G)]
+        fr = torch.tensor([format_reward(s) for s in ss]); ar = torch.tensor([accuracy_reward(s, a) for s, a in zip(ss, gts)])
+        lr_ = [lang_ratio(s) for s in ss]
+        r = fr + ar                                                                   # 规则奖励：格式 + 准确，等权
+        if lang_w: r = r + lang_w * torch.tensor([x if x is not None else 0.0 for x in lr_])   # 第 6 节：语言一致性奖励
+        adv = group_advantage(r, G); full = torch.cat([P, R], 1); mask = resp_mask(R)
+        with torch.no_grad():
+            old = token_logps(policy, full, PLEN); rf = token_logps(ref, full, PLEN)
+        for _ in range(mu):                                                           # 同一批 rollout 更新 μ 次
+            lp = token_logps(policy, full, PLEN)
+            loss, stt = grpo_loss(lp, old, rf, adv, mask, eps, beta)
+            opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(policy.parameters(), 1.0); opt.step()
+        lv = [x for x in lr_ if x is not None]
+        hist.append(dict(reward=r.mean().item(), fmt=fr.mean().item(), acc=(fr * ar).mean().item(), length=mask.sum(1).mean().item(),
+                         cot=sum(mode_of(s) == "带标签+步骤" for s in ss) / len(ss), lang=np.mean(lv) if lv else float("nan"),
+                         kl=stt["kl"], clip=stt["clip_frac"], valid=(r.view(-1, G).std(1) > 0).float().mean().item()))
+        if log_every and (st % log_every == 0 or st == steps - 1):
+            h = hist[-1]
+            print(f"step {st:3d}  奖励 {h['reward']:.2f}  格式 {h['fmt']:.2f}  格式且对 {h['acc']:.2f}  长度 {h['length']:5.2f}  "
+                  f"带步骤 {h['cot']:.2f}  数字比例 {h['lang']:.2f}  KL {h['kl']:.3f}  有效组 {h['valid']:.2f}")
+    return hist
+
+t0 = time.time()
+zero_strong = copy.deepcopy(strong_base)
+hist_strong = grpo_train(zero_strong, frozen(strong_base), 100)
+print(f"强 base 的 R1-Zero：{time.time() - t0:.0f}s\n")
+t0 = time.time()
+zero_weak = copy.deepcopy(weak_base)
+hist_weak = grpo_train(zero_weak, frozen(weak_base), 100)
+print(f"弱 base 的 R1-Zero：{time.time() - t0:.0f}s")
+
+##CODE
+def smooth(x, k=5):
+    x = np.asarray(x, float); return np.convolve(np.pad(x, (k // 2, k - 1 - k // 2), mode="edge"), np.ones(k) / k, "valid")
+fig, axes = plt.subplots(2, 3, figsize=(15, 6.6))
+keys = [("reward", "平均奖励（满分 2）"), ("fmt", "格式正确率"), ("acc", "准确率（格式正确且答对）"),
+        ("length", "平均回答长度（token）"), ("cot", "「带步骤」回答的比例"), ("lang", "思维链里数字（主语言）的比例")]
+for ax, (k, ttl) in zip(axes.flat, keys):
+    for h, lab, c in [(hist_strong, "强 base（预训练 600 步）", "C0"), (hist_weak, "弱 base（预训练 300 步）", "C1")]:
+        v = [x[k] for x in h]
+        ax.plot(v, c=c, alpha=0.25); ax.plot(smooth(v), c=c, lw=2, label=lab)
+    ax.set_title(ttl); ax.set_xlabel("GRPO step")
+axes[0, 0].legend(fontsize=9)
+plt.suptitle("玩具 R1-Zero：只用规则奖励（格式 + 准确）做 GRPO", y=1.0); plt.tight_layout(); plt.show()
+for name, m in [("强 base → R1-Zero", zero_strong), ("弱 base → R1-Zero", zero_weak)]:
+    print(name, evaluate(m))
+# 动画第 10 步用的数据：平滑后每 5 步取一个点
+for name, h in [("强", hist_strong), ("弱", hist_weak)]:
+    print(f"动画数据[{name}] acc =", [round(float(v), 3) for v in smooth([x["acc"] for x in h])[::5]])
+    print(f"动画数据[{name}] len =", [round(float(v), 2) for v in smooth([x["length"] for x in h])[::5]])
+
+##MD
+**读曲线（单个随机种子，数字来自上面的输出）：**
+
+1. **格式最先学会**：两个 base 的格式正确率都在 10～20 步内从 0.6～0.7 升到 0.96 以上。格式分最容易拿，裸答案很快消失。
+2. **强 base：快速切换到「写步骤」**。约 20 步内「带步骤」比例从 0.28 升到 0.96，平均回答长度从 7.8 涨到 16.9 token，格式且答对从 0.55 升到 0.93；测试集上 95.2%（500 条里 482 条写了步骤，其中 98% 答对）。
+3. **弱 base：慢得多，但长度同样在涨**。长度从 6.7 用了约 60 步才涨到 16 左右，这条曲线更像论文图 3 里「稳步增长」的样子；最终测试集只有 71.0%。值得注意的是，弱 base 写步骤时的准确率并没有被 RL 提高（RL 前 76%，RL 后 71%）：RL 主要做的是**选择模式**，而不是把每一步算得更准。
+4. **长度增长从哪来**：没有任何奖励直接鼓励「写长」。base 里本来就有「写步骤」这种模式（只占约 1/4），它的平均奖励更高（准确率 76%～99% vs 直接答 54%～61%），组内比较会持续把概率推向它，长度就跟着涨了。这和第 4 节提到的「RL 放大 base 里已有的行为」是同一件事。
+5. **玩具没有复现的东西**：长度涨到约 17 token 就停了，因为这个任务写完 4～8 个步骤就够用，多写没有好处；我们的语料里也没有「回头检查」的文本，所以**没有出现 aha moment 或反思**。真实模型的长度能一直涨，是因为数学题越难、需要的推理越长，而 base 的预训练语料里本来就有验证、反思的写法。
+6. **语言混杂**：强 base 思维链里数字（主语言）的比例从 0.64 只升到 0.7～0.8 之间波动，混杂一直存在——奖励根本不看用哪种「语言」。弱 base 上这个比例升到了 0.93，可能是因为弱模型在用字母的步骤上更容易算错，被准确率奖励间接淘汰；这只是推测，本章没有做对照实验。
+7. **有效组越来越少**：「有效组」= 组内奖励不全相同的组。强 base 从 1.00 降到 0.2～0.4：题对它来说变「简单」了，大多数组 8 个回答全对，优势全为 0、不产生梯度。这就是 DAPO 动态采样要解决的问题。
+
+可以自己试试：把 `base_response` 里写步骤的比例从 25% 降到 15%，或者把预训练步数再减半，看 RL 还能不能找到「写步骤」这条路。
+
+##MD
+### 5.6 关掉 KL 或者把 KL 加大会怎样？（小实验）
+
+KL 项把策略拴在参考模型附近。R1-Zero 用的 β = 0.001 已经很小（v2）。在玩具上用强 base 对比 β = 0 和 β = 0.5（只跑 40 步，看趋势）：
+
+##CODE
+t0 = time.time()
+hist_beta = {}
+for beta in [0.0, 0.5]:
+    m_ = copy.deepcopy(strong_base)
+    hist_beta[beta] = grpo_train(m_, frozen(strong_base), 40, beta=beta, log_every=0)
+hist_beta[0.02] = hist_strong[:40]
+fig, axes = plt.subplots(1, 3, figsize=(15, 3.3))
+for beta, c in [(0.0, "C3"), (0.02, "C0"), (0.5, "C2")]:
+    h = hist_beta[beta]
+    for ax, k in zip(axes, ["kl", "length", "acc"]):
+        ax.plot(smooth([x[k] for x in h]), c=c, lw=2, label=f"β = {beta}")
+for ax, t in zip(axes, ["对参考模型的 KL（k3 均值）", "平均回答长度", "准确率"]): ax.set_title(t); ax.set_xlabel("GRPO step"); ax.legend(fontsize=9)
+plt.tight_layout(); plt.show()
+for beta in [0.0, 0.02, 0.5]:
+    h = hist_beta[beta][-10:]
+    print(f"β = {beta:<4}  最后 10 步：KL {np.mean([x['kl'] for x in h]):.3f}  长度 {np.mean([x['length'] for x in h]):.2f}  准确率 {np.mean([x['acc'] for x in h]):.2f}")
+print(f"用时 {time.time() - t0:.0f}s")
+
+##MD
+40 步的结果：β = 0 和 β = 0.02 几乎没有区别（KL 0.119 vs 0.085，长度 17.1 vs 17.0，准确率 0.95 vs 0.94）；β = 0.5 时 KL 被压到 0.029，长度只到 12.3，准确率 0.75。参考模型就是 base，而 base 里「写步骤」只占约 1/4，**KL 太大会把策略拉回 base 的混合分布，正好阻止了我们想要的长度增长**。这就是 R1-Zero 用很小的 β（0.001）并定期更新参考模型、DAPO 干脆去掉 KL 的原因。注意这只是 40 步、单个种子的对比。
+
+---
+## 6. R1 完整流程：四个阶段
+
+R1-Zero 证明了「纯 RL 能练出推理」，但它的输出可读性差、语言混杂，而且从 base 直接 RL 的早期非常不稳定。正式的 DeepSeek-R1 用四个阶段解决这些问题（v1 第 2.3 节）：
+
+| 阶段 | 做什么 | 数据 / 奖励 | 解决上一阶段的什么问题 |
+|---|---|---|---|
+| ① 冷启动 SFT | 在 V3-Base 上用**数千条**长思维链数据 SFT | 人工筛选/整理的可读长 CoT，输出格式 `\|special_token\|<reasoning_process>\|special_token\|<summary>`（v1） | R1-Zero 从 base 直接 RL：早期不稳定、输出没法读 |
+| ② 面向推理的 RL | 和 R1-Zero 一样的大规模 GRPO | 规则奖励 + **语言一致性奖励**（思维链中目标语言词的比例，和准确率直接相加，v1） | 语言混杂。代价：消融实验显示性能略有下降（v1），但更符合人的阅读习惯 |
+| ③ 拒绝采样 + SFT | 用 ② 的检查点对每题采样多个回答，只保留答对、格式好、不混语言的；再加非推理数据（写作、问答、翻译等，部分复用 V3 的 SFT 数据）；**回到 V3-Base 重新 SFT** | 约 60 万推理样本 + 约 20 万非推理样本 ≈ 80 万 | ② 只练了推理题，通用能力（写作、对话）不够；拒绝采样把 RL 学到的能力「固化」成干净的 SFT 数据 |
+| ④ 面向全场景的 RL | 第二轮 RL，覆盖所有类型的 prompt | 推理题用规则奖励；通用题用奖励模型对齐人类偏好（有用性、无害性）。v2：偏好奖励模型只在最后 400 步加入 | ③ 之后对齐还不够；同时防止奖励模型被 hack（只在最后少量步数用） |
+
+v1 写到拒绝采样时过滤掉了「语言混杂、段落过长、带代码块」的思维链。v2 还提到第一阶段 RL 把 GRPO 的裁剪比 ε 设成了 10（v2 原文如此；这么大的 ε 基本等于不裁剪，具体原因原文没展开，这里不做解读）。
+
+### 6.1 玩具版：冷启动 → 带语言一致性奖励的 RL → 拒绝采样
+
+接着用玩具模型走一遍前三个阶段，起点用**弱 base**（它的 R1-Zero 走得最慢、语言也最混）：
+
+1. **冷启动**：200 条「干净」的数据（带标签 + 中间步骤 + 只用数字），SFT 60 步。对应论文的「数千条」。
+2. **带语言一致性奖励的 RL**：奖励 = 格式 + 准确 + 1.0 × 数字比例（和论文一样直接相加），60 步。
+3. **拒绝采样**：每道题采样 4 个回答，只保留「格式对 + 答对 + 不混语言」的，去重后做成 SFT 数据（第 7 节用它做蒸馏）。
+
+##CODE
+t0 = time.time()
+cr = random.Random(7)
+cold_data = []
+for _ in range(200):
+    q = make_q(cr); cold_data.append((enc(prompt_str(q)), enc(base_response(q, cr, mix=(0, 0, 1), p_other=0.0)) + [EOS]))
+print("冷启动数据示例：", prompt_str(make_q(cr)), "→", dec(cold_data[0][1]))
+cold = copy.deepcopy(weak_base); g = random.Random(0); torch.manual_seed(0)
+opt_c = torch.optim.AdamW(cold.parameters(), lr=1e-3, weight_decay=0.01)
+for _ in range(60): sft_step(cold, opt_c, g.sample(cold_data, 64))
+print("① 冷启动后：", evaluate(cold))
+stage2 = copy.deepcopy(cold)
+hist_s2 = grpo_train(stage2, frozen(cold), 60, lang_w=1.0)
+print("② 带语言一致性奖励的 RL 后：", evaluate(stage2))
+print(f"用时 {time.time() - t0:.0f}s")
+
+##MD
+- **冷启动**只用了 200 条数据、60 步 SFT（约 1 秒），弱 base 就几乎全部改用「带标签 + 步骤」（500 条里 491 条），格式且答对从 37.2% 升到 87.8%，思维链里只用数字——冷启动数据长什么样，模型就学成什么样。对比 5.5 节：弱 base 直接做 R1-Zero，100 步后也只有 71.0%。**冷启动给了 RL 一个好起点**，这正是 R1 加这一步的理由。
+- **带语言一致性奖励的 RL**（60 步）之后格式且答对 95.8%，数字比例始终保持 1.00。玩具里冷启动已经把混杂去掉了，语言奖励只是「守住」它；论文提到的「加语言一致性奖励后推理性能略有下降」，玩具里没有做对照实验，看不出来。
+
+### 练习 2：真实场景的语言一致性奖励
+
+玩具里「语言」是数字和字母。真实的 R1 场景是：用户用中文提问，思维链却中英文混着写。实现 `language_consistency_reward(cot, target="zh")`：把思维链切成「词」——每个汉字算一个词，每个连续的英文字母串算一个词（数字、标点、空白、LaTeX 符号都不算词）——返回目标语言词所占比例；一个词都没有时返回 0.0。
+
+##CODE
+def language_consistency_reward(cot, target="zh"):
+    # 提示：re.findall(r"[\u4e00-\u9fff]|[A-Za-z]+", cot) 一次切出所有「词」
+    raise NotImplementedError
+
+def test_lang():
+    assert language_consistency_reward("先算三加四等于七") == 1.0
+    assert language_consistency_reward("Let me compute 3+4") == 0.0
+    assert abs(language_consistency_reward("先算 3+4，wait，再检查") - 5 / 6) < 1e-9      # 5 个汉字 + 1 个英文词
+    assert language_consistency_reward("Wait, 等等", target="en") == 1 / 3
+    assert language_consistency_reward("3+4=7") == 0.0
+exercise("language_consistency_reward", test_lang)
+
+##MD
+<details><summary>参考答案</summary>
+
+```python
+def language_consistency_reward(cot, target="zh"):
+    words = re.findall(r"[\u4e00-\u9fff]|[A-Za-z]+", cot)
+    if not words: return 0.0
+    n_zh = sum(1 for w in words if "\u4e00" <= w[0] <= "\u9fff")
+    return (n_zh if target == "zh" else len(words) - n_zh) / len(words)
+```
+</details>
+
+### 6.2 拒绝采样：把 RL 模型的能力做成 SFT 数据
+
+##CODE
+def rejection_sample(model, n_questions=400, k=4, seed=123):
+    rs = random.Random(seed); torch.manual_seed(seed)
+    qs = [make_q(rs) for _ in range(n_questions)]
+    P = [enc(prompt_str(q)) for q in qs for _ in range(k)]
+    ss = [dec(x.tolist()) for x in generate(model, P)]
+    kept, stats = {}, {"采样总数": len(ss), "格式错": 0, "答错": 0, "语言混杂": 0}
+    for i, s in enumerate(ss):
+        q = qs[i // k]
+        if not format_reward(s): stats["格式错"] += 1; continue
+        if not accuracy_reward(s, gt(q)): stats["答错"] += 1; continue
+        if lang_ratio(s) is not None and lang_ratio(s) < 1.0: stats["语言混杂"] += 1; continue
+        kept.setdefault(i // k, set()).add(s)                       # 同一道题的相同回答去重
+    data = [(enc(prompt_str(qs[j])), enc(s) + [EOS]) for j, v in kept.items() for s in sorted(v)]
+    stats["保留（去重后）"] = len(data); stats["至少保留 1 条的题"] = f"{len(kept)}/{n_questions}"
+    return data, stats
+
+t0 = time.time()
+distill_data, rs_stats = rejection_sample(stage2)
+print("从 ② 的模型拒绝采样：", rs_stats)
+_, rs_stats_zero = rejection_sample(zero_weak)
+print("对比：从弱 base 的 R1-Zero 拒绝采样：", rs_stats_zero)
+print("样本：", dec(distill_data[0][1]), "|", dec(distill_data[1][1]))
+print(f"用时 {time.time() - t0:.0f}s")
+
+##MD
+- 从 ② 的模型采 1600 条，只有 6 条格式错、115 条答错、3 条语言混杂；去重后保留 387 条，覆盖 378/400 道题（奇偶校验每道题正确的步骤序列是唯一的，所以去重后基本每题一条）。
+- 同样的过滤用在「弱 base 直接 R1-Zero」的模型上：394 条答错，**443 条因为语言混杂被丢掉**。R1-Zero 的输出不适合直接当 SFT 数据，这就是 R1 要先冷启动、加语言一致性奖励，再做拒绝采样的原因（v1 也写明过滤掉了语言混杂的思维链）。
+
+第 ④ 阶段（全场景 RL）在玩具上没有对应物（我们只有一种题），这里不演示。
+
+---
+## 7. 蒸馏：只 SFT，不做 RL
+
+R1 用第 ③ 阶段那 80 万条样本，直接 SFT 了 6 个开源小模型：Qwen2.5-Math-1.5B、Qwen2.5-Math-7B、Qwen2.5-14B、Qwen2.5-32B、Llama-3.1-8B、Llama-3.3-70B-Instruct，**只做 SFT（2～3 个 epoch）、不做 RL**（v1 2.4 节：「For distilled models, we apply only SFT and do not include an RL stage」）。
+
+v1 表 5（节选，AIME 2024 / MATH-500 pass@1）：
+
+| 模型 | AIME 2024 pass@1 | AIME cons@64 | MATH-500 | GPQA Diamond | LiveCodeBench |
+|---|---|---|---|---|---|
+| GPT-4o-0513 | 9.3 | 13.4 | 74.6 | 49.9 | 32.9 |
+| OpenAI-o1-mini | 63.6 | 80.0 | 90.0 | 60.0 | 53.8 |
+| R1-Distill-Qwen-1.5B | 28.9 | 52.7 | 83.9 | 33.8 | 16.9 |
+| R1-Distill-Qwen-7B | 55.5 | 83.3 | 92.8 | 49.1 | 37.6 |
+| R1-Distill-Qwen-14B | 69.7 | 80.0 | 93.9 | 59.1 | 53.1 |
+| R1-Distill-Qwen-32B | 72.6 | 83.3 | 94.3 | 62.1 | 57.2 |
+| R1-Distill-Llama-8B | 50.4 | 80.0 | 89.1 | 49.0 | 39.6 |
+| R1-Distill-Llama-70B | 70.0 | 86.7 | 94.5 | 65.2 | 57.5 |
+
+**关键对比是 v1 表 6**：同一个 Qwen2.5-32B-Base，一边直接做大规模 RL（超过 1 万步，得到 DeepSeek-R1-Zero-Qwen-32B），一边用 R1 的数据蒸馏：
+
+| 模型 | AIME pass@1 | AIME cons@64 | MATH-500 | GPQA Diamond | LiveCodeBench |
+|---|---|---|---|---|---|
+| QwQ-32B-Preview | 50.0 | 60.0 | 90.6 | 54.5 | 41.9 |
+| DeepSeek-R1-Zero-Qwen-32B（直接 RL） | 47.0 | 60.0 | 91.6 | 55.0 | 40.2 |
+| DeepSeek-R1-Distill-Qwen-32B（蒸馏） | **72.6** | **83.3** | **94.3** | **62.1** | **57.2** |
+
+论文的结论：(1) 把强模型的推理蒸馏到小模型效果非常好，而小模型上做大规模 RL 算力开销大、效果还可能不如蒸馏；(2) 但要突破智能的边界，仍然需要更强的 base 和更大规模的 RL。
+
+**为什么蒸馏更好？** RL 只能放大模型**自己采样得到**的好行为：小/弱模型很少采到长而正确的推理，正奖励稀少、组内全错的「无效组」多，探索效率低。蒸馏直接把大模型探索出来的推理轨迹当监督信号，等于跳过了最贵的探索。
+
+### 7.1 玩具对比：弱 base 直接 RL vs 用拒绝采样数据 SFT
+
+用第 6.2 节的数据 SFT 弱 base（不做 RL），和 5.5 节「弱 base 直接 R1-Zero」比。为了公平，SFT 的样本量和 RL 相当：RL 跑了 100 步 × 128 条 = 12,800 条 rollout；SFT 跑 100 步 × 64 条 = 6,400 条（从上面的数据里有放回抽）。
+
+##CODE
+t0 = time.time()
+student = copy.deepcopy(weak_base); g = random.Random(0); torch.manual_seed(0)
+opt_s = torch.optim.AdamW(student.parameters(), lr=1e-3, weight_decay=0.01)
+for _ in range(100): sft_step(student, opt_s, [g.choice(distill_data) for _ in range(64)])
+res = {"弱 base（起点）": evaluate(weak_base), "弱 base + 直接 RL 100 步": evaluate(zero_weak),
+       "弱 base + 蒸馏 SFT 100 步": evaluate(student), "老师（② 的模型）": evaluate(stage2)}
+for k, v in res.items(): print(f"{k:22s} 格式且答对 {v['格式且答对']:.1%}   {v['风格分布']}")
+print(f"用时 {time.time() - t0:.0f}s")
+
+##CODE
+fig, ax = plt.subplots(figsize=(8, 3.2))
+names = list(res); vals = [res[k]["格式且答对"] * 100 for k in names]
+bars = ax.barh(names, vals, color=["C7", "C1", "C2", "C0"])
+for b_, v in zip(bars, vals): ax.text(v + 1, b_.get_y() + b_.get_height() / 2, f"{v:.1f}%", va="center")
+ax.set_xlim(0, 110); ax.invert_yaxis(); ax.set_xlabel("测试集「格式正确且答对」比例（%）")
+ax.set_title("玩具版表 6：同一个弱 base，直接 RL vs 蒸馏"); plt.tight_layout(); plt.show()
+
+##MD
+同一个弱 base：**直接 RL 100 步是 71.0%，用老师的拒绝采样数据 SFT 100 步是 92.6%**，接近老师（② 的模型）的 95.8%。蒸馏只用了 6,400 条样本、不需要在线采样和打分，用时约 6 秒，而直接 RL 用了约 35 秒。原因和论文的解释一致：弱 base 自己写步骤时只有 76% 答对，RL 只能在它自己采到的回答里挑好的；SFT 则直接模仿老师已经算对的步骤。
+
+两点说明：(1) 这里的「学生」和老师参数一样多，只是预训练得少，所以对应的是表 6（同一个 Qwen2.5-32B-Base，RL vs 蒸馏），而不是表 5 的「大蒸小」；(2) 老师本身也是从弱 base 经冷启动 + RL 得到的，玩具里「老师」比学生强，靠的是 200 条冷启动数据，而真实 R1 的老师强在 671B 的 base 和大规模 RL。
+
+---
+## 8. 失败的尝试：PRM 和 MCTS
+
+论文 v1 第 4.2 节专门写了两个「没成功」的方向，面试很爱问：
+
+**过程奖励模型（PRM）**：给推理的每一步打分，看起来比只看最终答案更细。论文列了三个问题：
+
+1. 一般推理里**很难明确定义「一步」**是什么粒度；
+2. **很难判断中间某一步对不对**：用模型自动标注效果不理想，人工标注又无法规模化；
+3. **一旦引入基于模型的 PRM，就不可避免地导致 reward hacking**，重新训练奖励模型又需要额外资源、让训练流程更复杂。
+
+结论：PRM 在对 top-N 回答重排序、引导搜索时有用，但相对它在大规模 RL 里带来的额外计算开销，收益有限。
+
+**蒙特卡洛树搜索（MCTS）**：受 AlphaGo / AlphaZero 启发，把答案拆成小块，用预训练的价值模型引导搜索。问题：
+
+1. 棋类的搜索空间相对明确，**token 生成的搜索空间指数级更大**；限制每个节点的最大扩展数又容易陷入局部最优；
+2. 价值模型直接决定每一步搜索的质量，而**细粒度的价值模型本身很难训练**；AlphaGo 能靠逐步改进价值模型提升性能，这在 token 生成里很难复制。
+
+结论：MCTS 配合预训练价值模型能在推理时提升表现，但「**通过自我搜索迭代提升模型性能仍是重大挑战**」。
+
+两者的共同点：都引入了一个需要学习的「中间评判者」（PRM、价值模型），而它正是大规模 RL 里最容易被钻空子、最难训准的部分。R1 的选择是把评判者换成**规则**，用「采样 G 个 + 组内比较」代替细粒度的价值估计。
+
+---
+## 9. 真实规模：R1-Zero 的一次 RL 要算多少
+
+用论文和 V3 技术报告（arXiv 2412.19437，4.2 节）的真实配置估算 rollout 的开销。已知数（都核对过原文）：
+
+- V3 / R1：61 层，总参数 671B，每 token 激活 37B；MLA 的 KV 压缩维度 $d_c=512$，解耦 RoPE 的 key 维度 $d_h^R=64$；128 个头，每头 $d_h=128$。
+- R1-Zero（v2）：每步 32 道题 × 16 个输出 = 512；每次 rollout 生成 8192 个输出，分 16 个 mini-batch 各更新一次；共 10,400 步；最大长度 32,768（8.2k 步之后 65,536）；每 400 步把参考模型换成最新策略。
+
+**平均回答长度论文没有给一个数**（图里是一条曲线），下面用几档假设值，标为「假设」。
+
+##CODE
+L_layers, d_c, d_rope, n_heads, d_head = 61, 512, 64, 128, 128      # V3 技术报告 4.2 节
+active, total = 37e9, 671e9
+bytes_bf16 = 2
+
+kv_mla = L_layers * (d_c + d_rope) * bytes_bf16                     # MLA：每层只缓存压缩后的 c_KV 和共享的 RoPE key
+kv_mha = L_layers * 2 * n_heads * d_head * bytes_bf16                # 假如用同样头数的标准 MHA（K 和 V 各 128×128）
+print(f"每 token 的 KV cache：MLA {kv_mla / 1024:.1f} KB，  同规模 MHA {kv_mha / 2**20:.2f} MB（{kv_mha / kv_mla:.0f} 倍）")
+for L in [32768, 65536]:
+    print(f"  一条 {L:,} token 的回答：MLA {kv_mla * L / 2**30:.2f} GiB，MHA {kv_mha * L / 2**30:.0f} GiB")
+
+outputs_per_rollout, steps_total, per_step = 8192, 10400, 512
+print(f"\n每次 rollout {outputs_per_rollout} 个输出 = {outputs_per_rollout // per_step} 个训练 step；全程 {steps_total:,} 步 ≈ {steps_total * per_step / 1e6:.2f}M 个输出，"
+      f"{steps_total // (outputs_per_rollout // per_step)} 次 rollout")
+print("\n假设的平均回答长度 → 每次 rollout 的生成量（前向 FLOPs ≈ 2 × 激活参数 × token，忽略注意力）")
+for avg in [2000, 8000, 16000]:                                       # 假设值
+    tok = outputs_per_rollout * avg
+    print(f"  平均 {avg:>6,} token：{tok / 1e6:6.1f}M token，≈ {2 * active * tok:.2e} FLOPs，"
+          f"若所有序列同时在显存里，KV cache ≈ {kv_mla * tok / 2**40:.1f} TiB")
+print(f"\n权重本身：BF16 {total * 2 / 1e12:.2f} TB，FP8 {total / 1e12:.2f} TB；策略 + 参考模型各一份（参考模型每 400 步更新）")
+
+##MD
+几点体会：
+
+- **RL 的大头是 rollout（推理），不是反向传播**。一次 rollout 要生成几千万到上亿 token，每个 token 都要跑一遍 37B 激活参数的前向；训练只是在这些样本上各算一次梯度。所以 RL 系统的关键是推理引擎（vLLM / SGLang 一类）和训练引擎之间的权重同步、长尾序列（最长的那条拖慢整批）的调度。
+- **长回答把 KV cache 推到极限**：一条 64K token 的回答，MLA 下 KV cache 约 4 GiB；如果是同规模的标准 MHA 要约 250 GiB，根本跑不了。MLA（进阶专题 01）对 R1 这种长思维链 RL 是刚需。
+- 组大小 G=16 直接乘在生成量上：GRPO 省掉了 critic 的显存和训练，但把成本转移到了「多采样」上。
+
+##CODE
+print(f"整本 notebook 运行时间：{time.time() - T_START:.0f}s")
+
+##MD
+---
+## 10. 面试题（附参考答案）
+
+**Q1：R1-Zero 和 R1 有什么区别？为什么有了 R1-Zero 还要做 R1？**
+<details><summary>参考答案</summary>
+R1-Zero 直接从 V3-Base 做 GRPO，只用规则奖励（准确 + 格式），没有任何 SFT，证明了「纯 RL 能激发推理」。但它可读性差、语言混杂，早期训练不稳定。R1 在前面加了数千条长 CoT 的冷启动 SFT，RL 时加语言一致性奖励，之后用拒绝采样得到约 80 万条数据（60 万推理 + 20 万非推理）回到 V3-Base 重新 SFT，最后再做一轮面向全场景（推理 + 有用性 + 无害性）的 RL。R1 推理能力和 R1-Zero 相当或更好，同时可读、通用。
+</details>
+
+**Q2：为什么 R1 用规则奖励而不是神经奖励模型？什么时候规则奖励不够用？**
+<details><summary>参考答案</summary>
+论文的理由：神经奖励模型（ORM 和 PRM）在大规模 RL 中容易被 reward hacking，重训奖励模型又增加资源和流程复杂度。规则奖励（判答案、跑测试用例）几乎骗不了，而且便宜、确定。不够用的场景：没有唯一答案的任务（写作、开放问答、对话风格、安全性），这时只能用奖励模型；R1 第四阶段就是对通用数据用偏好奖励模型（v2：只在最后 400 步加入，减少被 hack 的机会）。规则本身也要写严：多个答案、标签嵌套、答案后多余内容都应判错，宁可漏判不可误判。
+</details>
+
+**Q3：GRPO 和 PPO 的区别？R1 为什么选 GRPO？**
+<details><summary>参考答案</summary>
+PPO 需要一个和策略同规模的 critic 估计逐 token 价值，用 GAE 算优势；GRPO 对每题采样 G 个回答，用组内奖励的均值/标准差标准化作为优势，同一回答的所有 token 共享优势，不需要 critic。对 671B 的模型，省掉 critic 意味着省掉一整份模型参数、梯度和优化器状态；而且 LLM 的奖励只在结尾给一次，逐 token 价值本来就难估。代价是每题要采样 G 次（R1-Zero G=16），以及奖励全相同的组没有梯度。
+</details>
+
+**Q4：R1-Zero 的回答为什么会越来越长？**
+<details><summary>参考答案</summary>
+奖励只看答案对不对，没有直接鼓励长度。长度增长是因为「多想、反思、验证」能提高答对率：RL 放大了 base 中已有的长推理行为（本章玩具实验里就是 RL 选中了 base 本来就会、但只占 25% 的「写中间步骤」模式）。另一个被指出的原因是损失的长度偏置：按 1/|o_i| 在回答内平均，错误的长回答每个 token 受的惩罚更小（Dr. GRPO 的分析）。另外也要注意上限：最大长度（R1-Zero 32K→64K）截断的回答会被判错，这也在约束长度。
+</details>
+
+**Q5：语言混杂是怎么产生的？R1 怎么解决？代价是什么？**
+<details><summary>参考答案</summary>
+base 在多语言语料上预训练，思维链用哪种语言对答案对错没有直接影响，规则奖励对此不敏感，所以 RL 不会主动纠正（玩具实验里强 base 的混杂在 R1-Zero 训练中一直存在）。R1 的办法：冷启动数据本身是可读、单一语言的；推理 RL 阶段加语言一致性奖励 = 思维链中目标语言词的比例，直接加到准确率奖励上；拒绝采样时过滤掉语言混杂的 CoT。代价：消融实验显示推理性能略有下降，但可读性更好。
+</details>
+
+**Q6：为什么蒸馏比小模型直接做 RL 效果好？**
+<details><summary>参考答案</summary>
+v1 表 6：同一个 Qwen2.5-32B-Base，直接 RL 1 万多步 AIME pass@1 = 47.0，用 R1 的 80 万条数据只做 SFT = 72.6。RL 只能放大模型自己能采样到的好行为；弱模型采到长而正确推理的概率低，正样本稀少、无效组多，探索代价极高。蒸馏把强模型探索好的轨迹直接当监督信号，跳过了探索。论文同时指出，要突破能力上限还是需要更强的 base 和更大规模的 RL——蒸馏的上限是老师。
+</details>
+
+**Q7：KL 系数 β 起什么作用？R1-Zero 为什么用这么小的 β（0.001）？**
+<details><summary>参考答案</summary>
+KL 项把策略拴在参考模型附近，防止策略走得太远导致语言退化、被奖励钻空子、训练崩溃。但 R1 想要的恰恰是「长出 base 没有的新行为」（长思维链），KL 太大会把回答长度和行为变化都拉回去，所以 β 很小；同时每 400 步把参考模型换成最新策略（v2），让 KL 约束「跟着走」。很多后续工作（如 DAPO）对推理 RL 直接去掉 KL。玩具实验里 β=0.5 时 KL 被压得最低，学得也最慢。
+</details>
+
+**Q8：GRPO 里奖励全相同的组会怎样？怎么处理？**
+<details><summary>参考答案</summary>
+std=0，优势全为 0，这组只剩 KL 项的梯度，等于浪费了 G 次采样。规则奖励下题目太简单（全对）或太难（全错）都会这样，训练后期简单题越来越多。处理：动态采样（DAPO：过滤掉全对/全错的组，补采新题）、按难度筛选训练数据、增大 G、或者设计更连续的奖励。
+</details>
+
+**Q9：ratio 和 clip 在 GRPO 里什么时候真正起作用？**
+<details><summary>参考答案</summary>
+只有当同一批 rollout 被用于多次梯度更新时：第一次更新时 π_θ = π_old，ratio ≡ 1，clip 不触发。R1-Zero（v2）每次 rollout 8192 个输出切成 16 个 mini-batch 依次更新，后面的 mini-batch 是「旧数据」，ratio 偏离 1，clip 才起作用。本章 5.4 节的演示里第 2 次更新时才出现被裁掉的 token。
+</details>
+
+**Q10：为什么 PRM 和 MCTS 在 R1 里没成功？**
+<details><summary>参考答案</summary>
+PRM：一般推理里「一步」难以定义；中间步骤对错难判（模型标注不准、人工标注不可扩展）；基于模型的 PRM 一旦引入就会被 reward hacking。MCTS：token 级搜索空间比棋类大得多，限制扩展又会陷入局部最优；细粒度价值模型难训练，AlphaZero 式「价值模型迭代提升」难以复制。共同点：都依赖一个可学习的中间评判者，正是大规模 RL 最容易被钻空子、最难训准的环节。
+</details>
+
+**Q11：「aha moment」说明 RL 创造了新能力吗？**
+<details><summary>参考答案</summary>
+论文的解读是反思行为在 RL 中自发涌现（v2：反思时「wait」一词使用量突增）。但后续研究发现部分 base 模型在 RL 前就已经会自我反思，RL 更像是在放大和稳定 base 里已有的行为，而不是从零创造。比较稳妥的说法：RL 让「反思」从偶然出现变成稳定使用，并和最终答对率挂钩。
+</details>
+
+**Q12：如果让你在 7B 模型上复现 R1-Zero，你会注意什么？**
+<details><summary>参考答案</summary>
+(1) base 要够强（本章玩具：弱 base 的 RL 明显更慢、最终 71% vs 95%），优先选数学预训练充分的 base；(2) 奖励函数写严并写单元测试，监控是否出现投机格式；(3) 监控回答长度、组内有效比例、KL、clip 比例、截断比例；(4) 题目难度要匹配：过滤全对/全错的题（动态采样）；(5) 考虑 Dr. GRPO / DAPO 的修改（去掉长度归一、token 级平均、去掉 KL 或调大 ε 上界）；(6) 如果只是想要一个强推理小模型，先试蒸馏——表 6 说明这往往更划算。
+</details>
+
+---
+## 延伸阅读
+
+- DeepSeek-AI. *DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning*. arXiv 2501.12948（v1 2025-01；v2 2026-01，Nature 645, 633–638）。
+- Shao et al. *DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models*. arXiv 2402.03300（GRPO 的出处，4.1 节）。
+- DeepSeek-AI. *DeepSeek-V3 Technical Report*. arXiv 2412.19437（R1 的 base，MLA / MoE 配置见 4.2 节）。
+- Schulman et al. *Proximal Policy Optimization Algorithms*. arXiv 1707.06347。
+- Lightman et al. *Let's Verify Step by Step*. arXiv 2305.20050（过程奖励模型 PRM 的代表工作，对照第 8 节）。
+- Liu et al. *Understanding R1-Zero-Like Training: A Critical Perspective*. arXiv 2503.20783（Dr. GRPO：base 里已有的反思、GRPO 的长度偏置）。
+- Yu et al. *DAPO: An Open-Source LLM Reinforcement Learning System at Scale*. arXiv 2503.14476（动态采样、解耦 clip、token 级损失）。

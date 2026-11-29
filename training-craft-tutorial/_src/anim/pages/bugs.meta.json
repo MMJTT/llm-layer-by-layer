@@ -1,0 +1,8 @@
+{
+ "title": "数据与实现 bug 巡检动画",
+ "h1": "一条 SFT 样本上的 bug 巡检：shift、mask、因果性与 zero_grad",
+ "kicker": "训练基本功动画 · 10 / Bug 排查清单",
+ "lede": "拿 notebook 里真实的一条 SFT 样本（「请计算2加7」→「2+7=9」），把 input_ids、labels、logits 的对齐关系一格一格摆出来：正确的 shift 是什么样，没 shift、shift 两次、mask 错位、pad 进 loss 各自错在哪一格；再看注意力的因果三角，以及 mask 全 1 时「改掉未来、过去也跟着变」的因果性检查；最后看 zero_grad 放错位置让梯度越积越大，以及 overfit 一个 batch 能抓住哪些 bug、漏掉哪些。表里的 loss 数字来自 notebook 的真实实验，注意力和 SGD 部分在页面里用固定种子真实算出。",
+ "legend": [["特殊 token / pad", "var(--accent)"], "x", ["助手回答", "var(--v)"], ["计 loss 的 label", "var(--o)"], ["bug / 泄漏", "var(--k)"], ["概率 / 注意力权重", "var(--s)"]],
+ "foot": "<p>对应教程：<b>training-craft-tutorial / 10_数据与实现bug_显存_DDP排查清单.ipynb</b> 的 10.2.4 节（动画格所在处）。第 1–2 步对应 10.2.2–10.2.3 节（token 角色与 labels 审计），第 3–7 步对应 10.1.2 与 10.2.1 节（shift、mask、pad 四种 bug），第 8–10 步对应 10.3.1 节（因果性检查），第 11 步对应 10.5.1 节（zero_grad），第 12 步对应 10.1.2 节的 overfit 结果表，第 13 步对应 10.9 节的清单。</p><p>玩具规模：loss 曲线和结果表来自 notebook 里 0.53M 参数的 TINY MiniMind（hidden 64、2 层）在 6 条样本上 overfit 200 步（AdamW lr 3e-3）；注意力是页面里 8 个 token、d = 6、固定种子的单头注意力；zero_grad 一步用 4 维线性回归、SGD lr 0.15 跑 12 步。数字只说明机制，不是真实规模模型的数值。方向键 ← → 翻页，空格播放。</p>"
+}

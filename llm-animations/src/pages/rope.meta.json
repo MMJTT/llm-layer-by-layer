@@ -1,0 +1,17 @@
+{
+ "title": "RoPE 旋转位置编码",
+ "h1": "RoPE：用旋转把位置写进 q 和 k",
+ "kicker": "大模型原理动画 · 3 / 架构基础",
+ "lede": "从「注意力分不清词序」出发，看 RoPE 如何按位置旋转 q、k，为什么分数只依赖相对距离，MiniMind 的 rotate_half 排布、cos/sin 表、远程衰减和 YaRN 外推。",
+ "legend": [
+  "q",
+  "k",
+  "s",
+  "o",
+  [
+   "旋转 / 位置",
+   "var(--accent)"
+  ]
+ ],
+ "foot": "<p>对应教程：<b>minimind-tutorial / 01_模型结构逐行精读.ipynb</b> 的 1.2 节 RoPE（含远程衰减实验与 YaRN）。代码片段来自 MiniMind 提交 96de892 的 model_minimind.py（precompute_freqs_cis、apply_rotary_pos_emb、Attention.forward）。</p><p>表盘、cos/sin 表、远程衰减和 YaRN 用的是真实 MiniMind 数值（head_dim = 96，rope_theta = 1e6）；其余步骤为了画出每个数，用玩具设置：head_dim = 8、base = 100、权重随机初始化（固定种子），计算方式与官方一致。方向键 ← → 翻页，空格播放。</p>"
+}

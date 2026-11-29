@@ -1,0 +1,10 @@
+{
+  "_说明": "第二轮所有 MiniMind 对比共用这一份解码参数。改了就要全部模型重评，不能只改一个。",
+  "do_sample": true,
+  "temperature": 0.7,
+  "top_p": 0.9,
+  "top_k": 0,
+  "repetition_penalty": 1.15,
+  "max_new_tokens": 512,
+  "seed": 1234
+}

@@ -1,0 +1,103 @@
+<article class="nb readme"><div class="md"><p>10 本已经跑好的 Jupyter 教程，每本嵌一个分步动画。前 5 本讲网络里的基础零件（归一化、池化、激活、初始化、优化器），后 5 本讲训练时怎么调参、怎么看 loss 曲线、怎么查 NaN 和各种隐蔽 bug。</p>
+<h2 id="tc-intro-s1">放在学习路线的哪里</h2>
+<ul>
+<li><strong>第一段「基础件」（01～05）</strong>：学完 MiniMind 第 0 章（PyTorch、训练循环、Tokenizer）之后、读 MiniMind 第 1 章模型结构之前。读模型结构时遇到的 RMSNorm、SwiGLU、残差、AdamW、warmup+cosine，这里先把直觉和「为什么」讲透。</li>
+<li><strong>第二段「调参与 Debug」（06～10）</strong>：学完 MiniMind 训练流程（预训练 → SFT → LoRA → DPO → GRPO）之后。这时你已经亲手跑过训练，再学怎么调、怎么查最有体感；上 8 卡 H20 跑真实训练之前一定要读完第 10 章的 checklist。</li>
+</ul>
+<h2 id="tc-intro-s2">学习顺序</h2>
+<div class="scroll tbl"><table>
+<thead>
+<tr>
+<th>顺序</th>
+<th>教程</th>
+<th>动画（在哪一节）</th>
+<th>讲什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>01</td>
+<td><code>01_归一化_BN_LN_RMSNorm.ipynb</code></td>
+<td><code>norm</code>（2.3）</td>
+<td>BN / LN / RMSNorm / GroupNorm 各在哪个轴上统计，BN 的训练推理两套行为，为什么 LLM 用 RMSNorm + Pre-LN，QK-Norm</td>
+</tr>
+<tr>
+<td>02</td>
+<td><code>02_池化与序列聚合.ipynb</code></td>
+<td><code>pool</code>（2.3）</td>
+<td>max / avg / global pooling 的前向反向、平移不变性、感受野；句向量的 CLS / masked mean / last-token / attention pooling 和 padding 坑</td>
+</tr>
+<tr>
+<td>03</td>
+<td><code>03_激活函数与FFN_SwiGLU.ipynb</code></td>
+<td><code>act</code>（5.3）</td>
+<td>sigmoid / tanh 饱和、dead ReLU、GELU / SiLU、SwiGLU 为什么是 3 个矩阵和 8/3·d</td>
+</tr>
+<tr>
+<td>04</td>
+<td><code>04_初始化_残差缩放_Dropout.ipynb</code></td>
+<td><code>init</code>（2.5）</td>
+<td>方差逐层相乘、Xavier / Kaiming、nn.Linear 默认初始化、GPT-2 残差缩放、残差直通路、Dropout</td>
+</tr>
+<tr>
+<td>05</td>
+<td><code>05_优化器与学习率调度.ipynb</code></td>
+<td><code>optim</code>（3.6）</td>
+<td>SGD / Momentum / Adam / AdamW 在等高线上的轨迹、bias correction、β2=0.95、warmup+cosine 与 WSD、Lion / Muon</td>
+</tr>
+<tr>
+<td>06</td>
+<td><code>06_调参方法论_学习率_batch_裁剪.ipynb</code></td>
+<td><code>tune</code>（2.1）</td>
+<td>先调什么、学习率网格与 LR range test、batch 与学习率、梯度累积的坑、梯度裁剪、小规模搬到大规模</td>
+</tr>
+<tr>
+<td>07</td>
+<td><code>07_微调与RL调参_SFT_LoRA_DPO_GRPO.ipynb</code></td>
+<td><code>ftknobs</code>（第 2 节，2.2 之后）</td>
+<td>SFT 的 lr / epoch / mask / packing / 模板，LoRA 的 r 与 α，DPO 的 β，GRPO 的 G / 温度 / KL，症状速查表</td>
+</tr>
+<tr>
+<td>08</td>
+<td><code>08_读懂loss曲线.ipynb</code></td>
+<td><code>curves</code>（3.0）</td>
+<td>初始 loss ≈ ln V、日志该记什么、10 种曲线形态（平台、发散、震荡、spike、过拟合、标签泄漏……）亲手造出来再诊断</td>
+</tr>
+<tr>
+<td>09</td>
+<td><code>09_NaN_梯度爆炸与混合精度排查.ipynb</code></td>
+<td><code>nan</code>（2.2）</td>
+<td>NaN 从哪来、isfinite 守卫、前向 hook 找第一个坏层、anomaly 模式、逐层梯度热力图、全 mask 行、z-loss、fp16 / bf16</td>
+</tr>
+<tr>
+<td>10</td>
+<td><code>10_数据与实现bug_显存_DDP排查清单.ipynb</code></td>
+<td><code>bugs</code>（10.2.4）</td>
+<td>overfit 一个 batch 能抓哪些 bug、label shift、loss mask、因果性检查、chat template、OOM、DDP 的坑、一页 debug checklist</td>
+</tr>
+</tbody>
+</table></div>
+<p>每本的结构：本章目标和前置 → 动机 → 公式（标了出处）→ 逐行注释的最小实现 → 和 PyTorch 官方实现逐元素对比 → CPU 小实验和图 → 动画 → 真实训练里怎么做（包括在 8 卡 H20 上看什么）→ 练习（带自动检查）→ 本章要点 → 面试题（附参考答案）→ 延伸阅读。</p>
+<p>已经在别的教程讲过的内容这里只引用不重讲：LayerNorm / RMSNorm 的默写在「手撕代码」第 2 章，显存账、fp16 / bf16 位分配、loss scaling、梯度累积的证明在「分布式训练与推理」第 1 章，DDP 原理在同一教程第 2 章。</p>
+<h2 id="tc-intro-s3">自己运行</h2>
+<pre class="hl"><code>pip<span class="w"> </span>install<span class="w"> </span>torch<span class="w"> </span>matplotlib<span class="w"> </span>numpy<span class="w"> </span>jupyter
+<span class="nb">cd</span><span class="w"> </span>training-craft-tutorial<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>jupyter<span class="w"> </span>lab<span class="w">   </span><span class="c1"># 要在这个文件夹里启动：notebook 要 import tc_utils / mm_lite，动画用相对路径 animations/</span>
+</code></pre>
+<p>CPU 即可，单本 30 秒到 2.5 分钟（单线程）。图里的中文需要系统有中文字体（Noto Sans CJK / 文泉驿 / 微软雅黑等）。动画也可以单独用浏览器打开 <code>animations/*.html</code>（播放、← → 翻页、拖进度条；手机和深色模式都能看）。VS Code 里动画格可能不显示，直接用浏览器打开对应的 html。</p>
+<p>用到 MiniMind 分词器的几章（02、07、08、10）在 notebook 里带了一个纯 Python 的 BPE 替身，只在 <code>import tokenizers</code> 失败时启用，切出来的 token id 和官方逐个对上；装了 <code>tokenizers</code> 就会自动用官方实现。01、03～06 的语言模型实验用的是字符级小词表。</p>
+<h2 id="tc-intro-s4">文件</h2>
+<ul>
+<li><code>tc_utils.py</code>：<code>setup_plot()</code> 中文字体、<code>check()</code> 数值对比、<code>exercise()</code> 练习检查、<code>show_anim()</code> 嵌入动画。</li>
+<li><code>mm_lite.py</code>、<code>tokenizer.json</code>、<code>toy_data/</code>、<code>toy_ckpt/</code>：和 MiniMind 教程同一份的迷你 MiniMind 模型、分词器、一位数加法玩具数据和各阶段玩具权重。</li>
+<li><code>manifest.json</code>：顺序、标题、notebook 和动画路径、动画插在哪一节（给学习站用）。</li>
+<li><code>_src/nb/*.txt</code>：notebook 源（<code>cd _src/nb &amp;&amp; python3 nbb.py &lt;id&gt;.txt ../../&lt;文件名&gt;.ipynb</code> 重新生成并执行）。</li>
+<li><code>_src/anim/</code>：动画源和构建脚本（<code>python3 build.py &lt;id&gt;</code>），播放器和配色和其他教程的动画是同一套。</li>
+<li><code>_src/BRIEF_*.md</code>：写作提纲。</li>
+</ul>
+<h2 id="tc-intro-s5">准确性说明</h2>
+<ul>
+<li>论文公式、超参和配置核对过原文，例如：BN（1502.03167 Algorithm 2）、GroupNorm、RMSNorm（1910.07467）、Xiong et al. 2020（2002.04745）、Santurkar et al. 2018、GELU、Swish、GLU Variants（2002.05202）、Llama（2302.13971）、Llama 2（2307.09288 §2.2）、Glorot 2010、He 2015、GPT-2 §2.3、DeepNet、muP（2203.03466 摘要）、PaLM（2204.02311 §5）、Adam、AdamW、SGDR、RAdam、Lion、Muon（2502.16982）、MiniCPM WSD、DeepSeek LLM（2401.02954 §3.1）、DeepSeek-V3（2412.19437 §4.2）、Goyal 2017、McCandlish 2018、Smith 2015、LoRA、rsLoRA、DPO、DeepSeekMath、DeepSeek-R1、DAPO、OPT、Gemma 2、Sentence-BERT、NIN、ResNet、Set Transformer、Funnel-Transformer 等。PyTorch 的默认值和行为一律在本机实测或读源码确认。</li>
+<li>下面几处没有核对到原始出处，用之前自己再查一次：nanoGPT 里 <code>0.02/sqrt(2*n_layer)</code> 的写法、「最优学习率约在发散边界的 1/3～1/2」这类经验法则的出处、<code>lora_dropout</code> 的经验取值、MiniMind 官方训练脚本里部分参数的名字、HF 里 position_ids 的具体算法。</li>
+<li>玩具实验只在很小的规模上跑，有几处没复现出真实训练中的现象，教程里如实写了：RMSNorm 和 LayerNorm 的差别在种子噪声内；字符级小 LM 上 SwiGLU 没有优势；24 层玩具上不做残差缩放也没有发散；学习率网格里最优点离发散边界约 1/20 而不是常说的 1/3～1/2；LoRA 50 步内减法正确率普遍很低，热力图主要看 loss。</li>
+<li>「在 8 卡 H20 上」的命令和代码需要 GPU，没有运行过。没有跑任何真实规模的模型，也没有下载官方权重或数据。</li>
+</ul></div></article>

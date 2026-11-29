@@ -1,0 +1,883 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>归一化动画：BN、LN、RMSNorm 与 Pre/Post-LN</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700&family=Spectral:ital,wght@1,500;1,600&display=swap" rel="stylesheet">
+<style>
+/* VOICE   everyday learning: a careful textbook figure, calm and exact
+   IDEA    the figure plate of a good ML textbook, made to move: real matrices, real numbers, one step at a time
+   PICTURE the computation itself, drawn large; tensors as coloured grids whose cells carry the numbers
+   COLOUR  white (night #0d0e18), ink, ultramarine accent; Q blue, K vermilion, V green, scores berry, output amber
+   TYPE    Noto Serif SC 700 for titles, Inter + Noto Sans SC for text, Spectral italic for maths, JetBrains Mono for code
+   LAYOUT  laptop: stage left, lesson panel right; phone: title, stage, sticky controls, lesson */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf3);--ink2:light-dark(#5d5a66,#a3a2b6);
+--line:light-dark(#e2e3ea,#262940);--panel:light-dark(#f5f6fa,#131526);--accent:light-dark(#1d2bd8,#8b96ff);
+--q:light-dark(#1d2bd8,#8b96ff);--k:light-dark(#d9480f,#ff8157);--v:light-dark(#0b8a64,#3fd3a0);
+--s:light-dark(#b5257f,#f07cc4);--o:light-dark(#b7791f,#f2b84b);--x:light-dark(#3b3f4a,#c3c6d4);
+--chip:light-dark(#ffffff,#1a1c2e);--codebg:light-dark(#0f1226,#080914);--codeink:#dfe3ff}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 Inter,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;overflow-x:clip;-webkit-text-size-adjust:100%}
+a{color:var(--accent)}
+.wrap{max-width:1400px;margin:0 auto;padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+.hd{padding-top:clamp(18px,3vw,40px);padding-bottom:clamp(14px,2vw,24px);border-bottom:1px solid var(--line)}
+.hd .top{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:14px;color:var(--ink2);margin-bottom:10px}
+.hd .top a{text-decoration:none;font-weight:500}
+.hd h1{font:700 clamp(28px,4.2vw,46px)/1.1 "Noto Serif SC",serif;letter-spacing:-.01em;margin:0 0 10px;text-wrap:balance}
+.hd p{margin:0;max-width:68ch;color:var(--ink2);font-size:16px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:12px;font-size:14px;color:var(--ink2)}
+.legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.legend i{width:12px;height:12px;border-radius:3px;display:inline-block}
+.grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
+@media(min-width:1000px){.grid{grid-template-columns:minmax(0,1fr) 380px}.panel{border-left:1px solid var(--line);position:sticky;top:0;max-height:100svh;overflow:auto}}
+.stagecol{padding-top:16px}
+.fig{position:relative;min-height:300px;touch-action:manipulation}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font:500 13px/1.3 Inter,sans-serif;padding:5px 8px;border-radius:6px;opacity:0;transition:opacity .15s;white-space:nowrap;z-index:2}
+.readout{min-height:3.4em;margin:6px 0 0;padding:10px 14px;border-radius:10px;background:var(--panel);font-size:15px;line-height:1.55;color:var(--ink);overflow-wrap:anywhere}
+.readout:empty{background:transparent}
+.readout b{font-weight:600}
+.readout .m{font-family:Spectral,"Noto Serif SC",serif;font-style:italic;font-size:17px}
+.ctrl{display:flex;align-items:center;gap:8px;padding:12px 0;background:var(--bg);z-index:3}
+@media(max-width:999px){.ctrl{position:sticky;bottom:0;border-top:1px solid var(--line);padding-bottom:max(12px,env(safe-area-inset-bottom,0px))}}
+.ctrl button{flex:none;width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--chip);color:var(--ink);display:grid;place-items:center;cursor:pointer}
+.ctrl button:hover{border-color:var(--accent)}
+.ctrl button:focus-visible,.steps button:focus-visible,.ctrl input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ctrl button.play{width:52px;height:52px;background:var(--accent);border-color:var(--accent);color:#fff}
+:root[data-theme=dark] .ctrl button.play{color:#0d0e18}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .ctrl button.play{color:#0d0e18}}
+.ctrl button:disabled{opacity:.35;cursor:default}
+.ctrl svg{width:20px;height:20px}
+.ctrl input[type=range]{flex:1;appearance:none;-webkit-appearance:none;height:44px;background:transparent;cursor:pointer}
+.ctrl input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--line) var(--p,0%))}
+.ctrl input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--line) var(--p,0%))}
+.ctrl input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:var(--bg);border:3px solid var(--accent);margin-top:-8px}
+.ctrl input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:var(--bg);border:3px solid var(--accent)}
+.cnt{flex:none;font:500 14px Inter,sans-serif;color:var(--ink2);font-variant-numeric:tabular-nums;white-space:nowrap;min-width:3.6em;text-align:right}
+.panel{padding:18px 0 32px}
+@media(min-width:1000px){.panel{padding:22px 0 32px 26px}}
+.sn{font-size:14px;color:var(--accent);font-weight:600}
+.panel h2{font:700 24px/1.25 "Noto Serif SC",serif;margin:4px 0 10px;text-wrap:balance}
+.sb{font-size:16px;line-height:1.7}
+.sb p{margin:0 0 10px}
+.sb b{font-weight:600}
+.sb .q{color:var(--q);font-weight:600}.sb .k{color:var(--k);font-weight:600}.sb .v{color:var(--v);font-weight:600}.sb .s{color:var(--s);font-weight:600}.sb .o{color:var(--o);font-weight:600}
+.formula{font:italic 500 20px/1.5 Spectral,"Noto Serif SC",serif;margin:12px 0;padding:10px 14px;border-left:3px solid var(--accent);background:var(--panel);border-radius:0 8px 8px 0;overflow-x:auto;white-space:nowrap}
+.formula:empty{display:none}
+.formula .n{font-style:normal;font-family:Inter,sans-serif;font-size:16px}
+.shapes{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;margin:12px 0;font-size:15px}
+.shapes:empty{display:none}
+.shapes dt{font-family:Spectral,serif;font-style:italic;font-size:17px;white-space:nowrap}
+.shapes dd{margin:0;font-family:"JetBrains Mono",monospace;font-size:14px;color:var(--ink2);overflow-wrap:anywhere}
+.code{margin:12px 0;padding:12px 14px;border-radius:10px;background:var(--codebg);color:var(--codeink);font:13px/1.6 "JetBrains Mono",ui-monospace,monospace;overflow-x:auto;white-space:pre}
+.code:empty{display:none}
+.code .c{color:#8f97c7}
+.steps{list-style:none;margin:20px 0 0;padding:16px 0 0;border-top:1px solid var(--line);display:grid;gap:2px;counter-reset:s}
+.steps button{width:100%;text-align:left;display:flex;gap:10px;align-items:baseline;background:none;border:0;color:var(--ink2);font:15px/1.4 Inter,"Noto Sans SC",sans-serif;padding:8px 10px;border-radius:8px;cursor:pointer;min-height:40px}
+.steps button::before{counter-increment:s;content:counter(s);flex:none;width:1.6em;font-variant-numeric:tabular-nums;color:var(--ink2);text-align:right}
+.steps button:hover{background:var(--panel);color:var(--ink)}
+.steps button[aria-current=step]{background:var(--panel);color:var(--ink);font-weight:600}
+.steps button[aria-current=step]::before{color:var(--accent)}
+.ft{border-top:1px solid var(--line);padding-top:18px;padding-bottom:32px;font-size:14px;color:var(--ink2)}
+.ft p{margin:0 0 6px;max-width:80ch}
+/* svg */
+svg text{font-family:Inter,"Noto Sans SC",sans-serif;fill:var(--ink)}
+svg .nd{transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .45s}
+svg .cell{transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .35s}
+svg .cell rect{transition:fill .25s}
+svg .cell text{font:500 13px Inter,sans-serif;text-anchor:middle;pointer-events:none;transition:opacity .25s}
+svg .ml{font:600 16px Spectral,"Noto Serif SC",serif;font-style:italic;text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1)}
+svg .ms{font:13px "JetBrains Mono",monospace;fill:var(--ink2);text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1)}
+svg .rl{font:500 14px Inter,"Noto Sans SC",sans-serif;text-anchor:end;transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .3s}
+svg .cl{font:13px Inter,"Noto Sans SC",sans-serif;fill:var(--ink2);text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .3s}
+svg .hb{fill:none;stroke:var(--ink);stroke-width:2.5;transition:transform .22s ease-out,opacity .2s}
+svg .hb.a{stroke:var(--accent)}
+svg .t-big{font:italic 600 22px Spectral,"Noto Serif SC",serif}
+svg .t-mid{font:500 15px Inter,"Noto Sans SC",sans-serif}
+svg .t-sm{font:13px Inter,"Noto Sans SC",sans-serif;fill:var(--ink2)}
+svg .t-ttl{font:700 16px "Noto Serif SC",serif}
+svg .t-c{text-anchor:middle}
+svg .t-e{text-anchor:end}
+svg .bx rect{transition:fill .3s,stroke .3s}
+svg .bx text{text-anchor:middle;pointer-events:none}
+svg .clk{cursor:pointer}
+svg .clk:hover rect{stroke:var(--accent);stroke-width:2.5}
+svg .arr{fill:none;stroke:var(--ink2);stroke-width:1.6}
+svg .arr.a{stroke:var(--accent)}
+svg .pth{fill:none;transition:stroke-width .3s,opacity .3s,stroke .3s}
+@media(prefers-reduced-motion:reduce){svg .nd,svg .cell,svg .ml,svg .ms,svg .rl,svg .cl,svg .hb{transition:none}}
+svg .t-big.sm{font-size:18px}
+
+
+</style>
+</head>
+<body>
+<header class="hd"><div class="wrap">
+<div class="top"><span>训练基本功动画 · 01 / 归一化</span></div>
+<h1>归一化：到底在哪个轴上算均值方差</h1>
+<p>一个 [B=4, T=3, D=6] 的小激活张量（固定种子的真实随机数）：BatchNorm 按列统计、LayerNorm 按行统计、γ 和 β、RMSNorm 只除以 RMS、BN 的 running stats 与推理时 batch=1、GroupNorm，最后是 Post-LN 和 Pre-LN 的残差块与梯度路径。每个 μ、σ、RMS 和输出都在网页里真实算出来。</p>
+<div class="legend"><span><i style="background:var(--x)"></i>输入 / 残差流</span><span><i style="background:var(--q)"></i>BatchNorm 输出</span><span><i style="background:var(--v)"></i>LayerNorm 输出</span><span><i style="background:var(--o)"></i>RMSNorm 输出 / γβ</span><span><i style="background:var(--s)"></i>统计量 / 差值</span><span><i style="background:var(--k)"></i>GroupNorm / Norm 层</span></div>
+</div></header>
+<main class="wrap grid">
+<section class="stagecol" aria-label="动画">
+<div class="fig" id="fig"><svg id="svg" role="img" aria-label="归一化：到底在哪个轴上算均值方差 分步动画"></svg><div class="tip" id="tip"></div></div>
+<div class="readout" id="ro" aria-live="polite"></div>
+<div class="ctrl">
+<button type="button" id="prev" aria-label="上一步"></button>
+<button type="button" id="play" class="play" aria-label="播放"></button>
+<button type="button" id="next" aria-label="下一步"></button>
+<input type="range" id="rng" min="0" max="1" step="1" value="0" aria-label="跳到第几步">
+<span class="cnt" id="cnt"></span>
+</div>
+</section>
+<aside class="panel" aria-live="polite">
+<div class="sn" id="sn"></div>
+<h2 id="st"></h2>
+<div class="sb" id="sb"></div>
+<div class="formula" id="sf"></div>
+<dl class="shapes" id="ss"></dl>
+<pre class="code" id="sc"></pre>
+<ol class="steps" id="steps"></ol>
+</aside>
+</main>
+<footer class="wrap ft"><p>对应教程：<b>training-craft-tutorial / 01_归一化_BN_LN_RMSNorm.ipynb</b> 的 2.3 节（动画格所在处）；各步分别对应 2 节（统计轴）、3.1–3.2 节（BN 的训练 / 推理与 running stats）、3.4 节（batch=1）、4.1–4.2 节（RMSNorm 与 LN 的差别）、2 节表格（GroupNorm）、5.1–5.3 节（Pre-LN / Post-LN）。代码片段与 notebook 里的实现一致。</p><p>玩具规模：张量 [4, 3, 6]，每个通道有固定的偏移和尺度、每个 token 有一个随机整体偏移；γ、β 是假设训练好的一组值；running stats 用同一分布的 40 个 batch（每个 12 个 token）、momentum 0.1 模拟，running_var 用无偏方差更新（与本机 PyTorch 实测一致）；第 12–13 步的梯度方向用一个 16 维、8 层、FFN(ReLU, 64) 子层的玩具残差网络，在 40 个随机种子上平均，LN 的 Jacobian 按解析式计算。方向键 ← → 翻页，空格播放。</p></footer>
+<script>
+{
+/* VZ: tiny keyed SVG scene renderer + step player shared by every page */
+const VZ = (() => {
+  const NS = 'http://www.w3.org/2000/svg', BASE = 40;
+  const PAL = {
+    light: {bg:'#ffffff',base:'#eef0f5',ink:'#14110f',ink2:'#5d5a66',line:'#d9dbe3',accent:'#1d2bd8',
+      q:'#1d2bd8',k:'#d9480f',v:'#0b8a64',s:'#b5257f',p:'#b5257f',o:'#b7791f',x:'#3b4a6b',neg:'#8f877d',negx:'#c08a3e',
+      dk:'#14110f',lt:'#ffffff'},
+    dark: {bg:'#0d0e18',base:'#1c1f31',ink:'#ecebf3',ink2:'#a3a2b6',line:'#2b2e45',accent:'#8b96ff',
+      q:'#8b96ff',k:'#ff8157',v:'#3fd3a0',s:'#f07cc4',p:'#f07cc4',o:'#f2b84b',x:'#b8c4e0',neg:'#8d8374',negx:'#d9a85c',
+      dk:'#0d0e18',lt:'#ecebf3'}
+  };
+  const isDark = () => {
+    const a = document.documentElement.dataset.theme;
+    if (a === 'dark') return true; if (a === 'light') return false;
+    return !!(window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+  };
+  const pal = () => PAL[isDark() ? 'dark' : 'light'];
+  const hx = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const mixA = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  const rgb = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+  const lum = c => (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255;
+  function heat(kind, v, vmax) {
+    const P = pal(), base = hx(P.base);
+    if (v == null || Number.isNaN(v)) return {f: P.base, tc: P.ink2};
+    let col = hx(P[kind] || P.x), a = Math.min(1, Math.abs(v) / (vmax || 1));
+    if (kind === 'p') a = Math.pow(Math.max(0, v), 0.75);
+    else if (v < 0) col = hx(kind === 'x' ? P.negx : P.neg);
+    a = 0.08 + 0.92 * a;
+    const c = mixA(base, col, a);
+    return {f: rgb(c), tc: lum(c) > 0.55 ? P.dk : P.lt};
+  }
+  const color = k => pal()[k] || k;
+  const fmt = (v, d = 2) => v == null ? '' : (v < 0 ? '−' : '') + Math.abs(v).toFixed(d);
+
+  function E(tag, attrs, par) {
+    const e = document.createElementNS(NS, tag);
+    if (attrs) for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (par) par.appendChild(e);
+    return e;
+  }
+  function setT(e, x, y, s) {
+    const v = `translate(${(+x).toFixed(1)}px,${(+y).toFixed(1)}px)` + (s != null && Math.abs(s - 1) > 1e-3 ? ` scale(${s.toFixed(4)})` : '');
+    if (e._tr !== v) { e._tr = v; e.style.transform = v; }
+  }
+  function setA(e, k, v) { if (e['_a' + k] !== v) { e['_a' + k] = v; e.setAttribute(k, v); } }
+  function setO(e, o) { const v = String(+o.toFixed(3)); if (e._op !== v) { e._op = v; e.style.opacity = v; } }
+  function rich(e, s) {
+    s = s == null ? '' : String(s);
+    if (e._rs === s) return; e._rs = s; e.textContent = '';
+    const re = /([_^])\{([^}]*)\}/g; let last = 0, m, shift = 0;
+    const add = (txt, dy, small) => {
+      const t = E('tspan', null, e); t.textContent = txt;
+      if (dy) t.setAttribute('dy', dy + 'em');
+      if (small) t.setAttribute('font-size', '0.72em');
+    };
+    while ((m = re.exec(s))) {
+      if (m.index > last) { add(s.slice(last, m.index), shift ? -shift : 0); shift = 0; }
+      const d = m[1] === '_' ? 0.32 : -0.42; add(m[2], d - shift, true); shift = d; last = re.lastIndex;
+    }
+    if (last < s.length) add(s.slice(last), shift ? -shift : 0);
+  }
+
+  let svg, root, tipEl, figEl;
+  const map = new Map();
+  function mount(s, tip) {
+    svg = s; tipEl = tip; figEl = s.parentNode;
+    svg.innerHTML = '';
+    const defs = E('defs', null, svg);
+    defs.innerHTML = `<pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="7" height="7" class="hatchbg"/><line x1="0" y1="0" x2="0" y2="7" class="hatchln" stroke-width="3"/></pattern>`
+      + ['ink2', 'accent', 'q', 'k', 'v', 's', 'o'].map(c => `<marker id="mk-${c}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mkf-${c}"/></marker>`).join('');
+    root = E('g', null, svg);
+    map.clear();
+  }
+  function paintDefs() {
+    const P = pal();
+    svg.querySelectorAll('.hatchbg').forEach(e => e.setAttribute('fill', P.base));
+    svg.querySelectorAll('.hatchln').forEach(e => e.setAttribute('stroke', isDark() ? '#3a3e58' : '#cfd2dc'));
+    ['ink2', 'accent', 'q', 'k', 'v', 's', 'o'].forEach(c => svg.querySelectorAll('.mkf-' + c).forEach(e => e.setAttribute('fill', P[c])));
+  }
+  function tip(txt, x, y) {
+    if (!tipEl) return;
+    if (!txt) { tipEl.style.opacity = 0; return; }
+    tipEl.textContent = txt; tipEl.style.opacity = 1;
+    const W = figEl.clientWidth, w = tipEl.offsetWidth || 120;
+    tipEl.style.left = Math.max(4, Math.min(W - w - 4, x - w / 2)) + 'px';
+    tipEl.style.top = Math.max(0, y - 34) + 'px';
+  }
+
+  const R = {};
+  R.mat = (g, n) => {
+    const data = n.data, rows = data.length, cols = data[0].length;
+    const sig = `${rows}x${cols}|${n.rl ? n.rl.length : 0}|${n.cl ? n.cl.length : 0}|${(n.boxes || []).length}`;
+    if (g._sig !== sig) {
+      g._sig = sig; g.textContent = '';
+      g._cells = []; g._rl = []; g._cl = []; g._bx = [];
+      const cg = E('g', null, g);
+      for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+        const c = E('g', {class: 'cell'}, cg);
+        c._r = E('rect', {x: 1.5, y: 1.5, width: BASE - 3, height: BASE - 3, rx: 5}, c);
+        c._t = E('text', {x: BASE / 2, y: BASE / 2 + 4.6}, c);
+        const show = ev => { if (!c._info) return; const b = figEl.getBoundingClientRect(), r = c.getBoundingClientRect(); tip(c._info, r.left - b.left + r.width / 2, r.top - b.top); };
+        c.addEventListener('pointerenter', show); c.addEventListener('click', show);
+        c.addEventListener('pointerleave', () => tip(''));
+        g._cells.push(c);
+      }
+      (n.rl || []).forEach(() => g._rl.push(E('text', {class: 'rl'}, g)));
+      (n.cl || []).forEach(() => g._cl.push(E('text', {class: 'cl'}, g)));
+      g._lab = E('text', {class: 'ml'}, g); g._shp = E('text', {class: 'ms'}, g);
+      (n.boxes || []).forEach(() => g._bx.push(E('rect', {class: 'hb', rx: 6}, g)));
+    }
+    const cs = n.cs, s = cs / BASE, dec = n.dec == null ? 2 : n.dec;
+    const num = n.num != null ? n.num : cs >= 37;
+    const vmax = n.vmax || Math.max(1e-6, ...data.flat().filter(v => v != null).map(Math.abs));
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+      const c = g._cells[i * cols + j];
+      const p = n.pos ? n.pos(i, j) : [j, i];
+      const op = n.op ? n.op(i, j) : 1;
+      if (c._live !== !!n.live) { c._live = !!n.live; c.style.transition = n.live ? 'opacity .35s' : ''; }
+      setT(c, p[0] * cs, p[1] * cs, s); setO(c, op);
+      if (op > 0.05) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0] + 1); y1 = Math.max(y1, p[1] + 1); }
+      const shown = n.vis ? n.vis(i, j) : (n.reveal == null || i * cols + j < n.reveal);
+      const masked = n.mask && n.mask(i, j);
+      const v = data[i][j];
+      let f, tc, txt = '';
+      if (masked) { f = 'url(#hatch)'; tc = pal().ink2; txt = '−∞'; }
+      else if (!shown || v == null) { f = pal().base; tc = pal().ink2; txt = ''; }
+      else { const h = heat(n.kind || 'x', v, vmax); f = h.f; tc = h.tc; txt = fmt(v, dec); }
+      setA(c._r, 'fill', f);
+      setA(c._r, 'stroke', !shown && !masked ? pal().line : 'none');
+      setA(c._r, 'stroke-dasharray', !shown && !masked ? '3 3' : 'none');
+      c._t.textContent !== txt && (c._t.textContent = txt);
+      setA(c._t, 'fill', tc); setO(c._t, num || masked ? 1 : 0);
+      c._info = masked ? `${n.name || ''}[${i},${j}] = −∞（被遮住）` : (shown && v != null ? `${n.name || ''}[${i},${j}] = ${fmt(v, 3)}` : '');
+    }
+    if (x0 > x1) { x0 = 0; y0 = 0; x1 = cols; y1 = rows; }
+    const cx = (x0 + x1) / 2 * cs;
+    rich(g._lab, n.label || ''); rich(g._shp, n.shape || '');
+    const lb = n.lpos === 'bottom';
+    setT(g._lab, n.lx != null ? n.lx : cx, lb ? y1 * cs + 22 : y0 * cs - (n.cl ? 30 : 12));
+    setT(g._shp, n.lx != null ? n.lx : cx, lb ? y1 * cs + 42 : y1 * cs + 20);
+    (n.rl || []).forEach((t, i) => { const e = g._rl[i]; rich(e, t); setT(e, x0 * cs - 10, (y0 + i + 0.5) * cs + 5); setO(e, n.rlop ? n.rlop(i) : 1); });
+    (n.cl || []).forEach((t, j) => { const e = g._cl[j]; rich(e, t); setT(e, (x0 + j + 0.5) * cs, y0 * cs - 9); });
+    (n.boxes || []).forEach((b, k) => {
+      const e = g._bx[k]; if (!b) { setO(e, 0); return; }
+      setO(e, b.op == null ? 1 : b.op); setT(e, b.c * cs - 1, b.r * cs - 1);
+      setA(e, 'width', b.w * cs + 2); setA(e, 'height', b.h * cs + 2);
+      setA(e, 'class', 'hb' + (b.a ? ' a' : ''));
+    });
+  };
+  R.text = (g, n) => {
+    if (!g._e) { g.textContent = ''; g._e = E('text', null, g); }
+    setA(g._e, 'class', n.cls || 't-mid'); rich(g._e, n.s);
+    if (n.fill) setA(g._e, 'style', 'fill:' + color(n.fill)); else setA(g._e, 'style', '');
+  };
+  R.box = (g, n) => {
+    if (!g._r) {
+      g.textContent = ''; g._r = E('rect', null, g); g._l = E('text', null, g); g._s = E('text', null, g);
+    }
+    setA(g, 'class', 'nd bx' + (n.click ? ' clk' : ''));
+    setA(g._r, 'width', n.w); setA(g._r, 'height', n.h); setA(g._r, 'rx', n.rx == null ? 10 : n.rx);
+    const P = pal(), fc = n.fill ? color(n.fill) : P.bg;
+    const fill = n.tint != null ? rgb(mixA(hx(P.bg), hx(fc), n.tint)) : fc;
+    setA(g._r, 'fill', fill);
+    setA(g._r, 'stroke', n.stroke ? color(n.stroke) : P.line); setA(g._r, 'stroke-width', n.sw || 1.5);
+    setA(g._r, 'stroke-dasharray', n.dash ? '5 4' : 'none');
+    const tc = n.tc ? color(n.tc) : (n.tint == null && n.fill ? (lum(hx(fc)) > 0.55 ? P.dk : P.lt) : P.ink);
+    setA(g._l, 'class', n.lcls || 't-mid'); rich(g._l, n.label || '');
+    setA(g._l, 'x', n.w / 2); setA(g._l, 'y', n.sub ? n.h / 2 - 3 : n.h / 2 + 5); setA(g._l, 'style', 'fill:' + tc);
+    setA(g._s, 'class', 't-sm'); rich(g._s, n.sub || '');
+    setA(g._s, 'x', n.w / 2); setA(g._s, 'y', n.h / 2 + 15);
+    setA(g._s, 'style', 'fill:' + (n.tint == null && n.fill ? tc : P.ink2));
+  };
+  R.path = (g, n) => {
+    if (!g._p) { g.textContent = ''; g._p = E('path', null, g); }
+    setA(g._p, 'd', n.d); setA(g._p, 'class', n.cls || 'pth');
+    const P = pal();
+    setA(g._p, 'stroke', n.stroke ? color(n.stroke) : (n.cls && n.cls.includes('arr') ? '' : P.ink2));
+    if (n.sw != null) setA(g._p, 'stroke-width', n.sw);
+    if (n.fillc) setA(g._p, 'fill', color(n.fillc));
+    setA(g._p, 'stroke-dasharray', n.dash ? '5 5' : 'none');
+    setA(g._p, 'marker-end', n.mk ? `url(#mk-${n.mk})` : 'none');
+    setA(g._p, 'stroke-linecap', 'round');
+  };
+
+  function scene(list) {
+    const seen = new Set();
+    for (const n of list) {
+      if (!n) continue;
+      seen.add(n.k);
+      let g = map.get(n.k), fresh = false;
+      if (!g) {
+        fresh = true; g = E('g', {class: 'nd'}, root); g._type = n.t; map.set(n.k, g);
+      } else if (g._dying) { clearTimeout(g._dying); g._dying = 0; }
+      if (g._type !== n.t) { g.textContent = ''; g._type = n.t; g._sig = g._e = g._r = g._p = null; }
+      R[n.t](g, n);
+      if (n.t !== 'box') setA(g, 'class', 'nd' + (n.click ? ' clk' : ''));
+      g.onclick = n.click || null;
+      const x = n.x || 0, y = n.y || 0, o = n.o == null ? 1 : n.o;
+      if (fresh) {
+        const f = n.from || [x, y];
+        g.style.transition = 'none'; setT(g, f[0], f[1], n.s0); setO(g, 0);
+        g.getBoundingClientRect(); g.style.transition = '';
+      }
+      setT(g, x, y, n.sc); setO(g, o);
+    }
+    for (const [k, g] of map) if (!seen.has(k) && !g._dying) {
+      setO(g, 0);
+      g._dying = setTimeout(() => { g.remove(); map.delete(k); }, 480);
+    }
+  }
+
+  const reduced = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const ICON = {
+    prev: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    next: '<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    play: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>',
+    pause: '<svg viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/><rect x="13.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/></svg>',
+    redo: '<svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.1-5M19 4v4h-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+  };
+
+  function player(cfg) {
+    const $ = id => document.getElementById(id);
+    const fig = $('fig'), sv = $('svg'), ro = $('ro'), rng = $('rng'), cnt = $('cnt');
+    const bPrev = $('prev'), bPlay = $('play'), bNext = $('next'), list = $('steps');
+    mount(sv, $('tip'));
+    const steps = cfg.steps, N = steps.length;
+    let W = 0, L = null, i = 0, t = 1, playing = false, moved = 0, hold = 0, last = 0, raf = 0;
+    const state = cfg.state || {};
+    bPrev.innerHTML = ICON.prev; bNext.innerHTML = ICON.next;
+    rng.max = N - 1;
+    list.innerHTML = steps.map((s, k) => `<li><button type="button" data-k="${k}">${s.title}</button></li>`).join('');
+    list.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { stop(); go(+b.dataset.k); } });
+    function caption() {
+      const s = steps[i];
+      $('sn').textContent = `第 ${i + 1} 步 · 共 ${N} 步`;
+      $('st').innerHTML = s.title; $('sb').innerHTML = s.body || '';
+      $('sf').innerHTML = s.f || '';
+      $('ss').innerHTML = (s.shapes || []).map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
+      $('sc').innerHTML = s.code || '';
+      rng.value = i; rng.style.setProperty('--p', (N > 1 ? i / (N - 1) * 100 : 0) + '%');
+      cnt.textContent = `${i + 1} / ${N}`;
+      bPrev.disabled = i === 0;
+      list.querySelectorAll('button').forEach((b, k) => { if (k === i) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current'); });
+    }
+    function setPlay() { bPlay.innerHTML = playing ? ICON.pause : (i === N - 1 && t >= 1 ? ICON.redo : ICON.play); bPlay.setAttribute('aria-label', playing ? '暂停' : '播放'); }
+    function render() {
+      if (!L) return;
+      paintDefs();
+      const out = steps[i].draw(L, t, state) || [];
+      scene(Array.isArray(out) ? out : out.nodes);
+      const r = Array.isArray(out) ? (steps[i].ro || '') : (out.ro || '');
+      if (ro._h !== r) { ro._h = r; ro.innerHTML = r; }
+    }
+    function resize() {
+      const w = fig.clientWidth || 360; if (w === W && L) return; W = w;
+      L = cfg.layout(W); fig.style.height = L.H + 'px'; sv.setAttribute('viewBox', `0 0 ${W} ${L.H}`);
+      render();
+    }
+    function go(k) {
+      i = Math.max(0, Math.min(N - 1, k)); t = reduced() || !steps[i].dur ? 1 : 0;
+      moved = performance.now(); hold = 0; tip(''); caption(); render(); setPlay(); kick();
+    }
+    function stop() { playing = false; setPlay(); }
+    function loop(now) {
+      raf = 0; const dt = Math.min(64, now - (last || now)); last = now;
+      let more = false;
+      if (t < 1) {
+        more = true;
+        if (now - moved > 600) { t = Math.min(1, t + dt / steps[i].dur); render(); if (t >= 1) setPlay(); }
+      } else if (playing) {
+        more = true; hold += dt;
+        if (hold > (steps[i].hold || 2600)) { if (i < N - 1) go(i + 1); else stop(); }
+      }
+      if (more) kick();
+    }
+    function kick() { if (!raf) { last = 0; raf = requestAnimationFrame(loop); } }
+    bPrev.onclick = () => { stop(); go(i - 1); };
+    bNext.onclick = () => { stop(); if (i < N - 1) go(i + 1); };
+    bPlay.onclick = () => {
+      if (playing) { stop(); return; }
+      playing = true;
+      if (i === N - 1 && t >= 1) go(0); else { hold = t >= 1 ? 1e9 : 0; setPlay(); kick(); }
+    };
+    rng.oninput = () => { stop(); go(+rng.value); };
+    document.addEventListener('keydown', e => {
+      if (e.target.closest && e.target.closest('input,textarea,select')) return;
+      if (e.key === 'ArrowRight') { stop(); if (i < N - 1) go(i + 1); }
+      else if (e.key === 'ArrowLeft') { stop(); go(i - 1); }
+      else if (e.key === ' ' && !(e.target.closest && e.target.closest('button'))) { e.preventDefault(); bPlay.click(); }
+    });
+    const roObs = new ResizeObserver(() => resize()); roObs.observe(fig);
+    const thObs = new MutationObserver(() => render()); thObs.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+    if (window.matchMedia) { const mq = matchMedia('(prefers-color-scheme: dark)'); mq.addEventListener && mq.addEventListener('change', () => render()); }
+    resize(); go(0);
+    const api = {go, render, seek(k, tt) { i = k; t = tt; caption(); render(); }, get i() { return i; }, get t() { return t; }, state, steps, _L: () => L};
+    window.__vz = api; return api;
+  }
+  return {player, heat, fmt, pal, color, rich};
+})();
+/* helpers shared by pages */
+const RNG = seed => { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>> 0; let z = s; z = Math.imul(z ^ (z >>> 15), z | 1); z ^= z + Math.imul(z ^ (z >>> 7), z | 61); return ((z ^ (z >>> 14)) >>> 0) / 4294967296; }; };
+const gauss = r => { const u = Math.max(1e-9, r()), v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+const randM = (r, n, m, sd, dec = 2) => Array.from({length: n}, () => Array.from({length: m}, () => +(gauss(r) * sd).toFixed(dec)));
+const matmul = (A, B) => A.map(row => B[0].map((_, j) => row.reduce((s, a, k) => s + a * B[k][j], 0)));
+const T = A => A[0].map((_, j) => A.map(r => r[j]));
+const sub = (A, c0, c1) => A.map(r => r.slice(c0, c1));
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+const clamp01 = t => Math.max(0, Math.min(1, t));
+const seg = (t, a, b) => clamp01((t - a) / (b - a));
+const F = VZ.fmt;
+
+/* ---------- data: a real [B=4, T=3, D=6] activation, everything below is computed here with fixed seeds ---------- */
+const B = 4, TT = 3, D = 6, R = B * TT, EPS = 1e-5;
+const COFF = [1.5, -0.8, 0.3, 0.6, -1.4, 0.9];          /* 每个通道（特征维）自己的偏移和尺度：BN 要消掉的东西 */
+const CSC = [0.6, 1.4, 1.0, 2.0, 0.7, 1.1];
+const TOKSD = 0.6;                                       /* 每个 token 自己的整体偏移：LN 要消掉的东西 */
+function genBatch(r, n) {
+  return Array.from({length: n}, () => { const o = gauss(r) * TOKSD; return COFF.map((c, j) => +(c + CSC[j] * gauss(r) + o).toFixed(2)); });
+}
+const X = genBatch(RNG(20261128), R);
+const RL = Array.from({length: R}, (_, i) => `b${Math.floor(i / TT) + 1}·t${i % TT + 1}`);
+const RLN = Array.from({length: R}, (_, i) => `${Math.floor(i / TT) + 1}·${i % TT + 1}`);
+const CL = Array.from({length: D}, (_, j) => 'd' + (j + 1));
+const mean = a => a.reduce((s, v) => s + v, 0) / a.length;
+const varB = a => { const m = mean(a); return mean(a.map(v => (v - m) * (v - m))); };     /* 有偏方差 */
+const col = (M, j) => M.map(r => r[j]);
+/* BatchNorm：每一列（通道）一组 */
+const BMU = Array.from({length: D}, (_, j) => mean(col(X, j)));
+const BSD = Array.from({length: D}, (_, j) => Math.sqrt(varB(col(X, j)) + EPS));
+const YBN = X.map(r => r.map((v, j) => (v - BMU[j]) / BSD[j]));
+/* LayerNorm：每一行（token）一组 */
+const LMU = X.map(mean), LSD = X.map(r => Math.sqrt(varB(r) + EPS));
+const YLN = X.map((r, i) => r.map(v => (v - LMU[i]) / LSD[i]));
+/* γ、β（假设已经训练好的一组参数） */
+const GAM = [1.5, 0.6, 1.0, 1.2, 0.8, 2.0], BET = [0.5, 0.0, -0.5, 0.2, 1.0, -0.3];
+const YAF = YLN.map(r => r.map((v, j) => GAM[j] * v + BET[j]));
+/* RMSNorm：只除以 RMS */
+const RMS = X.map(r => Math.sqrt(mean(r.map(v => v * v)) + EPS));
+const YRM = X.map((r, i) => r.map(v => v / RMS[i]));
+const DIF = YRM.map((r, i) => r.map((v, j) => v - YLN[i][j]));
+const RMMEAN = YRM.map(mean);
+/* GroupNorm（G=2）：每个 token 的 6 维分成 2 组 */
+const G = 2, GS = D / G;
+const GMU = X.map(r => Array.from({length: G}, (_, g) => mean(r.slice(g * GS, g * GS + GS))));
+const GSD = X.map(r => Array.from({length: G}, (_, g) => Math.sqrt(varB(r.slice(g * GS, g * GS + GS)) + EPS)));
+const YGN = X.map((r, i) => r.map((v, j) => (v - GMU[i][Math.floor(j / GS)]) / GSD[i][Math.floor(j / GS)]));
+/* running stats：40 个训练 batch（每个 12 个 token），momentum = 0.1，running_var 用无偏方差更新 */
+const NBAT = 40, MOM = 0.1, CH = 0;
+const rb = RNG(7);
+const RUNM = [Array(D).fill(0)], RUNV = [Array(D).fill(1)], BM = [];
+for (let s = 0; s < NBAT; s++) {
+  const xb = s === 0 ? X : genBatch(rb, R);
+  const mu = Array.from({length: D}, (_, j) => mean(col(xb, j)));
+  const vu = Array.from({length: D}, (_, j) => varB(col(xb, j)) * R / (R - 1));
+  BM.push(mu);
+  RUNM.push(RUNM[s].map((v, j) => (1 - MOM) * v + MOM * mu[j]));
+  RUNV.push(RUNV[s].map((v, j) => (1 - MOM) * v + MOM * vu[j]));
+}
+const TRUEM = COFF, TRUEV = CSC.map(c => c * c + TOKSD * TOKSD);
+const RMF = RUNM[NBAT], RVF = RUNV[NBAT];
+/* 推理：batch = 1 的一个新 token */
+const XS = genBatch(RNG(99), 1)[0];
+const BNEV = XS.map((v, j) => (v - RMF[j]) / Math.sqrt(RVF[j] + EPS));
+const BNTR = XS.map(() => 0);                            /* 单个样本：x − μ = 0、方差 0（PyTorch 训练模式直接报错） */
+const LNS = (() => { const m = mean(XS), s = Math.sqrt(varB(XS) + EPS); return XS.map(v => (v - m) / s); })();
+/* Post-LN vs Pre-LN：16 维、8 层、FFN(ReLU, 64) 子层的玩具残差网络，40 个随机种子；
+   反向传播到第 l 层的梯度，和输出端梯度的夹角余弦（「梯度方向还剩多少」） */
+const mv = (M, v) => M.map(row => row.reduce((a, m, k) => a + m * v[k], 0));
+const mtv = (M, v) => M[0].map((_, j) => M.reduce((a, row, i) => a + row[j] * v[i], 0));
+const nrm = v => Math.sqrt(v.reduce((a, b) => a + b * b, 0));
+function lnF(v) { const n = v.length, mu = mean(v), sd = Math.sqrt(varB(v) + EPS); const xh = v.map(a => (a - mu) / sd); return {y: xh, xh, sd}; }
+function lnB(inf, g) { const n = g.length, gm = mean(g), gx = g.reduce((a, b, i) => a + b * inf.xh[i], 0) / n; return g.map((gi, i) => (gi - gm - inf.xh[i] * gx) / inf.sd); }
+const GD = 16, GL = 8, GH = 64, NSEED = 40;
+function gradCos(seed, pre) {
+  const r = RNG(seed);
+  const W1 = Array.from({length: GL}, () => randM(r, GH, GD, Math.sqrt(2 / GD), 6));
+  const W2 = Array.from({length: GL}, () => randM(r, GD, GH, 1 / Math.sqrt(GH), 6));
+  const x0 = Array.from({length: GD}, () => gauss(r)), gout = Array.from({length: GD}, () => gauss(r));
+  const ffn = (l, v) => { const z = mv(W1[l], v), a = z.map(q => Math.max(0, q)); return {z, o: mv(W2[l], a)}; };
+  const ffnB = (l, c, go) => { const ga = mtv(W2[l], go); return mtv(W1[l], ga.map((q, i) => c.z[i] > 0 ? q : 0)); };
+  let x = x0; const cache = [], rmsR = [nrm(x0) / Math.sqrt(GD)];
+  for (let l = 0; l < GL; l++) {
+    if (pre) { const inf = lnF(x), c = ffn(l, inf.y); cache.push({inf, c}); x = x.map((a, i) => a + c.o[i]); }
+    else { const c = ffn(l, x), inf = lnF(x.map((a, i) => a + c.o[i])); cache.push({inf, c}); x = inf.y; }
+    rmsR.push(nrm(x) / Math.sqrt(GD));
+  }
+  let g = pre ? lnB(lnF(x), gout) : gout.slice();
+  const gTop = g.slice(), cs = Array(GL + 1); cs[GL] = 1;
+  const cosv = v => v.reduce((a, b, i) => a + b * gTop[i], 0) / nrm(v) / nrm(gTop);
+  for (let l = GL - 1; l >= 0; l--) {
+    const {inf, c} = cache[l];
+    if (pre) { const gi = lnB(inf, ffnB(l, c, g)); g = g.map((q, i) => q + gi[i]); }
+    else { const gh = lnB(inf, g), gi = ffnB(l, c, gh); g = gh.map((q, i) => q + gi[i]); }
+    cs[l] = cosv(g);
+  }
+  return {cs, rmsR};
+}
+const avgOf = pre => { const acc = Array(GL + 1).fill(0), rm = Array(GL + 1).fill(0); for (let k = 0; k < NSEED; k++) { const o = gradCos(500 + k, pre); o.cs.forEach((v, i) => acc[i] += v / NSEED); o.rmsR.forEach((v, i) => rm[i] += v / NSEED); } return {cs: acc, rms: rm}; };
+const POST = avgOf(false), PRE = avgOf(true);
+
+/* ---------- layout ---------- */
+function layout(W) {
+  const nar = W < 640, pad = nar ? 10 : 24;
+  const H = nar ? 660 : Math.round(Math.max(580, Math.min(680, W * 0.72)));
+  const lw = nar ? 30 : 52;                               /* 行标签宽 */
+  const gap = nar ? 22 : 96;                              /* X 与输出之间 */
+  const cs = Math.min(nar ? 24 : 38, (W - 2 * pad - lw - gap - 10) / 14.6, (H - (nar ? 150 : 140)) / 14.4);
+  const mx = pad + lw + Math.max(0, (W - 2 * pad - lw - gap - 10 - 14.6 * cs) / 2);
+  const my = nar ? Math.max(48, Math.round((H - 15.6 * cs) / 2)) : 56;
+  return {W, H, nar, pad, cs, mx, my, sx: mx + 6.4 * cs, yx: mx + 8.6 * cs + gap, by: my + 13.3 * cs};
+}
+/* ---------- builders ---------- */
+function rp(x, y, w, h, r = 4) {
+  if (h < 0) { y += h; h = -h; } if (w < 0) { x += w; w = -w; }
+  r = Math.min(r, w / 2, h / 2);
+  return `M${x + r} ${y}H${x + w - r}A${r} ${r} 0 0 1 ${x + w} ${y + r}V${y + h - r}A${r} ${r} 0 0 1 ${x + w - r} ${y + h}H${x + r}A${r} ${r} 0 0 1 ${x} ${y + h - r}V${y + r}A${r} ${r} 0 0 1 ${x + r} ${y}Z`;
+}
+const fp = (k, d, fill, o) => ({t: 'path', k, d, cls: 'fp', fillc: fill, stroke: 'none', o});
+const dotN = (k, x, y, r, fill, o) => fp(k, `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`, fill, o);
+const tx = (k, x, y, s, cls, fill, o) => ({t: 'text', k, x, y, s, cls: cls || 't-mid', fill, o});
+const line = (k, d, c, sw, o, dash) => ({t: 'path', k, d, cls: 'pth', stroke: c, sw, o, dash});
+const arw = (k, d, o, c = 'ink2') => ({t: 'path', k, d, cls: 'arr', mk: c, stroke: c === 'ink2' ? null : c, o});
+const box = (k, x, y, w, h, label, o = {}) => Object.assign({t: 'box', k, x, y, w, h, label, lcls: 't-mid'}, o);
+const posB = (i, j) => [j, i + Math.floor(i / TT) * 0.3];   /* 每句之间留一点缝 */
+const rowY = i => i + Math.floor(i / TT) * 0.3;
+const MH = rowY(R - 1) + 1;                                  /* 12 行加 3 条缝后的总高（单位 cs） */
+const VOUT = 2.6;
+/* the input matrix X, shared by many steps */
+function matX(L, o = {}) {
+  return Object.assign({t: 'mat', k: 'X', x: L.mx, y: L.my, data: X, cs: L.cs, kind: 'x', name: 'X', label: L.nar ? '' : 'X', shape: '',
+    cl: CL, pos: posB, num: !L.nar && L.cs >= 30, dec: 1, vmax: 4.5}, o);
+}
+const rowLabs = (L, k, o = 1) => (L.nar ? RLN : RL).map((s, i) => tx(k + i, L.mx - 8, L.my + (rowY(i) + .5) * L.cs + 4.5, s, (L.nar ? 't-sm' : 't-sm') + ' t-e', null, o));
+function matY(L, k, data, kind, label, o = {}) {
+  return Object.assign({t: 'mat', k, x: L.yx, y: L.my, data, cs: L.cs, kind, name: k, label: L.nar ? '' : label, shape: '', cl: CL,
+    pos: posB, num: !L.nar && L.cs >= 30, dec: 1, vmax: VOUT}, o);
+}
+const arrowXY = (L, txt, o = 1, c = 'accent') => [
+  arw('axy', `M${L.sx + (L.nar ? 0.2 : 2.3) * L.cs} ${L.my + MH * L.cs / 2}H${L.yx - 8}`, o, c),
+  L.nar ? null : tx('axyt', (L.sx + 2.3 * L.cs + L.yx - 8) / 2, L.my + MH * L.cs / 2 - 10, txt, 't-sm t-c', c, o)];
+const statRows = (L, k, mu, sd, kind, o = {}) => ({t: 'mat', k, x: L.mx, y: L.by, data: [mu, sd], cs: L.cs, kind: 's', name: k,
+  rl: ['μ', 'σ'], num: !L.nar && L.cs >= 30, dec: 2, vmax: 3, label: '', shape: '', ...o});
+const statCols = (L, k, cols, labs, o = {}) => ({t: 'mat', k, x: L.sx, y: L.my, data: X.map((_, i) => cols.map(c => c[i])), cs: L.cs, kind: 's', name: k,
+  cl: labs, pos: posB, num: !L.nar && L.cs >= 30, dec: 2, vmax: 3, label: '', shape: '', ...o});
+const avgAbs = a => mean(a.map(Math.abs));
+const fmtv = (a, d = 2) => '[' + a.map(v => F(v, d)).join(', ') + ']';
+
+const CODE_NORM = 'def normalize(x, dims, center=True, eps=1e-5):\n    mu = x.mean(dims, keepdim=True) if center else 0.0\n    var = ((x - mu) ** 2).mean(dims, keepdim=True)  <span class="c"># 有偏</span>\n    return (x - mu) / torch.sqrt(var + eps)';
+const CODE_BN = 'normalize(x, dims=(0, 1))     <span class="c"># [B,T,D]：在 B·T 上，每个 d 一组</span>\n<span class="c"># = nn.BatchNorm1d(D)(x.transpose(1,2)).transpose(1,2)</span>';
+const CODE_LN = 'normalize(x, dims=(-1,))      <span class="c"># 只在 D 上，每个 token 一组</span>\n<span class="c"># = F.layer_norm(x, (D,))</span>';
+const CODE_RMS = 'def rms_norm(x, weight, eps=1e-6):\n    return weight * x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps)';
+const CODE_RUN = 'mu = x.mean(0); var = x.var(0, unbiased=False)\nwith torch.no_grad():\n    self.running_mean.mul_(1 - m).add_(m * mu)\n    self.running_var.mul_(1 - m).add_(m * var * n / (n - 1))  <span class="c"># 无偏</span>';
+
+/* ---------- steps ---------- */
+const steps = [
+{title: '一个 [B, T, D] 的激活张量', dur: 1800, hold: 2600,
+ body: '<p>4 句话、每句 3 个 token、每个 token 6 维：<b>[B=4, T=3, D=6]</b>。把 B 和 T 摊平成 12 行，每行一个 token，每列一个特征维（通道）。</p><p>这组数是用固定种子生成的：<b>每一列</b>有自己的偏移和尺度（比如 d4 抖得很大、d5 整体偏负），<b>每一行</b>也有自己的整体偏移。归一化要消掉的就是这两种「尺度不齐」——BN 消列的，LN 消行的。</p>',
+ f: 'x ∈ ℝ<sup>B×T×D</sup> &nbsp;→&nbsp; 摊平成 (B·T) × D',
+ shapes: [['X', '[B, T, D] = [4, 3, 6] → [12, 6]']],
+ code: 'x = torch.randn(B, T, D)  <span class="c"># 本页用 JS 固定种子生成</span>\nx2d = x.reshape(B * T, D)  <span class="c"># 一行一个 token</span>',
+ draw(L, t) {
+  const cm = BMU, cs = Array.from({length: D}, (_, j) => Math.sqrt(varB(col(X, j))));
+  const n = [matX(L, {reveal: Math.ceil(ease(t) * R * D)}), ...rowLabs(L, 'rl')];
+  n.push(tx('hint', L.yx, L.my + 30, L.nar ? '' : '每列的均值 / 标准差：', 't-sm', null, seg(t, .5, 1)));
+  if (!L.nar) CL.forEach((c, j) => n.push(tx('hs' + j, L.yx, L.my + 58 + j * 24, `${c}：μ ${F(cm[j])}，σ ${F(cs[j])}`, 't-sm', null, seg(t, .55 + j * .06, .75 + j * .05))));
+  return {nodes: n, ro: `列均值从 <b>${F(Math.min(...cm))}</b> 到 <b>${F(Math.max(...cm))}</b>，列标准差从 <b>${F(Math.min(...cs))}</b> 到 <b>${F(Math.max(...cs))}</b>；行均值从 <b>${F(Math.min(...LMU))}</b> 到 <b>${F(Math.max(...LMU))}</b>。`};
+ }},
+{title: 'BatchNorm：每一列在 B·T 上统计', dur: 6000, hold: 1600,
+ body: '<p>BatchNorm 对<b>每个特征维 d</b>（每一列），把 batch 里<b>所有句子、所有位置</b>的 12 个值放在一起，算一组 μ<sub>d</sub>、σ<sub>d</sub>。</p><p>框在扫过每一列；下面两行就是 6 组统计量。注意：要算第 1 句的统计量，用到了第 2～4 句的数——这就是 BN「依赖 batch」的根源。</p>',
+ f: 'μ<sub>d</sub> = <span class="n">1</span>⁄<sub>BT</sub> Σ<sub>b,t</sub> x<sub>b,t,d</sub>, &nbsp; σ<sub>d</sub><sup>2</sup> = <span class="n">1</span>⁄<sub>BT</sub> Σ<sub>b,t</sub>(x<sub>b,t,d</sub> − μ<sub>d</sub>)<sup>2</sup>',
+ shapes: [['μ, σ', '[D] = [6]：一共 6 组'], ['每组', 'B·T = 12 个数']],
+ code: CODE_BN,
+ draw(L, t) {
+  const j = Math.min(D - 1, Math.floor(t * D)), done = t >= 1 ? D : j;
+  const n = [matX(L, {boxes: [t < 1 ? {r: 0, c: j, h: MH, w: 1, a: true} : null]}), ...rowLabs(L, 'rl'),
+    statRows(L, 'bst', BMU, BSD, 's', {vis: (i, jj) => jj < done || (jj === j && t < 1 && seg(t * D - j, .5, 1) > 0)})];
+  if (!L.nar) n.push(tx('bstl', L.mx - 8, L.by + 2 * L.cs + 22, '每列一组：μ_{d}、σ_{d}', 't-sm'));
+  const c = X.map(r => r[j]);
+  return {nodes: n, ro: `第 ${j + 1} 列 d${j + 1}：12 个值 [${c.slice(0, 4).map(v => F(v)).join(', ')}, …] → μ = <b>${F(BMU[j], 3)}</b>，σ = <b>${F(BSD[j], 3)}</b>`};
+ }},
+{title: 'BN 归一化：每一列变成均值 0、方差 1', dur: 2600, hold: 2600,
+ body: '<p>每个值减去<b>它所在列</b>的 μ<sub>d</sub>、除以 σ<sub>d</sub>，得到右边的 x̂。</p><p>现在每一列的均值都是 0、标准差都是 1（右下角是逐列验算），列与列之间的尺度差别没了；但<b>每一行</b>的均值并不是 0——BN 不管单个 token 内部的尺度。</p>',
+ f: 'x̂<sub>b,t,d</sub> = (x<sub>b,t,d</sub> − μ<sub>d</sub>) / √(σ<sub>d</sub><sup>2</sup> + ε)',
+ shapes: [['x̂', '[12, 6]'], ['ε', '1e-5（nn.BatchNorm1d 默认）']],
+ code: CODE_NORM,
+ draw(L, t) {
+  const e = ease(t), rev = t >= 1 ? R : Math.floor(e * R);
+  const ym = Array.from({length: D}, (_, j) => mean(col(YBN, j))), ys = Array.from({length: D}, (_, j) => Math.sqrt(varB(col(YBN, j))));
+  const n = [matX(L), ...rowLabs(L, 'rl'), statRows(L, 'bst', BMU, BSD, 's'), ...arrowXY(L, '减 μ、除 σ'),
+    matY(L, 'YBN', YBN, 'q', 'BN 输出', {vis: i => i < rev}),
+    {t: 'mat', k: 'ychk', x: L.yx, y: L.by, data: [ym, ys], cs: L.cs, kind: 'v', name: 'x̂ 的列统计', rl: ['均值', '标准差'], num: !L.nar && L.cs >= 30, dec: 2, vmax: 1.5, label: '', shape: '', vis: () => t >= 1}];
+  const rowm = YBN.map(mean);
+  return {nodes: n, ro: t >= 1 ? `x̂ 每列均值 = ${fmtv(ym, 3)}，标准差 = ${fmtv(ys, 3)}；但第 1 行的均值是 <b>${F(rowm[0])}</b>，第 4 行是 <b>${F(rowm[3])}</b>——行没有被归一化。` : `第 ${Math.min(R, rev + 1)} 行：x̂ = (x − μ) / σ，逐列用各自的 μ、σ`};
+ }},
+{title: 'LayerNorm：每一行（一个 token）自己统计', dur: 6000, hold: 1600,
+ body: '<p>LayerNorm 反过来：对<b>每个 token</b>（每一行），只用它自己的 6 个数算 μ、σ。框在扫过每一行；右边两列是 12 组统计量。</p><p>算第 1 句的统计量时<b>完全不看别的句子</b>：和 batch 大小、batch 里有谁、有没有 padding 都无关，训练和推理一模一样。</p>',
+ f: 'μ<sub>b,t</sub> = <span class="n">1</span>⁄<sub>D</sub> Σ<sub>d</sub> x<sub>b,t,d</sub>, &nbsp; σ<sub>b,t</sub><sup>2</sup> = <span class="n">1</span>⁄<sub>D</sub> Σ<sub>d</sub>(x<sub>b,t,d</sub> − μ<sub>b,t</sub>)<sup>2</sup>',
+ shapes: [['μ, σ', '[B, T] = [4, 3]：一共 12 组'], ['每组', 'D = 6 个数']],
+ code: CODE_LN,
+ draw(L, t) {
+  const i = Math.min(R - 1, Math.floor(t * R)), done = t >= 1 ? R : i;
+  const n = [matX(L, {boxes: [t < 1 ? {r: rowY(i), c: 0, h: 1, w: D, a: true} : null]}), ...rowLabs(L, 'rl'),
+    statCols(L, 'lst', [LMU, LSD], ['μ', 'σ'], {vis: ii => ii < done || (ii === i && t < 1)})];
+  return {nodes: n, ro: `第 ${i + 1} 行 ${RL[i]}：[${X[i].map(v => F(v)).join(', ')}] → μ = <b>${F(LMU[i], 3)}</b>，σ = <b>${F(LSD[i], 3)}</b>`};
+ }},
+{title: 'LN 归一化：每一行均值 0、方差 1', dur: 2600, hold: 2600,
+ body: '<p>每个值减去<b>它所在行</b>的 μ、除以 σ。现在每个 token 的 6 个数均值 0、标准差 1：token 之间的整体偏移和整体尺度被消掉了。</p><p>反过来，<b>每一列</b>的均值不再是 0（右下角）：LN 不保证某个特征维在 batch 上居中。对 LLM 来说这没关系，后面的线性层和 γ 会处理。</p>',
+ f: 'x̂<sub>b,t,d</sub> = (x<sub>b,t,d</sub> − μ<sub>b,t</sub>) / √(σ<sub>b,t</sub><sup>2</sup> + ε)',
+ shapes: [['x̂', '[12, 6]，每行均值 0、方差 1']],
+ code: CODE_NORM.replace('return', 'return') + '\nx_hat = normalize(x, dims=(-1,))',
+ draw(L, t) {
+  const e = ease(t), rev = t >= 1 ? R : Math.floor(e * R);
+  const cm = Array.from({length: D}, (_, j) => mean(col(YLN, j)));
+  const n = [matX(L), ...rowLabs(L, 'rl'), statCols(L, 'lst', [LMU, LSD], ['μ', 'σ']), ...arrowXY(L, '每行归一化', 1, 'v'),
+    matY(L, 'YLN', YLN, 'v', 'LN 输出', {vis: i => i < rev}),
+    {t: 'mat', k: 'ychk', x: L.yx, y: L.by, data: [cm], cs: L.cs, kind: 's', name: 'x̂ 的列均值', rl: ['列均值'], num: !L.nar && L.cs >= 30, dec: 2, vmax: 1.5, label: '', shape: '', vis: () => t >= 1}];
+  const r0 = YLN[0];
+  return {nodes: n, ro: t >= 1 ? `第 1 行 x̂ = [${r0.map(v => F(v)).join(', ')}]，均值 ${F(mean(r0), 3)}、标准差 ${F(Math.sqrt(varB(r0)), 3)}；各列均值 = ${fmtv(cm)}（不是 0）` : `第 ${Math.min(R, rev + 1)} 行：用自己的 μ、σ`};
+ }},
+{title: 'γ、β：把尺度「还」给模型', dur: 2400, hold: 2600,
+ body: '<p>归一化把每个 token 都压成「均值 0、方差 1」，可能压掉了有用的信息。所以每个特征维再配一对<b>可学习</b>的 γ<sub>d</sub>（缩放）、β<sub>d</sub>（平移）：y = γ ⊙ x̂ + β。</p><p>γ、β 按<b>列</b>（特征维）作用、所有 token 共享，形状 [D]。这里用一组假设已经训练好的值；PyTorch 里它们叫 <b>weight</b> 和 <b>bias</b>，初始化为 1 和 0。</p>',
+ f: 'y = γ ⊙ x̂ + β, &nbsp; γ, β ∈ ℝ<sup>D</sup>',
+ shapes: [['γ', '[6] = weight，初始 1'], ['β', '[6] = bias，初始 0（RMSNorm 没有）']],
+ code: 'ln = nn.LayerNorm(D)          <span class="c"># ln.weight = γ, ln.bias = β</span>\ny = ln.weight * x_hat + ln.bias',
+ draw(L, t) {
+  const e = ease(t);
+  const mix = YLN.map((r, i) => r.map((v, j) => lerp(v, YAF[i][j], e)));
+  const n = [matX(L, {o: .35}), ...rowLabs(L, 'rl', .5), ...arrowXY(L, '× γ + β', 1, 'v'),
+    matY(L, 'YLN', mix, 'v', t < .5 ? 'LN 输出' : 'γ ⊙ LN 输出 + β'),
+    {t: 'mat', k: 'gb', x: L.yx, y: L.by, data: [GAM, BET], cs: L.cs, kind: 'o', name: 'γ / β', rl: ['γ', 'β'], num: !L.nar && L.cs >= 30, dec: 1, vmax: 2, label: '', shape: ''}];
+  return {nodes: n, ro: `第 1 行：x̂ = [${YLN[0].map(v => F(v)).join(', ')}] → y = [${YAF[0].map(v => F(v)).join(', ')}]。比如 d6：${F(GAM[5], 1)} × ${F(YLN[0][5])} + (${F(BET[5], 1)}) = <b>${F(YAF[0][5])}</b>`};
+ }},
+{title: 'RMSNorm：只除以 RMS，不减均值', dur: 3000, hold: 2600,
+ body: '<p>RMSNorm 也是每行一组，但只算一个数：<b>RMS = √(mean(x²) + ε)</b>，然后 x / RMS。没有减均值，也没有 β。</p><p>少一次归约、少 D 个参数。Llama、Qwen、DeepSeek、MiniMind 都用它（MiniMind 的 eps = 1e-6，并且先转 float32 再算）。</p>',
+ f: 'RMSNorm(x) = γ ⊙ x / √( <span class="n">1</span>⁄<sub>D</sub> Σ<sub>d</sub> x<sub>d</sub><sup>2</sup> + ε )',
+ shapes: [['RMS', '[B, T] = 12 个数'], ['γ', '[D]，没有 β']],
+ code: CODE_RMS,
+ draw(L, t) {
+  const i = Math.min(R - 1, Math.floor(seg(t, 0, .6) * R)), rev = t >= 1 ? R : Math.floor(seg(t, .5, 1) * R);
+  const n = [matX(L, {boxes: [t < .6 ? {r: rowY(i), c: 0, h: 1, w: D, a: true} : null]}), ...rowLabs(L, 'rl'),
+    statCols(L, 'rst', [RMS], ['RMS'], {vis: ii => t >= .6 || ii <= i}), ...arrowXY(L, '÷ RMS', seg(t, .5, .7), 'o'),
+    matY(L, 'YRM', YRM, 'o', 'RMSNorm 输出', {vis: ii => ii < rev})];
+  return {nodes: n, ro: `第 ${i + 1} 行：mean(x²) = ${F(RMS[i] * RMS[i] - EPS, 3)}，RMS = <b>${F(RMS[i], 3)}</b>（同一行 LN 的 σ = ${F(LSD[i], 3)}，μ = ${F(LMU[i], 3)}；RMS² = μ² + σ²）`};
+ }},
+{title: 'RMSNorm 和 LN 差在哪：均值没被移走', dur: 2400, hold: 3000,
+ body: '<p>左边是 RMSNorm 的输出，右边是它和 LN 输出的差。差别全部来自 <b>token 自己的均值 μ</b>：μ 大的行（看右侧那一列 RMSNorm 输出的行均值）差得多，μ ≈ 0 的行几乎一样。</p><p>两者的方向夹角有闭式：<b>cos = σ / RMS = 1 / √(1 + (μ/σ)²)</b>。真实 LLM 的隐藏状态里 μ/σ 通常很小（教程 4.4 节在训好的玩具 MiniMind 上量过），所以 RMSNorm 效果与 LN 相当。</p>',
+ f: 'cos( LN(x), RMS(x) ) = σ / RMS = 1 / √( 1 + (μ/σ)<sup>2</sup> )',
+ shapes: [['差', 'RMSNorm(x) − LN(x)：[12, 6]'], ['行均值', 'RMSNorm 输出每行的均值 = μ / RMS']],
+ code: CODE_RMS + '\n<span class="c"># 若 μ = 0：RMS = σ，两者完全相同</span>',
+ draw(L, t) {
+  const e = ease(t);
+  const n = [{t: 'mat', k: 'X', x: L.mx, y: L.my, data: YRM, cs: L.cs, kind: 'o', name: 'RMSNorm 输出', label: L.nar ? '' : 'RMSNorm 输出', shape: '', cl: CL, pos: posB, num: !L.nar && L.cs >= 30, dec: 1, vmax: VOUT},
+    ...rowLabs(L, 'rl'), statCols(L, 'rmm', [RMMEAN], ['行均值'], {vmax: 1.2}),
+    ...arrowXY(L, '− LN 输出', 1, 's'),
+    matY(L, 'DIF', DIF, 's', 'RMSNorm − LN', {vis: i => t >= 1 || i < e * R, vmax: 1.6})];
+  const cosr = LSD.map((s, i) => s / RMS[i]);
+  const iMax = cosr.indexOf(Math.min(...cosr)), iMin = cosr.indexOf(Math.max(...cosr));
+  return {nodes: n, ro: `差得最多的是第 ${iMax + 1} 行：μ = ${F(LMU[iMax])}、σ = ${F(LSD[iMax])}，cos = <b>${F(cosr[iMax], 3)}</b>；最接近的是第 ${iMin + 1} 行：μ = ${F(LMU[iMin])}，cos = <b>${F(cosr[iMin], 3)}</b>`};
+ }},
+{title: '训练时：BN 用 EMA 记住统计量', dur: 4200, hold: 2600,
+ body: `<p>推理时没有「batch」可以统计，所以 BN 训练时一边用当前 batch 的 μ<sub>B</sub> 归一化，一边用<b>指数滑动平均</b>维护 running_mean / running_var。PyTorch 默认 <b>momentum = 0.1</b>，是「新值的权重」（等价于 TF 的 0.9）。</p><p>图里模拟了 ${NBAT} 个训练 batch（每个 12 个 token，来自同一分布），只画通道 d${CH + 1}：灰点是每个 batch 的均值，蓝线是 running_mean，虚线是真实均值。running_var 更新时用的是<b>无偏</b>方差（× n/(n−1)），归一化当前 batch 时用的是有偏方差。</p>`,
+ f: 'running ← (1 − m) · running + m · μ<sub>B</sub>, &nbsp; m = 0.1',
+ shapes: [['running_mean', '[D] = buffer，不求梯度'], ['有效窗口', '≈ 1/m = 10 个 batch']],
+ code: CODE_RUN,
+ draw(L, t) {
+  const n = [], nar = L.nar;
+  const bx = nar ? {x: L.pad + 40, y: 60, w: L.W - 2 * L.pad - 56, h: (L.H - 200) / 2} : {x: L.pad + 60, y: 70, w: L.W * 0.5, h: L.H - 190};
+  const k = Math.round(ease(t) * NBAT);
+  const ys = BM.map(m => m[CH]).concat(RUNM.map(m => m[CH]));
+  const y0 = Math.min(-0.2, ...ys) - 0.2, y1 = Math.max(TRUEM[CH], ...ys) + 0.3;
+  const Xp = s => bx.x + s / NBAT * bx.w, Yp = v => bx.y + bx.h - (v - y0) / (y1 - y0) * bx.h;
+  n.push(arw('ax', `M${bx.x} ${bx.y + bx.h}H${bx.x + bx.w + 10}`), arw('ay', `M${bx.x} ${bx.y + bx.h}V${bx.y - 10}`));
+  [0, 10, 20, 30, 40].forEach(s => n.push(tx('xt' + s, Xp(s), bx.y + bx.h + 18, String(s), 't-sm t-c')));
+  [0, 0.5, 1, 1.5, 2].filter(v => v >= y0 && v <= y1).forEach(v => n.push(tx('yt' + v, bx.x - 8, Yp(v) + 4, F(v, 1), 't-sm t-e')));
+  n.push(tx('xl', bx.x + bx.w, bx.y + bx.h + 36, '训练 batch', 't-sm t-e'));
+  n.push(line('true', `M${bx.x} ${Yp(TRUEM[CH])}H${bx.x + bx.w}`, 'ink2', 1.4, 1, true));
+  n.push(tx('truel', bx.x + 10, Yp(TRUEM[CH]) + 18, `真实均值 ${F(TRUEM[CH], 1)}`, 't-sm'));
+  for (let s = 0; s < NBAT; s++) n.push(dotN('bm' + s, Xp(s + 1), Yp(BM[s][CH]), 3.2, 'ink2', s < k ? .55 : 0));
+  const pts = RUNM.slice(0, k + 1).map((m, s) => [Xp(s), Yp(m[CH])]);
+  n.push(line('run', pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('') || 'M0 0', 'q', 2.6));
+  if (k > 0) n.push(dotN('runp', pts[k][0], pts[k][1], 5, 'q'));
+  n.push(tx('runl', bx.x + 8, bx.y - 14, `running_mean[d${CH + 1}]（m = 0.1）`, 't-sm', 'q'));
+  /* side panel: all channels after k batches */
+  const sx = nar ? L.pad + 56 : bx.x + bx.w + 90, sy = nar ? bx.y + bx.h + 76 : bx.y + 10, cw = nar ? (L.W - 2 * L.pad - 62) / D : Math.min(44, (L.W - sx - L.pad - 6) / D);
+  n.push({t: 'mat', k: 'rmall', x: sx, y: sy, data: [RUNM[k], TRUEM, RUNV[k], TRUEV], cs: cw, kind: 's', name: 'running', cl: CL, rl: ['run_μ', '真 μ', 'run_σ²', '真 σ²'], num: cw >= 30, dec: 1, vmax: 4, label: '', shape: ''});
+  n.push(tx('rmallt', sx - (nar ? 46 : 70), sy - 34, `第 ${k} 个 batch 之后，全部 6 个通道：`, 't-sm'));
+  return {nodes: n, ro: `第 ${k} 个 batch 后：running_mean[d${CH + 1}] = <b>${F(RUNM[k][CH], 3)}</b>（真实 ${F(TRUEM[CH], 2)}）；running_var[d${CH + 1}] = <b>${F(RUNV[k][CH], 3)}</b>（真实 ${F(TRUEV[CH], 2)}）`};
+ }},
+{title: '推理时 batch = 1：BN 只能靠 running stats', dur: 2200, hold: 3000,
+ body: '<p>生成时一次只来<b>一个 token</b>。训练模式的 BN 对单个样本算不出统计量：x − μ = 0、方差 0（PyTorch 直接报 ValueError）。</p><p>所以 BN 必须切到 <b>eval 模式</b>，用训练时攒下的 running stats——它代表的是训练数据的分布，推理分布一变就不准。LN 完全不受影响：这个 token 自己的 6 个数就够了，训练和推理是同一个公式。</p>',
+ f: 'BN<sub>eval</sub>(x) = (x − running_mean) / √(running_var + ε)',
+ shapes: [['x*', '[1, 6]：推理时的一个新 token']],
+ code: 'bn.eval()           <span class="c"># 忘了这句 = batch=1 报错 / 结果随 batch 变</span>\ny_bn = bn(x_star)   <span class="c"># 用 running stats</span>\ny_ln = ln(x_star)   <span class="c"># 训练推理同一个公式</span>',
+ draw(L, t) {
+  const n = [], cs = L.nar ? Math.min(40, (L.W - 2 * L.pad - 110) / 6) : Math.min(52, (L.W * 0.6) / 6);
+  const x0 = L.nar ? L.pad + 100 : (L.W - 6 * cs) / 2 + 60, gap = cs * 1.9, y0 = L.nar ? 70 : 64;
+  const rows = [['x*', [XS], 'x', '新 token（输入）', 4.5], ['BN 训练模式', [BNTR], 'q', '单个样本：全 0（PyTorch 报错）', VOUT], ['BN eval 模式', [BNEV], 'q', '用 running stats', VOUT], ['LayerNorm', [LNS], 'v', '只看自己', VOUT]];
+  rows.forEach(([lab, data, kind, note, vm], r) => {
+    const o = r === 0 ? 1 : seg(t, .15 + r * .2, .35 + r * .2);
+    n.push({t: 'mat', k: 'm' + r, x: x0, y: y0 + r * gap, data, cs, kind, name: lab, num: cs >= 30, dec: 2, vmax: vm, label: '', shape: '', op: () => o, rl: [lab], cl: r === 0 ? CL : null});
+    n.push(tx('nt' + r, x0 + 3 * cs, y0 + r * gap + cs + 18, note, 't-sm t-c', r === 1 ? 'k' : null, o));
+    if (r === 1) n.push({t: 'path', k: 'cross', d: `M${x0 - 4} ${y0 + gap - 4}L${x0 + 6 * cs + 4} ${y0 + gap + cs + 4}M${x0 + 6 * cs + 4} ${y0 + gap - 4}L${x0 - 4} ${y0 + gap + cs + 4}`, cls: 'pth', stroke: 'k', sw: 2, o: o * .7});
+  });
+  return {nodes: n, ro: `x* = [${XS.map(v => F(v)).join(', ')}] → BN(eval) = [${BNEV.map(v => F(v)).join(', ')}]；LN = [${LNS.map(v => F(v)).join(', ')}]`};
+ }},
+{title: 'GroupNorm：通道分组，组内统计', dur: 5000, hold: 2400,
+ body: '<p>GroupNorm 把每个样本的通道分成 G 组，<b>每个 (样本, 组)</b> 算一组统计量。这里 G = 2：d1–d3 一组、d4–d6 一组，每个 token 有 2 组 μ、σ。</p><p><b>G = 1 就是 LayerNorm，G = C 就是 InstanceNorm</b>。它和 batch 无关，是检测、分割这类每卡 batch 只有 1～2 的 CNN 任务里替代 BN 的标准做法（论文默认 G = 32）。</p>',
+ f: 'μ<sub>n,g</sub>, σ<sub>n,g</sub> 在 (C/G, H, W) 上统计',
+ shapes: [['统计量', '[B·T, G] = [12, 2]'], ['每组', 'D/G = 3 个数']],
+ code: 'xg = x.view(N, G, C // G, H, W)\nnormalize(xg, dims=(2, 3, 4)).view_as(x)\n<span class="c"># = F.group_norm(x, G)</span>',
+ draw(L, t) {
+  const k = Math.min(R * G - 1, Math.floor(seg(t, 0, .8) * R * G)), i = Math.floor(k / G), g = k % G, rev = t >= 1 ? R : Math.floor(seg(t, .3, 1) * R);
+  const bxs = [t < .8 ? {r: rowY(i), c: g * GS, h: 1, w: GS, a: true} : null];
+  const n = [matX(L, {boxes: bxs}), ...rowLabs(L, 'rl'),
+    statCols(L, 'gst', [GMU.map(m => m[0]), GMU.map(m => m[1])], ['μ1', 'μ2'], {vis: ii => t >= .8 || ii <= i}),
+    ...arrowXY(L, '组内归一化', seg(t, .3, .45), 'k'),
+    matY(L, 'YGN', YGN, 'k', 'GroupNorm 输出（G=2）', {vis: ii => ii < rev})];
+  n.push(line('gsep', `M${L.mx + 3 * L.cs} ${L.my - 4}V${L.my + MH * L.cs + 4}`, 'k', 2, 1, true));
+  return {nodes: n, ro: `第 ${i + 1} 行第 ${g + 1} 组 [${X[i].slice(g * GS, g * GS + GS).map(v => F(v)).join(', ')}]：μ = <b>${F(GMU[i][g], 3)}</b>，σ = <b>${F(GSD[i][g], 3)}</b>`};
+ }},
+{title: 'Post-LN：残差相加之后再过 LN', dur: 3000, hold: 3200,
+ body: `<p>原版 Transformer、BERT：<b>x ← LN(x + F(x))</b>。残差主干上每层都有一个 LN，梯度从输出往回传，<b>每过一层都要穿过一个 LN 的 Jacobian</b>：它按当前尺度缩放、并把均值方向和 x̂ 方向投影掉。</p><p>右图是真算的：一个 16 维、${GL} 层、FFN 子层的玩具残差网络（${NSEED} 个随机种子平均），反传到第 l 层的梯度和输出端梯度的<b>夹角余弦</b>。Post-LN 每往下一层，方向就被打乱一些。</p>`,
+ f: 'x<sub>l+1</sub> = LN( x<sub>l</sub> + F<sub>l</sub>(x<sub>l</sub>) ), &nbsp; ∂x<sub>l+1</sub>/∂x<sub>l</sub> = J<sub>LN</sub> (I + ∂F/∂x)',
+ shapes: [['玩具网络', `d = ${GD}，${GL} 层，FFN 隐藏 ${GH}`], ['J<sub>LN</sub>', '(I − 11ᵀ/D − x̂x̂ᵀ/D) / σ']],
+ code: 'def forward(self, x):   <span class="c"># Post-LN（notebook 5.2 节 Block）</span>\n    x = self.ln1(x + self.attn(x))\n    x = self.ln2(x + self.ffn(x))\n    return x',
+ draw(L, t) { return blockScene(L, t, false); }},
+{title: 'Pre-LN：主干上有一条不经过 norm 的直通路', dur: 3000, hold: 3200,
+ body: '<p>GPT-2 之后、Llama、Qwen、MiniMind：<b>x ← x + F(Norm(x))</b>。Norm 只在子层入口，主干是纯加法，所以 x<sub>L</sub> = x<sub>l</sub> + Σ F(·)，反传时 ∂x<sub>L</sub>/∂x<sub>l</sub> 里有一项<b>恒等矩阵 I</b>：梯度可以原封不动地直达任何一层（绿线）。</p><p>同一个玩具网络换成 Pre-LN，梯度方向在 8 层之后仍保留得多得多（右图绿色）。代价：主干越加越大，所以<b>最后必须有一个 final norm</b> 再交给 lm_head。教程 5.3 节的实验里，学习率 1e-2 不加 warmup 时 Post-LN 训崩、Pre-LN 照常训练。</p>',
+ f: 'x<sub>l+1</sub> = x<sub>l</sub> + F<sub>l</sub>( Norm(x<sub>l</sub>) ), &nbsp; ∂x<sub>L</sub>/∂x<sub>l</sub> = I + …',
+ shapes: [['final norm', 'MiniMindModel.norm'], ['每块', 'input_layernorm + post_attention_layernorm']],
+ code: 'def forward(self, x):   <span class="c"># Pre-LN（MiniMindBlock 同构）</span>\n    x = x + self.attn(self.ln1(x))\n    x = x + self.ffn(self.ln2(x))\n    return x\nh = final_norm(h)       <span class="c"># 所有层之后</span>',
+ draw(L, t) { return blockScene(L, t, true); }},
+{title: '总结：在哪个轴上统计、用在哪', dur: 1600, hold: 4000,
+ body: '<p>所有 norm 都是 (x − μ)/σ · γ + β，区别只在<b>哪些元素共享一组 μ、σ</b>。BN 依赖 batch（训练 / 推理两套行为），LN、RMSNorm、GN 每个样本自己算。</p><p>现代 LLM 的标配：<b>RMSNorm + Pre-Norm + final norm</b>，越来越多的模型（Qwen3、MiniMind）再在 q、k 上加 <b>QK-Norm</b>，防止注意力 logits 爆炸。</p>',
+ f: 'y = γ ⊙ (x − μ<sub>𝒮</sub>) / √(σ<sub>𝒮</sub><sup>2</sup> + ε) + β',
+ shapes: [['BN', '𝒮 = (N, H, W) / (B, T)'], ['LN / RMS', '𝒮 = (C, H, W) / (D)'], ['GN', '𝒮 = (C/G, H, W)']],
+ code: CODE_NORM,
+ draw(L, t) {
+  const n = [], nar = L.nar;
+  const rows = [['BatchNorm', '每个通道一组：(N,H,W) 或 (B,T)', '依赖 batch；推理用 running stats', 'CNN 大 batch（ResNet）', 'q'],
+    ['LayerNorm', '每个样本/token 一组：(C,H,W) 或 (D)', '减均值、除 σ；γ、β', '原版 Transformer、BERT、GPT-2、ViT', 'v'],
+    ['RMSNorm', '同 LN，但不减均值', '只除 RMS；只有 γ', 'Llama、Qwen、DeepSeek、MiniMind', 'o'],
+    ['GroupNorm', '每个 (样本, 通道组) 一组', 'G=1 是 LN，G=C 是 IN', '检测 / 分割（小 batch）', 'k']];
+  const x0 = L.pad, w = L.W - 2 * L.pad, rh = nar ? 118 : Math.min(98, (L.H - 120) / 4), y0 = nar ? 30 : 40;
+  rows.forEach(([a, b, c, d, kd], i) => {
+    const o = seg(t, i * .15, i * .15 + .4), y = y0 + i * (rh + 10);
+    n.push(box('sb' + i, x0, y, w, rh, '', {fill: kd, tint: .1, stroke: kd, o}));
+    n.push(tx('sa' + i, x0 + 16, y + 30, a, 't-ttl', kd, o));
+    if (nar) {
+      n.push(tx('sbb' + i, x0 + 16, y + 54, b, 't-sm', null, o)); n.push(tx('sc' + i, x0 + 16, y + 76, c, 't-sm', null, o)); n.push(tx('sd' + i, x0 + 16, y + 98, '用在：' + d, 't-sm', null, o));
+    } else {
+      n.push(tx('sbb' + i, x0 + 150, y + 30, b, 't-mid', null, o)); n.push(tx('sc' + i, x0 + 150, y + 58, c, 't-sm', null, o)); n.push(tx('sd' + i, x0 + w - 16, y + 58, '用在：' + d, 't-sm t-e', null, o));
+    }
+  });
+  n.push(tx('foot', L.W / 2, y0 + 4 * (rh + 10) + 18, nar ? 'LLM：RMSNorm + Pre-Norm + final norm' : '现代 LLM：RMSNorm + Pre-Norm + final norm（+ QK-Norm）', 't-mid t-c', 'accent', seg(t, .6, 1)));
+  return {nodes: n, ro: '回到教程：第 3 节 BatchNorm 细节、第 4 节 LN vs RMSNorm、第 5 节 Pre/Post-LN 的学习率实验。'};
+ }}
+];
+
+/* Post-LN / Pre-LN block diagram + gradient-direction bars */
+function blockScene(L, t, pre) {
+  const n = [], nar = L.nar, P = pre ? PRE : POST, Q = pre ? POST : PRE;
+  /* diagram */
+  const dw = nar ? L.W - 2 * L.pad : L.W * 0.44, dx = nar ? L.pad : L.pad + 10, dy = nar ? 18 : 30, dh = nar ? 300 : L.H - 80;
+  const cx = dx + dw / 2 + (nar ? 30 : 30), bw = Math.min(150, dw * 0.5), bh = nar ? 30 : 36;
+  const ys = pre ? [0.10, 0.22, 0.36, 0.48, 0.62, 0.76, 0.90] : [0.12, 0.26, 0.38, 0.52, 0.66, 0.78, 0.92];
+  const Yf = f => dy + dh * (1 - f);
+  const hl = seg(t, .35, .7);
+  const labs = pre ? [['Norm', 'k'], ['Attention', 'q'], ['+', null], ['Norm', 'k'], ['FFN', 'q'], ['+', null], ['final Norm', 'o']]
+    : [['Attention', 'q'], ['+', null], ['LayerNorm', 'k'], ['FFN', 'q'], ['+', null], ['LayerNorm', 'k']];
+  const yy = labs.map((_, i) => Yf(ys[i]));
+  n.push(tx('din', cx, Yf(0) + (nar ? 10 : 14), '输入 x（第 l 层）', 't-sm t-c'));
+  n.push(arw('a0', `M${cx} ${Yf(0) - 8}V${yy[0] + bh / 2 + 4}`));
+  labs.forEach(([lab, kd], i) => {
+    if (lab === '+') {
+      n.push(fp('pc' + i, `M${cx - 13} ${yy[i]}a13 13 0 1 0 26 0a13 13 0 1 0 -26 0Z`, 'bg'));
+      n.push(line('pco' + i, `M${cx - 13} ${yy[i]}a13 13 0 1 0 26 0a13 13 0 1 0 -26 0Z`, 'ink', 1.6));
+      n.push(tx('pct' + i, cx, yy[i] + 6, '+', 't-mid t-c'));
+    } else {
+      const isN = kd === 'k' || kd === 'o';
+      n.push(box('bb' + i, cx - bw / 2, yy[i] - bh / 2, bw, bh, lab, {fill: kd, tint: isN ? .14 + .2 * (pre ? 0 : hl) : .12, stroke: kd, sw: isN && !pre ? 1.5 + 1.5 * hl : 1.5}));
+    }
+    if (i < labs.length - 1) n.push(arw('ab' + i, `M${cx} ${yy[i] - (lab === '+' ? 14 : bh / 2) - 2}V${yy[i + 1] + (labs[i + 1][0] === '+' ? 14 : bh / 2) + 4}`));
+  });
+  n.push(arw('aout', `M${cx} ${yy[yy.length - 1] - bh / 2 - 2}V${Yf(1) + 2}`));
+  /* residual branches */
+  const lx = cx - bw / 2 - (nar ? 26 : 34);
+  const plusIdx = labs.map((l, i) => l[0] === '+' ? i : -1).filter(i => i >= 0);
+  if (pre) {
+    n.push(line('hw', `M${cx} ${Yf(0.05)}H${lx}V${yy[plusIdx[1]]}H${cx - 14}`, 'v', 2 + 2.5 * hl));
+    n.push(line('hw2', `M${lx} ${yy[plusIdx[0]]}H${cx - 14}`, 'v', 2 + 2.5 * hl));
+    n.push(tx('hwt', lx - 6, (Yf(0.05) + yy[plusIdx[1]]) / 2, nar ? '直通' : '恒等直通路', 't-sm t-e', 'v', hl));
+  } else {
+    n.push(line('r1', `M${cx} ${Yf(0.05)}H${lx}V${yy[plusIdx[0]]}H${cx - 14}`, 'v', 2));
+    const yb = (yy[2] + yy[3]) / 2;
+    n.push(line('r2', `M${cx} ${yb}H${lx}V${yy[plusIdx[1]]}H${cx - 14}`, 'v', 2));
+    n.push(tx('lnt', cx + bw / 2 + 8, yy[2] + 4, nar ? '' : '梯度要穿过', 't-sm', 'k', hl));
+    n.push(tx('lnt2', cx + bw / 2 + 8, yy[5] + 4, nar ? '' : '每层都穿过', 't-sm', 'k', hl));
+  }
+  /* bars: cos(g_l, g_top) */
+  const bx = nar ? {x: L.pad + 34, y: dy + dh + 70, w: L.W - 2 * L.pad - 44, h: L.H - dy - dh - 140} : {x: L.W * 0.52 + 30, y: 80, w: L.W * 0.44 - 50, h: L.H - 190};
+  const nb = GL + 1, cw = bx.w / nb, Yb = v => bx.y + bx.h - Math.max(0, v) * bx.h;
+  n.push(line('bbase', `M${bx.x - 4} ${bx.y + bx.h}H${bx.x + bx.w + 4}`, 'line', 1.2));
+  [0, 0.5, 1].forEach(v => { n.push(tx('byt' + v, bx.x - 8, Yb(v) + 4, F(v, 1), 't-sm t-e')); n.push(line('byg' + v, `M${bx.x} ${Yb(v)}H${bx.x + bx.w}`, 'line', 1, .6, true)); });
+  n.push(tx('btt', bx.x, bx.y - 26, nar ? 'cos(第 l 层梯度, 输出端梯度)' : '反传到第 l 层的梯度与输出端梯度的 cos', 't-sm'));
+  const e = ease(t);
+  for (let l = 0; l <= GL; l++) {
+    const x = bx.x + l * cw + cw * .18, w = cw * .3;
+    const vis = (GL - l) / GL <= e * 1.05 ? 1 : 0;           /* 从输出端往下长 */
+    const v = P.cs[l], q = Q.cs[l];
+    n.push(fp('bq' + l, rp(x + w + 2, Yb(Math.max(0, q)), w, Math.max(1, Math.max(0, q) * bx.h), 3), pre ? 'k' : 'v', .28 * vis));
+    n.push(fp('bp' + l, rp(x, Yb(Math.max(0, v)), w, Math.max(1, Math.max(0, v) * bx.h), 3), pre ? 'v' : 'k', vis));
+    n.push(tx('bv' + l, x + w / 2, Yb(Math.max(0, v)) - 6, nar ? '' : F(v, 2), 't-sm t-c', null, vis));
+    n.push(tx('bl' + l, x + w, bx.y + bx.h + 18, l === GL ? '输出' : String(l), 't-sm t-c'));
+  }
+  n.push(tx('bxl', bx.x + bx.w, bx.y + bx.h + 38, '层 l（0 = 输入端）', 't-sm t-e'));
+  n.push(fp('lg1', rp(bx.x, bx.y + bx.h + 50, 12, 12, 3), pre ? 'v' : 'k'));
+  n.push(tx('lg1t', bx.x + 18, bx.y + bx.h + 61, pre ? 'Pre-LN（本步）' : 'Post-LN（本步）', 't-sm'));
+  n.push(fp('lg2', rp(bx.x + (nar ? 140 : 150), bx.y + bx.h + 50, 12, 12, 3), pre ? 'k' : 'v', .28));
+  n.push(tx('lg2t', bx.x + (nar ? 158 : 168), bx.y + bx.h + 61, pre ? 'Post-LN（对照）' : 'Pre-LN（对照）', 't-sm'));
+  return {nodes: n, ro: `${pre ? 'Pre-LN' : 'Post-LN'}：梯度传回第 0 层（输入端）时，与输出端梯度的 cos = <b>${F(P.cs[0], 3)}</b>（${pre ? 'Post-LN' : 'Pre-LN'} 为 ${F(Q.cs[0], 3)}）；第 4 层：${F(P.cs[4], 3)} vs ${F(Q.cs[4], 3)}。${GL} 层、${NSEED} 个种子平均，网页里实时算的。`};
+}
+
+VZ.player({steps, layout, state: {}});
+
+}
+</script>
+</body>
+</html>

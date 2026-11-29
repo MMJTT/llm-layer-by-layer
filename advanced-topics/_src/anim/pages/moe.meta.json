@@ -1,0 +1,8 @@
+{
+ "title": "MoE 混合专家动画",
+ "h1": "MoE：token 是怎么被分给专家的",
+ "kicker": "进阶专题动画 · 1 / MoE 混合专家",
+ "lede": "5 个 token、8 个路由专家 + 1 个共享专家、top-2：从亲和度、softmax / sigmoid、top-k 和归一化，到 dispatch / combine，再到负载不均衡、辅助损失 Σf·P、DeepSeek-V3 的 bias 负载均衡和细粒度专家。每个格子和柱子都是用固定种子真实算出来的。",
+ "legend": ["x", ["路由器 / 亲和度", "var(--s)"], ["路由专家 / 选中", "var(--q)"], ["共享专家 / 欠载", "var(--v)"], ["过载", "var(--k)"], ["输出 / f_i", "var(--o)"]],
+ "foot": "<p>对应教程：<b>advanced-topics / 01_MoE混合专家.ipynb</b> 的 2.4 节（动画格所在处），各步分别对应 2.1–2.3 节（路由、dispatch / combine）、3 节（负载不均衡）、4 节（辅助损失）、5 节（细粒度 + 共享专家）、6 节（DeepSeek-V3 路由与 bias）。代码片段与 notebook 里的实现一致。</p><p>玩具规模：隐藏维 6、8 个路由专家 + 1 个共享专家、每个专家隐藏维 4、top-2；token 向量、质心、专家权重随机初始化（固定种子），并加了一个公共方向来制造不均衡；负载与 bias 在 64 个 token 的 batch 上统计，bias 更新用 γ = 0.01 模拟 30 轮（论文 γ = 0.001，按训练步更新）。公式与 V3 的数字出自 DeepSeekMoE（arXiv 2401.06066）与 DeepSeek-V3 技术报告（arXiv 2412.19437）。方向键 ← → 翻页，空格播放。</p>"
+}

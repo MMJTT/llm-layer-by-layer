@@ -1,0 +1,1300 @@
+##MD
+# 第 01 章：归一化——BatchNorm、LayerNorm、RMSNorm 与 Pre/Post-Norm
+
+> 「深度学习基础件」第 1 章。位置：学完 PyTorch 基础（minimind-tutorial 第 0 章）之后、读 MiniMind 模型结构（第 1 章）之前。读完这一章，你再看 `MiniMindBlock` 里那两个 `RMSNorm`、`MiniMindModel` 最后的 `self.norm`、`Attention` 里的 `q_norm / k_norm`，就知道每一个为什么在那儿、去掉会怎样。
+
+**本章目标**
+
+1. 用图说清楚「不归一化会怎样」：激活尺度随深度指数漂移、深层网络训不动；并分清两种解释——原始的 internal covariate shift 和后来更站得住的「让损失面更平滑」。
+2. 一张立方体图记住 BN / LN / IN / GN / RMSNorm **在哪几个轴上算均值方差**，并对 LLM 的 `[B, T, D]` 张量单独画清楚。
+3. 吃透 BatchNorm：训练 / 推理两套行为、`running_mean/var` 的更新公式（本机实测 PyTorch 的默认值）、小 batch 为什么坏、为什么不适合变长序列和自回归。
+4. LayerNorm vs RMSNorm：几何直觉（LN = 减均值 + 缩放到球面；RMSNorm 只缩放）、在玩具 MiniMind 上的对比实验、eps 和 fp32 的坑。
+5. Pre-LN vs Post-LN：亲手复现「Post-LN 不加 warmup、学习率一大就训崩，Pre-LN 稳」；final norm 为什么必须有；QK-Norm 一句话。
+
+**前置知识**
+
+- LayerNorm / RMSNorm 的逐行实现与默写：`handwritten-code-tutorial/02_LayerNorm与RMSNorm.ipynb` 的 2.1、2.2 节（本章**不重复**默写，只在 4.1 节用一个 `check` 把三份实现对齐）；BN vs LN 的轴在那一章 2.3 节有一段文字说明，本章用图把它讲透。
+- 为什么 norm 里要先转 fp32：同一章 2.4 节；混合精度与 loss scaling：`distributed-inference-tutorial/01_显存估算_混合精度_梯度累积与检查点.ipynb`。
+- MiniMind 的 `RMSNorm` 和 Block 结构：`minimind-tutorial/01_模型结构逐行精读.ipynb` 的 1.1 节（RMSNorm）、1.3 节（QK-Norm）、1.7 节（Block / Model）。
+- AdamW、warmup、梯度裁剪：`minimind-tutorial/00_环境_PyTorch基础_Tokenizer.ipynb` 0.5 节（本套第 05 章会细讲）。
+
+| 节 | 内容 | 主要的图 / 验证 |
+|---|---|---|
+| 1 | 为什么要归一化：尺度漂移、训练对比、两种解释 | 各层激活 std 随深度；三种网络的 loss 曲线；noisy BN 实验 |
+| 2 | 一张图看懂所有 norm：在哪个轴上统计；**动画** | 立方体着色图；`[B,T,D]` 分组图；5 种 norm 和 PyTorch 官方逐元素对上 |
+| 3 | BatchNorm 细节：两套行为、running stats、小 batch、为什么不适合 LLM | 手写 BN = `nn.BatchNorm1d`；统计噪声 vs batch；信息泄漏热力图 |
+| 4 | LayerNorm vs RMSNorm：几何、训练对比、隐藏状态到底有没有均值、eps | 球面图；玩具 MiniMind 两种 norm 的 loss；eps 曲线 |
+| 5 | Pre-LN vs Post-LN：结构、梯度、学习率实验、final norm、QK-Norm | 结构图；每层梯度；9 条 loss 曲线；注意力熵 |
+| 6 | 归一化放在哪：主流模型总表 | 只列核对过原文的 |
+| 7 | 真实训练里怎么做：8 卡 H20 跑 MiniMind 时看什么、怎么查 | 监控钩子（在玩具模型上实跑） |
+| 8 | 练习 | 3 道，带自动检查 |
+| 9 | 本章要点、面试题、延伸阅读 | |
+
+**符号与形状约定**
+
+```text
+CNN 特征图  x: [N, C, H, W]   N=batch、C=通道、H/W=空间
+LLM 激活    x: [B, T, D]      B=batch、T=序列长度、D=hidden（MiniMind 官方 768，本章玩具 128）
+μ, σ²       均值与方差（σ² 一律用「有偏」估计，除以元素个数 n；只有 BN 的 running_var 例外，见 3.1）
+x̂           归一化后的值 (x − μ) / sqrt(σ² + ε)
+γ, β        可学习的逐通道缩放与平移（PyTorch 里叫 weight / bias）；RMSNorm 只有 γ
+RMS(x)      sqrt(mean(x²) + ε)；恒等式 RMS² = μ² + σ²（不计 ε）
+```
+
+##CODE
+import sys, os; sys.path.insert(0, ".")
+import math, time
+import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt
+from tc_utils import setup_plot, check, exercise, show_anim
+setup_plot()
+torch.set_num_threads(1)               # 这台机器上还有别的章节在跑：只用 1 个线程
+torch.manual_seed(0); np.random.seed(0)
+T0 = time.time()                       # 记录整本 notebook 的运行时间
+print("torch", torch.__version__)
+
+##MD
+---
+## 1 为什么要归一化
+
+### 1.1 不归一化：激活的尺度随深度指数漂移
+
+一层全连接 + ReLU：$h_{l+1}=\mathrm{ReLU}(W_l h_l)$。如果 $W_l$ 的每个元素是 $\mathcal N(0, g^2\cdot 2/d)$（He 初始化乘一个系数 $g$），那么每过一层，激活的二阶矩期望乘 $g^2$，**30 层之后尺度变成 $g^{30}$ 倍**：$g=0.8$ 时约 $1.2\times10^{-3}$，$g=1.2$ 时约 237。初始化稍微偏一点点，深层的激活就消失或爆炸，反向传播的梯度也一样。
+
+初始化（本套第 04 章）能把 $g$ 调到恰好 1，但训练过程中权重在变，$g$ 不会一直是 1。归一化的思路更粗暴：**每层之后强行把尺度拉回来**。下面在 30 层、宽 256 的随机网络里量一量每层输出的标准差。
+
+##CODE
+def act_std_by_depth(depth=30, width=256, gain=1.0, norm=None, n=512, seed=0):
+    """随机初始化的 depth 层 ReLU 网络，返回每层输出的标准差（第 0 个是输入）。"""
+    g = torch.Generator().manual_seed(seed)
+    h = torch.randn(n, width, generator=g)
+    stds = [h.std().item()]
+    for _ in range(depth):
+        W = torch.randn(width, width, generator=g) * gain * math.sqrt(2.0 / width)  # He 初始化 × gain
+        z = h @ W
+        if norm == "ln":
+            z = F.layer_norm(z, (width,))          # 每个样本在 width 维上减均值、除标准差
+        h = F.relu(z)
+        stds.append(h.std().item())
+    return stds
+
+fig, ax = plt.subplots(figsize=(9, 4.2))
+cfgs = [(0.8, None, "#d9480f", "-"), (1.0, None, "#5d5a66", "-"), (1.2, None, "#b5257f", "-"),
+        (0.8, "ln", "#d9480f", "--"), (1.2, "ln", "#b5257f", "--")]
+for gain, norm, c, ls in cfgs:
+    s = act_std_by_depth(gain=gain, norm=norm)
+    lab = f"g={gain}" + ("，每层后加 LayerNorm" if norm else "，不归一化")
+    ax.plot(s, ls, color=c, lw=2, label=lab)
+    if norm is None and gain != 1.0:
+        ax.annotate(f"第 30 层 std={s[-1]:.2g}", (30, s[-1]), xytext=(17, 600 if gain > 1 else 3e-4),
+                    arrowprops=dict(arrowstyle="->", color=c), color=c, fontsize=10)
+ax.set_yscale("log"); ax.set_xlabel("层数 l"); ax.set_ylabel("第 l 层输出的标准差（对数轴）")
+ax.set_title("初始化偏一点点，30 层后尺度差几个数量级；每层归一化把它钉住")
+ax.axhspan(0.3, 1.0, color="#0b8a64", alpha=0.08); ax.text(12, 1.6, "虚线：LayerNorm 后 ReLU 输出的 std≈0.58，与 g 无关", color="#0b8a64", fontsize=10)
+ax.set_ylim(1e-4, 3e3)
+ax.legend(fontsize=9, loc="upper left"); plt.tight_layout(); plt.show()
+for gain in [0.8, 1.0, 1.2]:
+    print(f"g={gain}: 不归一化第 30 层 std = {act_std_by_depth(gain=gain)[-1]:.3g}   理论 ≈ 第 1 层 std × g^29 = {act_std_by_depth(gain=gain)[1] * gain**29:.3g}")
+
+##MD
+**怎么读：** 实线（不归一化）在对数轴上是直线——尺度**按层数指数变化**，斜率就是 $\log g$；打印的实测值和「第 1 层 × $g^{29}$」同一量级。虚线（每层后加 LayerNorm）不管 $g$ 是 0.8 还是 1.2 都是平的：LN 把每个样本的激活重新缩放到均值 0、方差 1，ReLU 之后 std 稳定在 $\sqrt{(1-1/\pi)/2}\approx0.58$ 附近（半高斯的标准差）。
+
+这就是归一化最朴素的作用：**不管前面的权重多大多小，下一层看到的输入尺度是固定的**。
+
+### 1.2 对训练的影响：16 层的 tanh MLP
+
+光看初始化不够，要看能不能训。造一个 4 分类的合成任务（32 维高斯输入，标签由一个随机「老师网络」决定），16 层宽 64 的 tanh MLP，用 PyTorch 默认初始化，SGD + momentum，三种网络只差在每层 Linear 后面有没有 norm。
+
+##CODE
+# 合成数据：4 分类，标签 = 随机老师网络的 argmax（固定种子，训练 / 测试独立采样）
+D_IN, N_CLS = 32, 4
+_gT = torch.Generator().manual_seed(123)
+W_t1, W_t2 = torch.randn(D_IN, 64, generator=_gT), torch.randn(64, N_CLS, generator=_gT)
+def teacher(X): return (torch.tanh(X @ W_t1 / math.sqrt(D_IN)) @ W_t2).argmax(-1)
+Xtr = torch.randn(4096, D_IN, generator=torch.Generator().manual_seed(1)); ytr = teacher(Xtr)
+Xte = torch.randn(2048, D_IN, generator=torch.Generator().manual_seed(2)); yte = teacher(Xte)
+print("训练集类别分布：", torch.bincount(ytr).tolist(), "  多数类占比：", f"{torch.bincount(yte).max().item() / len(yte):.3f}")
+
+class MLP(nn.Module):
+    """depth 层 Linear(w,w) → [norm] → act。norm 可以是 'bn' / 'ln' / None，也可以事后整体替换 self.norms。"""
+    def __init__(self, depth=16, w=64, norm=None, act=nn.Tanh):
+        super().__init__()
+        self.inp, self.out = nn.Linear(D_IN, w), nn.Linear(w, N_CLS)
+        self.layers = nn.ModuleList(nn.Linear(w, w) for _ in range(depth))
+        mk = {"bn": lambda: nn.BatchNorm1d(w), "ln": lambda: nn.LayerNorm(w), None: nn.Identity}[norm]
+        self.norms = nn.ModuleList(mk() for _ in range(depth))
+        self.act = act()
+    def forward(self, x):
+        h = self.act(self.inp(x))
+        for lin, nm in zip(self.layers, self.norms):
+            h = self.act(nm(lin(h)))
+        return self.out(h)
+
+def train_mlp(model, steps=400, lr=0.05, bs=128, seed=0, hook=None):
+    """SGD(momentum 0.9) 训练；返回每步 loss 和测试集准确率（eval 模式）。hook(step, model) 可在每步前做测量。"""
+    opt = torch.optim.SGD(model.parameters(), lr=lr, momentum=0.9)
+    g = torch.Generator().manual_seed(seed); losses = []
+    model.train()
+    for s in range(steps):
+        if hook: hook(s, model)
+        idx = torch.randint(0, len(Xtr), (bs,), generator=g)
+        loss = F.cross_entropy(model(Xtr[idx]), ytr[idx])
+        opt.zero_grad(); loss.backward(); opt.step(); losses.append(loss.item())
+    model.eval()
+    with torch.no_grad(): acc = (model(Xte).argmax(-1) == yte).float().mean().item()
+    return losses, acc
+
+runs_1_2 = {}
+for norm, name in [(None, "不归一化"), ("bn", "每层 BatchNorm"), ("ln", "每层 LayerNorm")]:
+    torch.manual_seed(0); t = time.time()
+    runs_1_2[name] = train_mlp(MLP(depth=16, norm=norm))
+    print(f"{name:12s} 最后 20 步平均 loss {np.mean(runs_1_2[name][0][-20:]):.3f}   测试准确率 {runs_1_2[name][1]:.3f}   ({time.time() - t:.1f}s)")
+
+##CODE
+def smooth(y, k=15):
+    y = np.asarray(y, dtype=float); return np.convolve(y, np.ones(k) / k, mode="valid")
+fig, ax = plt.subplots(figsize=(9, 4))
+cols = {"不归一化": "#5d5a66", "每层 BatchNorm": "#1d2bd8", "每层 LayerNorm": "#0b8a64"}
+for name, (L, acc) in runs_1_2.items():
+    ax.plot(L, color=cols[name], alpha=0.18, lw=1)
+    ax.plot(np.arange(14, len(L)), smooth(L), color=cols[name], lw=2.2, label=f"{name}（测试准确率 {acc:.1%}）")
+ax.axhline(math.log(4), ls=":", color="gray"); ax.text(300, math.log(4) + 0.03, "ln 4 = 随机猜", color="gray", fontsize=10)
+ax.set_xlabel("训练步"); ax.set_ylabel("训练 loss（交叉熵）"); ax.set_ylim(0, 1.7)
+ax.set_title("16 层 tanh MLP，PyTorch 默认初始化、同样的学习率：不归一化的那条线几乎不动")
+ax.legend(); plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 不归一化的网络 400 步里 loss 一直贴着 $\ln 4\approx1.386$（等于随机猜），测试准确率就是多数类的占比——16 层 tanh 在默认初始化下前向信号逐层衰减（PyTorch 的 `nn.Linear` 默认初始化让每层输出方差约为输入的 1/3），梯度传到底层几乎为 0，**根本没开始学**。加了 BN 或 LN 的两条线都在几十步内离开平台、降到 0.3 左右，测试准确率 80% 以上。BN 和 LN 在这个任务上没有明显高下。
+
+> 公平起见要说一句：不归一化的网络换成更好的初始化、更小的深度或者更仔细调的学习率，也能训出来（第 04 章会做）。归一化的价值在于**让一大片超参数区域都能训**，不必走钢丝。
+
+### 1.3 它到底为什么有用：两种解释
+
+**解释一：减少 internal covariate shift（ICS）**。BatchNorm 原论文（Ioffe & Szegedy 2015，arXiv 1502.03167）的标题就是 *Reducing Internal Covariate Shift*：训练中前面层的参数一变，后面层输入的分布就跟着变（「内部协变量偏移」），后面层得不停适应；BN 把每层输入固定成均值 0 方差 1，减轻这种偏移。
+
+**解释二：让损失面更平滑**。Santurkar et al. 2018（*How Does Batch Normalization Help Optimization?*，arXiv 1805.11604）做了两件事：
+
+1. **§2.1 noisy BN 实验**：在 BN 后面**故意**加一个每步都重新采样的随机平移和缩放（非零均值、非单位方差），人为制造比不加 BN 还严重的分布偏移。结果这种「noisy BN」网络训得几乎和普通 BN 一样好，远好于不加 BN 的网络——**分布稳定与否和 BN 的效果关系不大**。
+2. **§3 损失面**：BN 让损失函数和梯度的 Lipschitz 性更好（沿梯度方向走一步，loss 变化范围更小、梯度变化更小），所以可以用更大的学习率、对初始化更不敏感。
+
+现在主流认为第二种解释更站得住（第一种被 noisy BN 实验直接反驳了）。下面在 1.2 节的任务上把两个实验各复现一个小版本。
+
+##CODE
+class NoisyBN(nn.Module):
+    """BN 之后乘一个随机缩放、加一个随机平移，每一步都重新采样：故意制造「内部协变量偏移」（仿 Santurkar §2.1）。"""
+    def __init__(self, w):
+        super().__init__(); self.bn = nn.BatchNorm1d(w)
+    def forward(self, x):
+        y = self.bn(x)
+        if self.training:
+            shift = torch.empty(1, x.shape[1]).uniform_(-1, 1)     # 非零均值
+            scale = torch.empty(1, x.shape[1]).uniform_(0.5, 2.0)  # 非单位方差
+            y = y * scale + shift
+        return y
+
+torch.manual_seed(0); m_noisy = MLP(depth=16, norm="bn"); m_noisy.norms = nn.ModuleList(NoisyBN(64) for _ in range(16))
+torch.manual_seed(0); L_noisy, acc_noisy = train_mlp(m_noisy)
+print(f"noisy BN：最后 20 步平均 loss {np.mean(L_noisy[-20:]):.3f}   测试准确率 {acc_noisy:.3f}")
+
+# 实验二：沿梯度方向走不同步长，loss 的变化范围（越小 = 损失面越「平」、越可预测）
+ETAS = [0.05, 0.1, 0.2, 0.4, 0.8]
+def landscape_probe(store):
+    Xp, yp = Xtr[:512], ytr[:512]
+    def hook(step, model):
+        if step % 20: return
+        ps = list(model.parameters())
+        loss = F.cross_entropy(model(Xp), yp); gr = torch.autograd.grad(loss, ps)
+        base = [p.detach().clone() for p in ps]; vals = []
+        with torch.no_grad():
+            for eta in ETAS:
+                for p, b, q in zip(ps, base, gr): p.copy_(b - eta * q)
+                vals.append(F.cross_entropy(model(Xp), yp).item())
+            for p, b in zip(ps, base): p.copy_(b)
+        store.append((step, loss.item(), min(vals), max(vals)))
+    return hook
+probe = {}
+for norm, name in [(None, "不归一化"), ("bn", "每层 BatchNorm")]:
+    probe[name] = []; torch.manual_seed(0)
+    train_mlp(MLP(depth=8, norm=norm), steps=300, hook=landscape_probe(probe[name]))
+    r = np.array(probe[name]); late = r[:, 0] >= 120
+    print(f"{name:12s} 8 层：第 120 步之后，沿梯度方向 loss 变化范围的平均值 {np.mean(r[late, 3] - r[late, 2]):.3f}")
+
+##CODE
+fig, ax = plt.subplots(1, 2, figsize=(12, 4))
+for name in ["不归一化", "每层 BatchNorm"]:
+    ax[0].plot(np.arange(14, 400), smooth(runs_1_2[name][0]), color=cols[name], lw=2, label=name)
+ax[0].plot(np.arange(14, 400), smooth(L_noisy), color="#d9480f", lw=2, label=f"noisy BN（每步随机平移缩放）")
+ax[0].set_title("noisy BN：故意加大分布偏移，照样能训"); ax[0].set_xlabel("训练步"); ax[0].set_ylabel("训练 loss（平滑）"); ax[0].legend()
+for name in ["不归一化", "每层 BatchNorm"]:
+    r = np.array(probe[name])
+    ax[1].fill_between(r[:, 0], r[:, 2], r[:, 3], color=cols[name], alpha=0.25)
+    ax[1].plot(r[:, 0], r[:, 1], "o-", color=cols[name], ms=3, lw=1.5, label=name)
+ax[1].set_title("沿梯度方向走一步 loss 会变多少（8 层 MLP）\n点 = 当前 loss；阴影 = 沿负梯度走 η∈[0.05, 0.8] 后 loss 的范围", fontsize=10)
+ax[1].set_xlabel("训练步"); ax[1].set_ylabel("loss"); ax[1].legend(fontsize=9, loc="upper right")
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读（左图）：** noisy BN 每一步都给每层输入换一个随机的均值和方差，按 ICS 的说法它应该比不加 BN 还差；实际上它的 loss 曲线和普通 BN 一起往下走（全程略高一点：最后 20 步 0.43 vs 0.35），测试准确率 81.9%，和普通 BN 的 82.7% 只差不到 1 个点，而不归一化的网络还停在 ln 4 的平台上。这和 Santurkar §2.1 在 CIFAR-10 VGG 上的结论一致。
+
+**怎么读（右图）：** 阴影是「从当前参数沿负梯度方向走 η=0.05…0.8，loss 落在什么范围」。前 100 来步不归一化的网络在平台上，梯度很小，阴影很窄（因为它根本没动）；离开平台以后它的阴影明显比 BN 宽：第 120 步之后，沿梯度方向 loss 变化范围的平均值，不归一化 0.351，BN 0.173，约差 2 倍。也就是说 BN 网络里「梯度说往哪走、走多远会怎样」更可预测，可以放心用大步长。但要如实说：BN 网络也出现了几次很宽的尖峰（第 60～80 步、第 220 步附近），这个玩具上的对比没有论文图 4（CIFAR-10 上的 VGG）那么干净，只能当直观演示。
+
+**面试时怎么说：** 「BN 最早的动机是减少 internal covariate shift，但 Santurkar 2018 用 noisy BN 实验表明分布稳定性不是关键；更被接受的解释是归一化让损失面和梯度更平滑（更好的 Lipschitz 性），因此能用更大学习率、对初始化不敏感。对 LayerNorm/RMSNorm 也有类似的直觉：把每层输入的尺度固定住，让残差网络的前向和反向信号都在可控范围。」
+
+---
+## 2 一张图看懂所有 norm：到底在哪几个轴上算均值方差
+
+所有 norm 都是同一个公式，区别**只在于哪些元素放在一起算 μ 和 σ**：
+
+$$\hat x=\frac{x-\mu_{\mathcal S}}{\sqrt{\sigma^2_{\mathcal S}+\epsilon}},\qquad y=\gamma\odot\hat x+\beta$$
+
+$\mathcal S$ 是「共享一组统计量的元素集合」。对 CNN 的 `[N, C, H, W]`：
+
+| | 统计集合 $\mathcal S$（在哪些轴上求均值） | 一共几组 μ,σ | γ,β 的形状 | 出处 |
+|---|---|---|---|---|
+| BatchNorm | (N, H, W)：同一个通道、跨整个 batch | C | [C] | Ioffe & Szegedy 2015 §3.2（卷积层「在 mini-batch 和所有空间位置上一起归一化」） |
+| LayerNorm | (C, H, W)：同一个样本的所有特征 | N | [C,H,W]（LLM 里是 [D]） | Ba et al. 2016（arXiv 1607.06450）式 (3)：在一层的 H 个隐藏单元上算 |
+| InstanceNorm | (H, W)：同一个样本、同一个通道 | N×C | [C]（PyTorch 默认不带） | Ulyanov et al. 2016，风格迁移（凭记忆，未核对） |
+| GroupNorm | (C/G, H, W)：同一个样本、同一组通道 | N×G | [C] | Wu & He 2018（arXiv 1803.08494）；G=1 就是 LN，G=C 就是 IN |
+| RMSNorm | 和 LN 相同的集合，但**不减均值**，只除以 RMS | N | [D]（只有 γ） | Zhang & Sennrich 2019（arXiv 1910.07467） |
+
+下面的立方体图里，**蓝色的格子共享同一组 μ 和 σ**（每个面板只画出第一组，其它组按同样的形状平移）。
+
+##CODE
+from mpl_toolkits.mplot3d import Axes3D  # noqa: F401  （注册 3D 投影）
+from matplotlib.colors import to_rgba
+Nn, Cc, HW = 4, 6, 4
+def group_id(kind, G=2):
+    n, c, h = np.indices((Nn, Cc, HW))
+    return {"BN": c, "LN": n, "IN": n * Cc + c, "GN": n * G + c // (Cc // G)}[kind]
+titles = {"BN": "BatchNorm\n每个通道一组，在 (N, H, W) 上统计", "LN": "LayerNorm / RMSNorm\n每个样本一组，在 (C, H, W) 上统计",
+          "IN": "InstanceNorm\n每个 (样本, 通道) 一组，在 (H, W) 上统计", "GN": "GroupNorm（G=2）\n每个 (样本, 通道组) 一组"}
+fig = plt.figure(figsize=(13, 3.9))
+for k, kind in enumerate(["BN", "LN", "IN", "GN"]):
+    ax = fig.add_subplot(1, 4, k + 1, projection="3d")
+    gid = group_id(kind); first = gid == gid[0, 0, 0]
+    fc = np.zeros((Cc, Nn, HW, 4))                       # voxel 坐标：x=C、y=N、z=H·W
+    for n in range(Nn):
+        for c in range(Cc):
+            for h in range(HW):
+                fc[c, n, h] = to_rgba("#1d2bd8", 0.85) if first[n, c, h] else to_rgba("#c9cedd", 0.22)
+    ax.voxels(np.ones((Cc, Nn, HW), bool), facecolors=fc, edgecolor=(0.3, 0.3, 0.4, 0.35), linewidth=0.4)
+    ax.set_xticks([]); ax.set_yticks([]); ax.set_zticks([])
+    ax.set_xlabel("C 通道", labelpad=-12); ax.set_ylabel("N 样本", labelpad=-12); ax.set_zlabel("H·W", labelpad=-14)
+    ax.set_box_aspect((Cc, Nn, HW), zoom=0.92); ax.view_init(22, -58)
+    ax.set_title(titles[kind], fontsize=10)
+fig.suptitle("蓝色 = 共享同一组 (μ, σ) 的元素；一个面板里一共有  C / N / N·C / N·G  组", y=0.02, fontsize=11)
+plt.subplots_adjust(left=0.01, right=0.99, top=0.86, bottom=0.06, wspace=0.02); plt.show()
+
+##MD
+### 2.1 一个函数实现全部 5 种 norm，并和 PyTorch 官方逐元素对上
+
+既然区别只在统计轴，就写一个 `normalize(x, dims)`，让 `dims` 决定一切。下面逐个和 PyTorch 官方实现 `check`（官方实现训练模式下都用**有偏方差**，即除以 n）。
+
+##CODE
+def normalize(x, dims, center=True, eps=1e-5):
+    """在 dims 这些轴上算统计量。center=False 时不减均值（RMSNorm）。不含 γ、β。"""
+    mu = x.mean(dims, keepdim=True) if center else 0.0
+    var = ((x - mu) ** 2).mean(dims, keepdim=True)     # 有偏方差；center=False 时就是 mean(x²) = RMS²
+    return (x - mu) / torch.sqrt(var + eps)
+
+N, C, H, W, G = 3, 8, 5, 5, 4
+x4 = torch.randn(N, C, H, W) * 3 + 1
+check("BatchNorm2d（训练模式）= 在 (N,H,W) 上", normalize(x4, (0, 2, 3)), nn.BatchNorm2d(C, affine=False)(x4))
+check("LayerNorm([C,H,W]) = 在 (C,H,W) 上", normalize(x4, (1, 2, 3)), F.layer_norm(x4, x4.shape[1:]))
+check("InstanceNorm2d = 在 (H,W) 上", normalize(x4, (2, 3)), F.instance_norm(x4))
+check("GroupNorm(G=4) = 分组后在 (C/G,H,W) 上", normalize(x4.view(N, G, C // G, H, W), (2, 3, 4)).view_as(x4), F.group_norm(x4, G))
+check("RMSNorm([C,H,W]) = 不减均值", normalize(x4, (1, 2, 3), center=False), F.rms_norm(x4, x4.shape[1:], eps=1e-5))
+check("GroupNorm(G=1) 就是 LayerNorm", F.group_norm(x4, 1), F.layer_norm(x4, x4.shape[1:]))
+check("GroupNorm(G=C) 就是 InstanceNorm", F.group_norm(x4, C), F.instance_norm(x4))
+
+# LLM 的 [B, T, D]：BN 要在 (B, T) 上统计（nn.BatchNorm1d 要求通道在第 1 维，所以先转置）；LN/RMSNorm 只在 D 上
+B, T, D = 4, 3, 6
+x3 = torch.randn(B, T, D) * 2 + 0.5
+check("[B,T,D] 上的 BN = 在 (B,T) 上", normalize(x3, (0, 1)), nn.BatchNorm1d(D, affine=False)(x3.transpose(1, 2)).transpose(1, 2))
+check("[B,T,D] 上的 LN = 只在 D 上", normalize(x3, (-1,)), F.layer_norm(x3, (D,)))
+check("[B,T,D] 上的 RMSNorm = 只在 D 上、不减均值", normalize(x3, (-1,), center=False, eps=1e-6), F.rms_norm(x3, (D,), eps=1e-6))
+
+##MD
+### 2.2 LLM 的 `[B, T, D]`：每个 token 自己归一化
+
+对语言模型，`H·W` 换成了序列维 `T`，通道 `C` 换成 hidden 维 `D`。把 B 和 T 摊平成 `B·T` 行（每行一个 token），一眼就看清：
+
+- **BN**：每一**列**（一个特征维）跨整个 batch 的所有 token 算一组统计量——同一 batch 里别的句子、别的位置、甚至 padding 都会掺进来。
+- **LN / RMSNorm**：每一**行**（一个 token）自己算一组——和 batch 里其他 token 完全无关，训练和推理行为一致。
+
+##CODE
+Bv, Tv, Dv = 3, 5, 8
+lens = [5, 3, 4]                                            # 3 句话的真实长度，其余是 padding
+pad = np.array([[t >= lens[b] for t in range(Tv)] for b in range(Bv)]).reshape(-1)
+fig, ax = plt.subplots(1, 2, figsize=(12, 4.6))
+cmap = plt.get_cmap("tab20")
+for k, (kind, title) in enumerate([("BN", "BatchNorm：每一列（一个特征维）一组\n跨 B·T 个 token 统计，padding 也被算进去"),
+                                   ("LN", "LayerNorm / RMSNorm：每一行（一个 token）一组\n只在 D 上统计，和别的 token 无关")]):
+    img = np.zeros((Bv * Tv, Dv, 3))
+    for r in range(Bv * Tv):
+        for c in range(Dv):
+            gid = c if kind == "BN" else r
+            img[r, c] = np.array(to_rgba(cmap(gid % 20))[:3]) * 0.55 + 0.45
+    ax[k].imshow(img, aspect="auto")
+    for r in range(Bv * Tv):
+        if pad[r]:
+            ax[k].add_patch(plt.Rectangle((-0.5, r - 0.5), Dv, 1, fill=False, hatch="///", ec="#5d5a66", lw=0))
+    for b in range(1, Bv): ax[k].axhline(b * Tv - 0.5, color="k", lw=1.5)
+    ax[k].set_yticks(range(Bv * Tv)); ax[k].set_yticklabels([f"句{r // Tv + 1}·位置{r % Tv + 1}" + ("（pad）" if pad[r] else "") for r in range(Bv * Tv)], fontsize=8)
+    ax[k].set_xticks(range(Dv)); ax[k].set_xticklabels([f"d{j + 1}" for j in range(Dv)], fontsize=8)
+    ax[k].set_xlabel("D（hidden 维）"); ax[k].set_title(title, fontsize=10.5)
+plt.suptitle("[B, T, D] 摊平成 (B·T) × D：同一种颜色 = 共享一组统计量；斜线 = padding", fontsize=11)
+plt.tight_layout(); plt.show()
+
+##MD
+### 2.3 动画：一步步算 BN、LN、γβ、RMSNorm、running stats、GroupNorm 与 Pre/Post-LN
+
+下面的动画用一个 `[B=4, T=3, D=6]` 的小张量（固定种子的真实随机数，摊平成 12 行 × 6 列），每一步的 μ、σ、RMS、输出都是在网页里真实算出来的：
+
+1–3 步：BatchNorm 沿列统计 → 每列变成均值 0 方差 1；4–5 步：LayerNorm 沿行统计；6 步：γ、β；7–8 步：RMSNorm 和 LN 差在哪（行均值没被移走）；9–10 步：running stats 的追踪过程、推理时 batch=1；11 步：GroupNorm；12–13 步：Post-LN 和 Pre-LN 的残差块与梯度路径（用 8 层玩具残差网络真算 Jacobian 连乘得到每层的梯度范数）；14 步：总结。
+
+操作：点 ▶ 播放，或用键盘 ← → 翻页、拖动进度条跳到任意一步；鼠标悬停在格子上可以看精确数值。
+
+##CODE tags=anim:norm
+show_anim("norm", height=820)
+
+##MD
+---
+## 3 BatchNorm 细节
+
+### 3.1 训练和推理是两套行为
+
+BN 训练时用**当前 batch**的统计量，同时用指数滑动平均（EMA）维护一份 `running_mean / running_var`；推理（`model.eval()`）时**不再看 batch**，直接用 running 统计量。这是 BN 所有坑的来源。下面在本机实测 PyTorch 的具体行为：
+
+##CODE
+bn = nn.BatchNorm1d(3)
+print("nn.BatchNorm1d 默认：momentum =", bn.momentum, " eps =", bn.eps, " 初始 running_mean =", bn.running_mean.tolist(), " running_var =", bn.running_var.tolist())
+xb = torch.randn(8, 3) * 2 + 1
+bn(xb)
+m_ = bn.momentum
+print("一步之后 running_var           =", bn.running_var.numpy().round(4))
+print("(1-m)·1 + m·无偏方差(除以 n-1) =", ((1 - m_) * 1 + m_ * xb.var(0, unbiased=True)).numpy().round(4), " ← 对上了")
+print("(1-m)·1 + m·有偏方差(除以 n)   =", ((1 - m_) * 1 + m_ * xb.var(0, unbiased=False)).numpy().round(4))
+print("num_batches_tracked =", bn.num_batches_tracked.item())
+
+##MD
+实测结论（PyTorch 本机版本，和官方文档一致）：
+
+$$\text{running\_mean}\leftarrow(1-m)\,\text{running\_mean}+m\,\mu_{\mathcal B},\qquad \text{running\_var}\leftarrow(1-m)\,\text{running\_var}+m\,\frac{n}{n-1}\sigma^2_{\mathcal B},\qquad m=0.1$$
+
+- **注意 momentum 的方向**：PyTorch 的 `momentum=0.1` 是「新值的权重」，等价于 TensorFlow/Keras 里的 `momentum=0.9`。迁移代码时最容易抄反。
+- **归一化当前 batch 时用有偏方差**（除以 n），**更新 running_var 时用无偏方差**（乘 $n/(n-1)$）。这和 BN 原论文 Algorithm 2 第 10 行一致：推理用的 $\mathrm{Var}[x]=\frac{m}{m-1}E_{\mathcal B}[\sigma^2_{\mathcal B}]$（「unbiased variance estimate」）。
+- `momentum=None` 时改用累计平均（权重 $1/\text{num\_batches\_tracked}$）。
+
+下面手写一个带 running stats 的 BN，在 3 个训练 batch + 1 次推理上和 `nn.BatchNorm1d` 逐元素对上。
+
+##CODE
+class MyBatchNorm1d(nn.Module):
+    """输入 [N, C]。训练：用 batch 统计量归一化 + EMA 更新 running stats；推理：用 running stats。"""
+    def __init__(self, C, eps=1e-5, momentum=0.1):
+        super().__init__()
+        self.eps, self.momentum = eps, momentum
+        self.weight, self.bias = nn.Parameter(torch.ones(C)), nn.Parameter(torch.zeros(C))   # γ, β
+        self.register_buffer("running_mean", torch.zeros(C))   # buffer：存进 state_dict，但不是参数、不求梯度
+        self.register_buffer("running_var", torch.ones(C))
+    def forward(self, x):
+        if self.training:
+            n = x.shape[0]
+            mu = x.mean(0)                                     # [C]：每个通道一个均值
+            var = x.var(0, unbiased=False)                     # 归一化用有偏方差
+            with torch.no_grad():                              # running stats 不参与求导
+                self.running_mean.mul_(1 - self.momentum).add_(self.momentum * mu)
+                self.running_var.mul_(1 - self.momentum).add_(self.momentum * var * n / (n - 1))  # 更新用无偏方差
+        else:
+            mu, var = self.running_mean, self.running_var
+        x_hat = (x - mu) / torch.sqrt(var + self.eps)
+        return self.weight * x_hat + self.bias
+
+torch.manual_seed(0)
+mine, ref = MyBatchNorm1d(5), nn.BatchNorm1d(5)
+with torch.no_grad():
+    for mod in (mine, ref): mod.weight.copy_(torch.linspace(0.5, 2, 5)); mod.bias.copy_(torch.linspace(-1, 1, 5))
+for step in range(3):
+    xb = torch.randn(16, 5) * 3 + 2
+    check(f"训练第 {step + 1} 步 输出", mine(xb), ref(xb))
+check("running_mean", mine.running_mean, ref.running_mean)
+check("running_var", mine.running_var, ref.running_var)
+mine.eval(); ref.eval()
+xe = torch.randn(4, 5) * 3 + 2
+check("推理（用 running stats）输出", mine(xe), ref(xe))
+
+##MD
+### 3.2 running stats 是一个「滞后的 EMA」
+
+EMA 的有效窗口大约是 $1/m$ 个 batch：`momentum=0.1` 大约记住最近 10 个 batch。下面模拟一个通道：前 150 个 batch 的均值是 0，之后突然变成 2（比如微调时换了数据分布）。看三种 momentum 下 `running_mean` 怎么追。
+
+##CODE
+torch.manual_seed(0)
+true_mean = np.r_[np.zeros(150), np.full(150, 2.0)]
+batch_means = [float((torch.randn(32) + mu_t).mean()) for mu_t in true_mean]
+fig, ax = plt.subplots(figsize=(10, 3.8))
+ax.scatter(range(300), batch_means, s=6, color="#8f877d", alpha=0.6, label="每个 batch 的均值 μ_B（batch=32）")
+ax.plot(true_mean, color="k", lw=1, ls=":", label="真实均值")
+for mom, c in [(0.1, "#1d2bd8"), (0.01, "#d9480f"), (None, "#0b8a64")]:
+    bnm = nn.BatchNorm1d(1, momentum=mom, affine=False); rm = []
+    for mu_t in true_mean:
+        bnm(torch.randn(32, 1) + mu_t); rm.append(bnm.running_mean.item())
+    ax.plot(rm, color=c, lw=2, label=f"running_mean, momentum={mom}" + ("（累计平均）" if mom is None else f"（约记住最近 {int(1 / mom)} 个 batch）"))
+    print(f"momentum={mom}: 第 160 / 200 / 299 个 batch 的 running_mean = {rm[160]:.2f} / {rm[200]:.2f} / {rm[299]:.2f}")
+ax.set_xlabel("训练 batch 序号"); ax.set_ylabel("通道均值"); ax.set_title("分布在第 150 个 batch 突变：momentum 越小，running stats 越稳但越滞后")
+ax.legend(fontsize=8.5, loc="upper left"); plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** `momentum=0.1`（默认）大约 20 个 batch 后就追上新均值，但平时会跟着 batch 噪声抖；`0.01` 抖得少，但突变后过了 50 个 batch 只追了 40% 左右（见打印）；`None`（累计平均）永远是全程平均，突变后 150 个 batch 也只到 1 附近——它适合「训练完再在固定数据上统计一遍」的场景，不适合分布会变的训练。
+
+**工程含义：** BN 网络在推理时的表现取决于 running stats 是否代表推理时的数据分布。常见事故：① 忘了 `model.eval()`，推理还在用 batch 统计量（batch=1 时直接报错或结果随 batch 组成变化）；② 小 batch 微调时 running stats 被几个 batch 带偏——常见做法是**冻结 BN**（保持 eval 模式、不更新 running stats，目标检测里常见）；③ 多卡训练每张卡只算本卡的统计量，batch 太小就要用 `SyncBatchNorm`（跨卡同步统计量，多一次通信）。
+
+### 3.3 batch 太小时 BN 为什么坏
+
+batch 均值 $\mu_{\mathcal B}$ 是真实均值的估计，标准误差 $\approx\sigma/\sqrt{n}$。$n$ 越小，每个样本被归一化时减掉的「均值」就越像随机数——**同一个样本，换一个 batch 伙伴，输出就不同**，这等于给每层加了噪声；而推理时用的 running stats 又是另一套数，训练和推理之间出现落差。
+
+先量统计量本身的噪声：
+
+##CODE
+feat = torch.randn(200000) * 2.0 + 1.0                       # 一个特征的「总体」：均值 1、标准差 2
+bss = [2, 4, 8, 16, 32, 64, 128, 256]
+noise_mu, noise_sd = [], []
+g = torch.Generator().manual_seed(0)
+for bsz in bss:
+    idx = torch.randint(0, len(feat), (2000, bsz), generator=g); xb = feat[idx]
+    noise_mu.append(xb.mean(1).std().item()); noise_sd.append(xb.std(1, unbiased=False).std().item())
+fig, ax = plt.subplots(figsize=(8, 3.8))
+ax.loglog(bss, noise_mu, "o-", color="#1d2bd8", lw=2, label="batch 均值 μ_B 的标准差（实测）")
+ax.loglog(bss, noise_sd, "s-", color="#d9480f", lw=2, label="batch 标准差 σ_B 的标准差（实测）")
+ax.loglog(bss, [2 / math.sqrt(b) for b in bss], "--", color="gray", label="σ/√n（理论）")
+ax.set_xticks(bss); ax.set_xticklabels(bss); ax.set_xlabel("batch 大小 n（对数轴）"); ax.set_ylabel("统计量的抖动（对数轴）")
+ax.set_title("BN 统计量的噪声 ∝ 1/√n：batch=2 比 batch=256 抖 11 倍"); ax.legend(); plt.tight_layout(); plt.show()
+print("n=2 时 μ_B 的抖动 / n=256 时：", f"{noise_mu[0] / noise_mu[-1]:.1f} 倍   （理论 √128 = {math.sqrt(128):.1f}）")
+
+##MD
+再看对训练的影响。为了**只改变 BN 统计量的 batch 大小、而不改变总训练量**，用「ghost BN」：每步仍然取 128 个样本、用同样的学习率，但 BN 把它切成若干组、每组 $g$ 个样本各自算统计量——相当于 128 个样本分到 128/g 张卡上、每张卡只有 $g$ 个样本的非同步 BN。对照组是 LayerNorm（和 batch 无关）。
+
+##CODE
+class GhostBN(nn.Module):
+    """把 batch 切成每组 g 个样本，各组单独算统计量；running stats 用各组统计量的平均更新。"""
+    def __init__(self, w, g, momentum=0.1, eps=1e-5):
+        super().__init__(); self.g, self.m, self.eps = g, momentum, eps
+        self.weight, self.bias = nn.Parameter(torch.ones(w)), nn.Parameter(torch.zeros(w))
+        self.register_buffer("rm", torch.zeros(w)); self.register_buffer("rv", torch.ones(w))
+    def forward(self, x):
+        if self.training:
+            xg = x.view(-1, self.g, x.shape[1])                       # [组数, g, w]
+            mu, var = xg.mean(1, keepdim=True), xg.var(1, unbiased=False, keepdim=True)
+            y = ((xg - mu) / torch.sqrt(var + self.eps)).view_as(x)
+            with torch.no_grad():
+                self.rm.mul_(1 - self.m).add_(self.m * mu.mean((0, 1)))
+                self.rv.mul_(1 - self.m).add_(self.m * (var * self.g / max(self.g - 1, 1)).mean((0, 1)))
+        else:
+            y = (x - self.rm) / torch.sqrt(self.rv + self.eps)
+        return y * self.weight + self.bias
+
+ghost = {}
+for gsz in [2, 4, 8, 32, 128, "LN"]:
+    torch.manual_seed(0); m = MLP(depth=8, norm="ln")
+    if gsz != "LN": m.norms = nn.ModuleList(GhostBN(64, gsz) for _ in range(8))
+    t = time.time(); L, acc = train_mlp(m, steps=400)
+    with torch.no_grad():
+        m.train(); acc_trainmode = (m(Xte).argmax(-1) == yte).float().mean().item()   # 训练模式：用 batch 统计量
+    ghost[gsz] = (L, acc, acc_trainmode)
+    last = np.mean(L[-30:])
+    print(f"统计组大小 {str(gsz):>4}: 最后 30 步 loss {'发散(NaN)' if not np.isfinite(last) else f'{last:.3f}':>9}   "
+          f"测试准确率 eval 模式 {acc:.3f} / 训练模式 {acc_trainmode:.3f}   ({time.time() - t:.1f}s)")
+
+##CODE
+fig, ax = plt.subplots(1, 2, figsize=(12, 4))
+pal_g = {2: "#b5257f", 4: "#d9480f", 8: "#b7791f", 32: "#0b8a64", 128: "#1d2bd8", "LN": "#5d5a66"}
+for gsz, (L, acc, _) in ghost.items():
+    Ls = np.asarray(L, float); ok = np.isfinite(Ls)
+    lab = f"LayerNorm" if gsz == "LN" else f"BN，每 {gsz} 个样本一组"
+    if ok.sum() > 20: ax[0].plot(np.arange(14, ok.sum()), smooth(Ls[ok])[: ok.sum() - 14], color=pal_g[gsz], lw=2, label=lab)
+    if not ok.all():
+        first_nan = int(np.argmax(~ok)); ax[0].axvline(first_nan, color=pal_g[gsz], ls=":", lw=1.5)
+        ax[0].text(first_nan + 6, 1.38, f"g={gsz}：第 {first_nan} 步就 NaN", color=pal_g[gsz], fontsize=9)
+ax[0].set_ylim(0, 1.5); ax[0].set_xlabel("训练步"); ax[0].set_ylabel("训练 loss（平滑）"); ax[0].set_title("BN 的统计组越小，训练 loss 越高"); ax[0].legend(fontsize=8.5)
+names = [f"g={k}" if k != "LN" else "LN" for k in ghost]
+xs = np.arange(len(names))
+ax[1].bar(xs - 0.2, [v[1] for v in ghost.values()], 0.4, color="#1d2bd8", label="eval 模式（running stats）")
+ax[1].bar(xs + 0.2, [v[2] for v in ghost.values()], 0.4, color="#d9480f", label="训练模式（推理时也每 g 个样本一组算统计量）")
+ax[1].set_xticks(xs); ax[1].set_xticklabels(names); ax[1].set_ylim(0, 1); ax[1].set_ylabel("测试准确率")
+ax[1].axhline(torch.bincount(yte).max().item() / len(yte), ls=":", color="gray"); ax[1].set_title("测试准确率"); ax[1].legend(fontsize=8.5, loc="lower right")
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：**
+
+- **训练 loss 随统计组变小单调变差**：最后 30 步的 loss，g=128 是 0.30、g=32 是 0.40、g=8 是 0.64、g=4 是 0.84；LN（与 batch 无关）是 0.25。每步看到的样本数完全一样，差别只来自 BN 统计量的噪声。
+- **g=2 第 6 步就 NaN**，之后整个网络废掉（准确率 = 多数类占比 0.30）。
+- **「训练模式」的准确率**（推理时仍按 g 个一组算统计量，相当于「部署时 batch 也很小、又忘了 eval()」）掉得很厉害：g=4 只有 64.5%、g=8 是 72.2%。
+- 这个玩具上 **eval 模式**（用 running stats）的测试准确率反而都在 81%～83%，看不出小 batch 的伤害：running stats 是很多组的平均，噪声被平均掉了，而这个任务很简单。真实大任务上小 batch 的 BN 会实打实掉点（见下面 GN 论文的数字）。
+
+**g=2 为什么直接坏掉？** 两个样本 $a, b$ 归一化后恰好是 $\pm\frac{a-b}{|a-b|}\approx\pm1$（$\epsilon$ 可忽略时）：输出只剩「谁大谁小」这 1 比特信息，等价于一个 sign 函数；它的导数几乎处处是 0，只在 $a\approx b$ 时变成 $\propto \epsilon/|a-b|^3$ 量级的尖峰——梯度要么没有、要么巨大，很容易出 NaN。
+
+**真实规模的数字：** GroupNorm 论文（arXiv 1803.08494）里 ResNet-50 在 ImageNet 上（top-1 验证错误率）：每卡 batch 32 时 BN 23.6%、GN 24.1%；每卡 batch 2 时 BN 涨到 34.7%，GN 不受影响仍是 24.1%（论文摘要说「batch 为 2 时 GN 比 BN 错误率低 10.6%」）。这就是检测、分割、视频这类大图小 batch 任务里 GN 流行的原因。
+
+### 3.4 为什么 BN 不适合语言模型
+
+前面已经看到 BN 依赖 batch。对语言模型，问题更具体：
+
+1. **batch 内信息泄漏**：BN 的统计量跨 batch 和时间步，于是**一个 token 的输出依赖同 batch 里其他句子、以及自己句子里「未来」的 token**。自回归模型的因果性（位置 t 只能看到 ≤ t）在注意力里靠 mask 保证，BN 会从旁边把它破坏掉。
+2. **padding 和变长**：每个 batch 的长度分布、padding 比例都不一样，统计量随之乱跳；要正确就得在统计时 mask 掉 padding，实现麻烦。
+3. **推理时 batch=1、逐 token 增量解码**：训练模式下单个 token 根本没法算 batch 统计量；只能用 running stats，而它是在训练分布（长度、batch 组成）上统计的，与推理时的分布不一致。
+
+下面把 1 和 3 直接演示出来：
+
+##CODE
+torch.manual_seed(0)
+B, T, D = 2, 5, 8
+x = torch.randn(B, T, D)
+bn_l, ln_l = nn.BatchNorm1d(D), nn.LayerNorm(D)
+bn_btd = lambda z: bn_l(z.transpose(1, 2)).transpose(1, 2)   # [B,T,D] → BN 需要 [B,D,T]
+x2 = x.clone(); x2[1, -1] += 5.0                              # 只改「第 2 句」的「最后一个 token」
+with torch.no_grad():
+    d_bn = (bn_btd(x2) - bn_btd(x)).abs().amax(-1)            # [B, T]：每个 token 输出变了多少
+    d_ln = (ln_l(x2) - ln_l(x)).abs().amax(-1)
+fig, ax = plt.subplots(1, 2, figsize=(11, 2.8))
+for a, d, ttl in [(ax[0], d_bn, "BatchNorm：所有 token 的输出都变了"), (ax[1], d_ln, "LayerNorm：只有被改的那个 token 变了")]:
+    im = a.imshow(d.numpy(), cmap="Reds", vmin=0, vmax=float(d_bn.max()))
+    for i in range(B):
+        for j in range(T): a.text(j, i, f"{d[i, j]:.2f}", ha="center", va="center", fontsize=10, color="k" if d[i, j] < 0.6 * d_bn.max() else "w")
+    a.set_yticks(range(B)); a.set_yticklabels(["第 1 句", "第 2 句"]); a.set_xticks(range(T)); a.set_xticklabels([f"位置 {t + 1}" for t in range(T)])
+    a.add_patch(plt.Rectangle((T - 1.5, 0.5), 1, 1, fill=False, ec="#1d2bd8", lw=3)); a.set_title(ttl, fontsize=10.5)
+plt.suptitle("只把第 2 句第 5 个 token 加 5，各 token 归一化输出的最大变化（蓝框 = 被改的 token）", fontsize=11)
+plt.tight_layout(); plt.show()
+print(f"第 1 句第 1 个 token 的输出变化：BN {d_bn[0, 0]:.3f}（看到了别的句子的未来），LN {d_ln[0, 0]:.3f}")
+
+# 推理时 batch=1、一次一个 token
+one = torch.randn(1, D)
+try:
+    nn.BatchNorm1d(D).train()(one)
+except ValueError as e:
+    print("训练模式 BN 处理单个 token：ValueError →", str(e)[:70])
+print("LayerNorm 处理单个 token：", ln_l(one).detach().numpy().round(2)[0, :4], "…（训练、推理完全一样）")
+
+##MD
+**怎么读：** 只改了第 2 句最后一个 token，BN 下**第 1 句第 1 个 token** 的输出也变了（打印的数）——它「看见」了另一句话的未来；LN 下只有被改的 token 自己变。训练模式的 BN 遇到单个 token 直接报错（每个通道只有 1 个值，方差为 0）。所以 Transformer 从一开始（Vaswani et al. 2017）就用 LayerNorm，LLM 再进一步换成 RMSNorm。
+
+**面试时怎么说：** 「BN 在 batch 维上统计，依赖 batch 大小和 batch 组成：小 batch 噪声大、训练推理两套行为；对变长序列还有 padding 污染、batch 内跨样本和跨时间的信息泄漏、推理 batch=1 无法计算统计量的问题。LN 对每个 token 独立统计，训练推理一致、与 batch 无关，所以 NLP/LLM 用 LN/RMSNorm，CNN 大 batch 用 BN、小 batch 用 GN。」
+
+---
+## 4 LayerNorm vs RMSNorm
+
+### 4.1 公式、参数、计算量
+
+$$\mathrm{LN}(x)=\gamma\odot\frac{x-\mu}{\sqrt{\sigma^2+\epsilon}}+\beta,\quad \mu=\tfrac1D\textstyle\sum_i x_i,\ \sigma^2=\tfrac1D\sum_i(x_i-\mu)^2
+\qquad\qquad
+\mathrm{RMSNorm}(x)=\gamma\odot\frac{x}{\sqrt{\tfrac1D\sum_i x_i^2+\epsilon}}$$
+
+（LN：Ba et al. 2016 式 (3)；RMSNorm：Zhang & Sennrich 2019 §4。）逐行实现和默写见 `handwritten-code-tutorial` 第 2 章 2.1、2.2 节；MiniMind 的版本见 `minimind-tutorial` 第 1 章 1.1 节。差别一句话：**RMSNorm 去掉了「减均值」（re-centering）和 β，只保留「除以尺度」（re-scaling）和 γ**。
+
+RMSNorm 论文的论点（摘要原话的意思）：LN 的成功来自 re-centering 和 re-scaling 两种不变性，作者假设 **re-centering 不变性是可有可无的**，只保留 re-scaling；在多个模型上效果与 LN 相当，运行时间减少 **7%～64%**（不同模型上）。论文还提出了 pRMSNorm：只用前 p% 的元素估计 RMS（实际很少用）。
+
+| | LayerNorm | RMSNorm |
+|---|---|---|
+| 统计量 | μ 和 σ²（两次归约，或一次求和 + 一次平方和） | 只有 mean(x²)（一次归约） |
+| 参数 | γ、β 各 D 个 | γ D 个 |
+| 不变性 | 对输入整体平移、整体缩放都不变 | 只对整体缩放不变 |
+| 用在 | 原版 Transformer、BERT、GPT-2、ViT | Llama、Qwen、DeepSeek、MiniMind |
+
+先把三份 RMSNorm 实现对上（我们的一行版、PyTorch 官方 `nn.RMSNorm`、MiniMind 的 `mm_lite.RMSNorm`），再粗测一下 CPU 上的速度：
+
+##CODE
+import mm_lite as MM
+def rms_norm(x, weight, eps=1e-6):
+    return weight * x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps)   # 一行版
+torch.manual_seed(0)
+xr = torch.randn(2, 7, 128) * 3 + 0.5
+w = torch.rand(128) + 0.5
+mm_norm = MM.RMSNorm(128, eps=1e-6); torch_norm = nn.RMSNorm(128, eps=1e-6)
+with torch.no_grad(): mm_norm.weight.copy_(w); torch_norm.weight.copy_(w)
+check("一行版 = nn.RMSNorm", rms_norm(xr, w), torch_norm(xr))
+check("一行版 = MiniMind RMSNorm", rms_norm(xr, w), mm_norm(xr))
+print("参数量：LayerNorm(768) =", sum(p.numel() for p in nn.LayerNorm(768).parameters()), "  RMSNorm(768) =", sum(p.numel() for p in nn.RMSNorm(768).parameters()))
+print("默认 eps：nn.LayerNorm", nn.LayerNorm(8).eps, "| nn.RMSNorm", nn.RMSNorm(8).eps, "（None = 用 torch.finfo(float32).eps =", f"{torch.finfo(torch.float32).eps:.3g}）",
+      "| mm_lite.RMSNorm 类默认", MM.RMSNorm(8).eps, "| MiniMindConfig.rms_norm_eps", MM.MiniMindConfig().rms_norm_eps)
+
+def bench(fn, x, reps=15):
+    best = 1e9
+    for _ in range(reps):
+        xx = x.detach().requires_grad_(); t = time.perf_counter(); fn(xx).sum().backward(); best = min(best, time.perf_counter() - t)
+    return best * 1e3
+xb = torch.randn(8, 256, 768)
+ln768, rms768 = nn.LayerNorm(768), nn.RMSNorm(768)
+t_ln, t_rms, t_hand = bench(ln768, xb), bench(rms768, xb), bench(lambda z: rms_norm(z, rms768.weight), xb)
+print(f"[8, 256, 768] 前向+反向，单线程 CPU 取 15 次最快：LayerNorm {t_ln:.1f} ms | nn.RMSNorm {t_rms:.1f} ms | 一行 Python 版 RMSNorm {t_hand:.1f} ms")
+
+##MD
+**怎么读：** 三份实现逐元素一致。速度上要小心解读：CPU 上 `nn.LayerNorm` 是一个融合好的 C++ kernel，而 RMSNorm 的实现路径不同（一行 Python 版要启动好几个算子、存好几个中间张量），所以**在这台机器上谁快谁慢不代表 GPU 上的结论**（打印的数就是本次实测）。RMSNorm 的速度优势来自「少一次归约 + 少一个参数」，在 GPU 上用融合 kernel 时才体现出来；论文报告的 7%～64% 是整个模型的端到端时间。真正决定选 RMSNorm 的，与其说是速度，不如说是「效果不掉、更简单」。
+
+### 4.2 几何直觉：LN = 减均值 + 缩到球面；RMSNorm 只缩到球面
+
+不看 γ、β 时：
+
+- LN 的输出满足 $\sum_i\hat x_i=0$ 且 $\|\hat x\|=\sqrt D$：**先投影到「各分量和为 0」的超平面，再缩放到半径 $\sqrt D$ 的球面**，两步合起来是一个 $D-2$ 维的「赤道」。
+- RMSNorm 的输出只满足 $\|\hat x\|=\sqrt D$：**整个球面都可以**，均值方向的信息保留了下来。
+- 二者的夹角有闭式：$\cos(\mathrm{LN}(x),\mathrm{RMS}(x))=\dfrac{(x-\mu)\cdot x}{\|x-\mu\|\,\|x\|}=\dfrac{\sigma}{\mathrm{RMS}(x)}=\dfrac{1}{\sqrt{1+(\mu/\sigma)^2}}$。**当 token 自身的均值 μ 相对 σ 很小时，两者几乎一样。**
+
+D=3 时可以直接画出来：
+
+##CODE
+torch.manual_seed(1)
+P = torch.randn(300, 3) * torch.tensor([1.0, 0.6, 0.4]) + torch.tensor([0.8, 0.3, -0.2])   # 一团带偏移的 3 维向量
+ln_out, rms_out = normalize(P, (-1,), eps=0), normalize(P, (-1,), center=False, eps=0)
+fig = plt.figure(figsize=(13, 4.2))
+for k, (Y, ttl, c) in enumerate([(ln_out, "LayerNorm 输出：落在「和为 0 的平面」与\n半径 √3 球面的交线（一个圆）上", "#1d2bd8"),
+                                 (rms_out, "RMSNorm 输出：落在整个半径 √3 的球面上\n（均值方向的信息还在）", "#0b8a64")]):
+    ax = fig.add_subplot(1, 3, k + 1, projection="3d")
+    u, v = np.mgrid[0:2 * np.pi:30j, 0:np.pi:15j]
+    r = math.sqrt(3)
+    ax.plot_wireframe(r * np.cos(u) * np.sin(v), r * np.sin(u) * np.sin(v), r * np.cos(v), color="#c9cedd", lw=0.4)
+    ax.scatter(*P.T.numpy(), s=4, color="#8f877d", alpha=0.35, label="输入")
+    ax.scatter(*Y.T.numpy(), s=6, color=c, label="输出")
+    ax.plot([0, 1.4], [0, 1.4], [0, 1.4], color="#d9480f", lw=2); ax.text(1.5, 1.5, 1.5, "(1,1,1) 均值方向", color="#d9480f", fontsize=8)
+    ax.set_xlim(-2.2, 2.2); ax.set_ylim(-2.2, 2.2); ax.set_zlim(-2.2, 2.2)
+    ax.set_title(ttl, fontsize=10); ax.set_box_aspect((1, 1, 1)); ax.set_xticks([-2, 0, 2]); ax.set_yticks([-2, 0, 2]); ax.set_zticks([-2, 0, 2]); ax.legend(fontsize=8, loc="upper left")
+ax = fig.add_subplot(1, 3, 3)
+torch.manual_seed(0)
+Z = torch.randn(4000, 64); offs = torch.linspace(-3, 3, 4000)[:, None]; Zs = Z + offs   # 每个 token 加不同的均值偏移
+mu, sd = Zs.mean(-1), Zs.std(-1, unbiased=False)
+cosv = F.cosine_similarity(normalize(Zs, (-1,), eps=0), normalize(Zs, (-1,), center=False, eps=0), dim=-1)
+ax.scatter((mu / sd).numpy(), cosv.numpy(), s=2, color="#1d2bd8", alpha=0.4, label="实测（D=64 的随机向量）")
+rr = np.linspace(-3.2, 3.2, 200); ax.plot(rr, 1 / np.sqrt(1 + rr ** 2), color="#d9480f", lw=2, label="1 / √(1 + (μ/σ)²)")
+ax.set_xlabel("token 自身的 μ / σ"); ax.set_ylabel("cos( LN(x), RMSNorm(x) )"); ax.set_title("均值越小，两种 norm 越像", fontsize=10.5); ax.legend(fontsize=9)
+plt.tight_layout(); plt.show()
+print("LN 输出每行之和（应为 0）最大绝对值：", f"{ln_out.sum(-1).abs().max():.1e}", "  两种输出的范数（应为 √3≈1.732）：", f"{ln_out.norm(dim=-1).mean():.3f}", f"{rms_out.norm(dim=-1).mean():.3f}")
+
+##MD
+**怎么读：** 左图蓝点全部挤在一个圆上（LN 把均值方向 (1,1,1) 上的分量砍掉了），中图绿点散在整个球面上。右图：随机向量的实测夹角完全落在闭式曲线上——$|\mu/\sigma|<0.3$ 时余弦 > 0.95，两种 norm 的输出几乎是同一个方向。
+
+所以「RMSNorm 和 LN 效果差不多」这个经验，等价于一个可以量的问题：**真实 LLM 的隐藏状态里，每个 token 自己的均值 μ 是不是相对 σ 很小？** 4.4 节在我们自己训的玩具 MiniMind 上量一下。
+
+### 4.3 实验：玩具 MiniMind 用 LayerNorm 还是 RMSNorm
+
+用 `mm_lite.toy_config()`（hidden 128、4 层、4 个 Q 头 / 2 个 KV 头，结构和官方 768×8 一致），把模型里所有 `RMSNorm`（每层 2 个 + QK-Norm 2 个 + final norm 1 个）换成 `nn.LayerNorm`，其它完全不变，在 `toy_data/pretrain_toy.jsonl`（一位数加法世界）上做预训练。
+
+> 注：这台机器没有装 `tokenizers` 库，`MiniTokenizer` 用不了，这里用**字符级**词表（一位数加法语料里只有 30 来个不同字符，和 BPE 切出来的几乎一样细）。学习率调度用 MiniMind 官方的 `get_lr`（余弦，最低到 0.1×）。
+
+##CODE
+from mm_lite import read_jsonl, toy_config, MiniMindForCausalLM, get_lr
+rows = read_jsonl("toy_data/pretrain_toy.jsonl")
+chars = sorted(set("".join(r["text"] for r in rows)))
+stoi = {c: i + 1 for i, c in enumerate(chars)}                 # 0 当作句子分隔符
+ids = []
+for r in rows: ids += [stoi[c] for c in r["text"]] + [0]
+ids = torch.tensor(ids); VOCAB = len(chars) + 1
+n_val = len(ids) // 10; train_ids, val_ids = ids[:-n_val], ids[-n_val:]
+print(f"字符级词表 {VOCAB}，训练 token {len(train_ids)}，验证 token {len(val_ids)}；例子：{rows[0]['text']}")
+
+def get_batch(src, bs, tl, g):
+    st = torch.randint(0, len(src) - tl - 1, (bs,), generator=g)
+    return torch.stack([src[s:s + tl + 1] for s in st])
+
+def swap_norm(model, to="ln"):
+    """把模型里所有 MiniMind RMSNorm 换成 nn.LayerNorm（同样的 eps 和维度），返回替换了几个。"""
+    cnt = 0
+    for mod in list(model.modules()):
+        for name, ch in list(mod.named_children()):
+            if isinstance(ch, MM.RMSNorm) and to == "ln":
+                setattr(mod, name, nn.LayerNorm(ch.weight.shape[0], eps=ch.eps)); cnt += 1
+    return cnt
+
+def train_toy_mm(norm="rms", seed=0, steps=100, lr=2e-3, bs=16, tl=48):
+    torch.manual_seed(seed)
+    model = MiniMindForCausalLM(toy_config(vocab_size=VOCAB))
+    n_sw = swap_norm(model) if norm == "ln" else 0
+    opt = torch.optim.AdamW(model.parameters(), lr=lr)
+    g = torch.Generator().manual_seed(seed); hist = []
+    for s in range(steps):
+        for pg in opt.param_groups: pg["lr"] = get_lr(s, steps, lr)
+        xb = get_batch(train_ids, bs, tl, g)
+        loss = model(xb, labels=xb).loss
+        opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0); opt.step()
+        hist.append(loss.item())
+    model.eval()
+    with torch.no_grad():
+        gv = torch.Generator().manual_seed(999)
+        val = np.mean([model(xv, labels=xv).loss.item() for xv in [get_batch(val_ids, 32, tl, gv) for _ in range(4)]])
+    return model, hist, val, n_sw
+
+mm_runs = {}
+for norm in ["rms", "ln"]:
+    for seed in [0, 1]:
+        t = time.time(); model, hist, val, n_sw = train_toy_mm(norm, seed)
+        mm_runs[(norm, seed)] = (model, hist, val)
+        print(f"{'RMSNorm' if norm == 'rms' else 'LayerNorm':9s} seed={seed}：最后 15 步训练 loss {np.mean(hist[-15:]):.4f}   验证 loss {val:.4f}"
+              + (f"   （替换了 {n_sw} 个 norm）" if n_sw else "") + f"   ({time.time() - t:.1f}s)")
+print("参数量：RMSNorm 版", sum(p.numel() for p in mm_runs[("rms", 0)][0].parameters()), "  LayerNorm 版", sum(p.numel() for p in mm_runs[("ln", 0)][0].parameters()))
+
+##CODE
+fig, ax = plt.subplots(figsize=(9, 4))
+for (norm, seed), (_, hist, val) in mm_runs.items():
+    c = "#0b8a64" if norm == "rms" else "#1d2bd8"
+    ax.plot(np.arange(7, 100), smooth(hist, 8)[:93], color=c, lw=2, ls="-" if seed == 0 else "--",
+            label=f"{'RMSNorm' if norm == 'rms' else 'LayerNorm'} seed {seed}（验证 loss {val:.3f}）")
+ax.set_xlabel("训练步"); ax.set_ylabel("训练 loss（平滑）"); ax.set_ylim(0.6, 2.5)
+ax.set_title("玩具 MiniMind：只换 norm，两种 norm 的曲线几乎重合；种子之间的差别比 norm 之间大")
+ax.legend(fontsize=9); plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 同一个种子下，RMSNorm 和 LayerNorm 的曲线几乎重合；验证 loss：seed 0 是 0.908 vs 0.912，seed 1 是 0.887 vs 0.893。RMSNorm 两次都低 0.004～0.006，但**两个种子之间就差 0.02**，比 norm 之间的差别大 4 倍——两个种子远不够下「RMSNorm 更好」的结论。参数上 LN 版多了 17 个 β（17×维度，共 1408 个参数），每步耗时这台 CPU 上没有可靠差别。
+
+这和 RMSNorm 论文的结论一致：效果「comparable」。注意这个实验**只能说明在这个小规模上看不出差别**，不能反过来证明 RMSNorm 更好；工业界选 RMSNorm 的理由是「效果不掉 + 更简单更省」，而不是它更准。
+
+### 4.4 训练好的模型里，token 的均值到底有多大？
+
+在刚训好的 RMSNorm 版玩具 MiniMind 上，给**每一个** RMSNorm 挂 forward hook，收集它的输入，按 token 算 $|\mu|/\sigma$，以及「如果这里用的是 LN，输出方向会差多少」（$\cos(\mathrm{LN}(x),\mathrm{RMS}(x))$）。
+
+##CODE
+model_rms = mm_runs[("rms", 0)][0].eval()
+captured = {}
+def make_hook(name):
+    def hook(mod, inp, out): captured[name] = inp[0].detach().float()
+    return hook
+handles = [mod.register_forward_hook(make_hook(name)) for name, mod in model_rms.named_modules() if isinstance(mod, MM.RMSNorm)]
+with torch.no_grad():
+    model_rms(get_batch(val_ids, 32, 48, torch.Generator().manual_seed(5)))
+for h in handles: h.remove()
+names = list(captured)
+short = lambda n: n.replace("model.layers.", "L").replace(".input_layernorm", " attn前").replace(".post_attention_layernorm", " FFN前") \
+                   .replace(".self_attn.q_norm", " q_norm").replace(".self_attn.k_norm", " k_norm").replace("model.norm", "final norm")
+ratio, cosm = [], []
+for n in names:
+    z = captured[n].reshape(-1, captured[n].shape[-1])               # [token数, 维度]
+    mu, sd = z.mean(-1), z.std(-1, unbiased=False)
+    ratio.append((mu.abs() / sd).numpy())
+    cosm.append(F.cosine_similarity(normalize(z, (-1,), eps=1e-6), normalize(z, (-1,), center=False, eps=1e-6), dim=-1).mean().item())
+fig, ax = plt.subplots(figsize=(12, 4))
+ax.boxplot(ratio, showfliers=False, patch_artist=True, boxprops=dict(facecolor="#e6e8f7", color="#1d2bd8"), medianprops=dict(color="#d9480f", lw=2))
+ax.set_xticks(range(1, len(names) + 1)); ax.set_xticklabels([short(n) for n in names], rotation=40, ha="right", fontsize=8.5)
+ax.set_ylabel("每个 token 的 |μ| / σ"); ax.set_title("训练后，各个 RMSNorm 的输入：token 自身的均值相对标准差有多大（箱线 = 25%–75%，须 = 1.5 IQR）")
+ax2 = ax.twinx(); ax2.plot(range(1, len(names) + 1), cosm, "o-", color="#0b8a64", lw=1.5); ax2.set_ylim(0.9, 1.001); ax2.set_ylabel("平均 cos(LN, RMSNorm)", color="#0b8a64")
+plt.tight_layout(); plt.show()
+for n, r, c in zip(names, ratio, cosm):
+    print(f"{short(n):12s}  |μ|/σ 中位数 {np.median(r):.3f}   95% 分位 {np.percentile(r, 95):.3f}   平均 cos(LN,RMS) {c:.4f}")
+
+##MD
+**怎么读：** 所有 17 个 RMSNorm 的输入里，token 的 $|\mu|/\sigma$ 中位数只有 0.07～0.18，95% 分位不超过 0.45；代入 4.2 节的公式，LN 和 RMSNorm 输出方向的平均余弦都在 0.976 以上。残差流上的那些（attn 前、FFN 前、final norm）更小：中位数 0.07～0.09，余弦 ≥ 0.994。q_norm / k_norm 的输入（每个头只有 32 维，维度小、均值的抽样波动更大）稍大一些，但余弦也在 0.976 以上。
+
+这正是「re-centering 可有可无」在实际模型里的样子：残差流里每个 token 自己的均值本来就很小（隐藏维度大、各维的符号大致均衡），减不减均值，归一化后的方向差不了多少；剩下那一点点均值信息，γ 和后面的线性层也能学着利用或者忽略。
+
+### 4.5 eps 和精度：两个真实的坑
+
+**坑 1：eps 什么时候起作用？** $\hat x = x/\sqrt{\mathrm{mean}(x^2)+\epsilon}$。当 $\mathrm{RMS}(x)^2\gg\epsilon$ 时 eps 可以忽略，输出 RMS≈1；当输入尺度小到 $\mathrm{RMS}^2\sim\epsilon$ 时，输出被「压扁」，变成近似线性的 $x/\sqrt\epsilon$；输入全零时 eps 防止 0/0 = NaN。
+
+**坑 2：半精度溢出。** fp16 的最大值是 65504，所以只要某个分量 $|x|>256$，$x^2$ 就溢出成 inf，rsqrt(inf)=0，整个 token 的输出变成 0。这正是 MiniMind 的 `RMSNorm.forward` 先 `x.float()` 再 `type_as(x)` 的原因（详细讨论见 `handwritten-code-tutorial` 第 2 章 2.4 节）。
+
+##CODE
+scales = np.logspace(-6, 1, 120)
+torch.manual_seed(0); base = torch.randn(1, 128); base = base / base.pow(2).mean().sqrt()   # RMS 恰好为 1 的方向
+fig, ax = plt.subplots(1, 2, figsize=(12, 3.9))
+for eps, c in [(1e-8, "#5d5a66"), (1e-6, "#0b8a64"), (1e-5, "#1d2bd8"), (1e-3, "#d9480f")]:
+    out_rms = [rms_norm(base * s, torch.ones(128), eps=eps).pow(2).mean().sqrt().item() for s in scales]
+    ax[0].semilogx(scales, out_rms, color=c, lw=2, label=f"eps={eps:g}（拐点≈{math.sqrt(eps):.0e}）")
+ax[0].set_xlabel("输入的 RMS（对数轴）"); ax[0].set_ylabel("RMSNorm 输出的 RMS"); ax[0].set_title("输入太小时 eps 接管：输出不再被拉回 1"); ax[0].legend(fontsize=8.5, loc="upper left", bbox_to_anchor=(0.0, 0.92))
+ax[0].axvline(math.sqrt(1e-6), color="#0b8a64", ls=":", lw=1); ax[0].text(1.2e-3, 0.15, "MiniMind 的 eps=1e-6", color="#0b8a64", fontsize=9)
+zero = torch.zeros(1, 8)
+print("全零输入：eps=1e-6 →", rms_norm(zero, torch.ones(8)).tolist()[0][:3], "…   eps=0 →", rms_norm(zero, torch.ones(8), eps=0).tolist()[0][:3], "…（0/0）")
+
+# fp16 溢出：同一个向量放大，各实现的输出
+b8 = base[:, :8] / base[:, :8].pow(2).mean().sqrt()             # 一个 RMS 恰好为 1 的 8 维向量
+vals = [1, 10, 100, 120, 130, 1000, 3e4]
+naive16, mm16 = [], []
+for v in vals:
+    xh = (b8 * v).half()
+    naive16.append(float((xh * torch.rsqrt(xh.pow(2).mean(-1, keepdim=True) + 1e-6)).float().pow(2).mean().sqrt()))
+    with torch.no_grad(): mm16.append(float(MM.RMSNorm(8, eps=1e-6)(xh).float().pow(2).mean().sqrt()))
+xs = np.arange(len(vals))
+ax[1].bar(xs - 0.2, naive16, 0.4, color="#d9480f", label="直接在 fp16 里算")
+ax[1].bar(xs + 0.2, mm16, 0.4, color="#0b8a64", label="MiniMind：先 .float() 再算，最后转回 fp16")
+ax[1].set_xticks(xs); ax[1].set_xticklabels([f"{v:g}" for v in vals]); ax[1].set_xlabel(f"输入向量的 RMS（这个向量最大分量 = {b8.abs().max():.2f} × RMS）"); ax[1].set_ylabel("输出 RMS（应为 1）")
+ax[1].set_ylim(0, 1.35); ax[1].set_title("fp16：只要有分量超过 256，x² 溢出，输出整个变 0"); ax[1].legend(fontsize=8.5, loc="upper center", ncol=2)
+plt.tight_layout(); plt.show()
+for v, a, b in zip(vals, naive16, mm16): print(f"输入 RMS={v:<6g}（最大分量 {b8.abs().max().item() * v:8.1f}）  fp16 直接算 → 输出 RMS {a:.3f}    先转 fp32 → {b:.3f}")
+
+##MD
+**怎么读：** 左图每条曲线在「输入 RMS ≈ √eps」处拐弯：比它大，输出 RMS 稳定在 1；比它小，输出随输入线性变小。MiniMind 的 eps=1e-6 对应拐点在输入 RMS≈1e-3，正常的隐藏状态远大于这个值（4.4 节玩具 MiniMind 里最小的 norm 输入 RMS 也有 0.05），所以 eps 只在「几乎全零」的病态输入上起作用。右图：输入 RMS=120 时（最大分量 245）fp16 直接算还对；RMS=130 时最大分量 265，超过了 256，$x^2$ 溢出成 inf，**整个 token 的输出都变成 0**，更大就更不用说；先 `.float()` 的 MiniMind 写法全部正确。这种错误不会报错、不会 NaN，只是悄悄把某些 token 的表示抹成 0，最难查。
+
+**实战提醒：** ① 改 eps 一般不会救一个本来就坏的训练，它只是防 NaN；② bf16 指数范围和 fp32 一样，不会溢出，但只有 8 位有效位（约 2～3 位十进制精度），在 bf16 里求 mean(x²) 会丢精度，所以 norm 里依旧建议 fp32 计算（MiniMind 就这么写；HF transformers 里 Llama 等模型的 RMSNorm 也是先转 fp32，凭记忆，未逐个核对）；③ 自己写 kernel 或改模型时，最常见的 bug 是把 `.float()` 删了、或者把 eps 加在 sqrt 外面（`x / (sqrt(mean(x²)) + eps)`），两者在 x≈0 时行为不同。
+
+---
+## 5 Pre-LN vs Post-LN：norm 放在残差的哪一边
+
+### 5.1 两种写法
+
+原版 Transformer（Vaswani et al. 2017 §3.1）：每个子层的输出是 `LayerNorm(x + Sublayer(x))`——**norm 在残差相加之后**，叫 Post-LN。GPT-2 之后的 LLM 几乎都改成了 Pre-LN：`x + Sublayer(LN(x))`——**norm 在子层的入口**，残差主干上没有 norm。MiniMind 的 `MiniMindBlock.forward` 就是 Pre-Norm（`mm_lite.py`）：
+
+```python
+residual = hidden_states
+hidden_states, present_key_value = self.self_attn(self.input_layernorm(hidden_states), ...)   # norm 在入口
+hidden_states += residual                                                                    # 主干直接相加
+hidden_states = hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))      # 同上
+...
+hidden_states = self.norm(hidden_states)          # MiniMindModel：所有层之后的 final norm
+```
+
+两种结构和梯度路径画出来：
+
+##CODE
+from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
+def draw_block(ax, x0, kind):
+    def box(y, txt, fc, ec):
+        ax.add_patch(FancyBboxPatch((x0 - 0.9, y - 0.32), 1.8, 0.64, boxstyle="round,pad=0.05", fc=fc, ec=ec, lw=1.6)); ax.text(x0, y, txt, ha="center", va="center", fontsize=10.5)
+    def arrow(p, q, c="#5d5a66", lw=1.6, cs="arc3"):
+        ax.add_patch(FancyArrowPatch(p, q, arrowstyle="-|>", mutation_scale=13, color=c, lw=lw, connectionstyle=cs))
+    def plus(y, hl=False): ax.add_patch(plt.Circle((x0, y), 0.22, fc="white", ec="#14110f", lw=1.6)); ax.text(x0, y - 0.02, "+", ha="center", va="center", fontsize=14)
+    hl = "#0b8a64"
+    if kind == "post":
+        ys = dict(inp=0.4, sub=1.7, add=3.0, ln=4.0, sub2=5.5, add2=6.8, ln2=7.8, out=8.9)
+        box(ys["sub"], "Attention", "#e8ebff", "#1d2bd8"); plus(ys["add"]); box(ys["ln"], "LayerNorm", "#fde8de", "#d9480f")
+        box(ys["sub2"], "FFN", "#e8ebff", "#1d2bd8"); plus(ys["add2"]); box(ys["ln2"], "LayerNorm", "#fde8de", "#d9480f")
+        arrow((x0, ys["inp"] + 0.2), (x0, ys["sub"] - 0.4)); arrow((x0, ys["sub"] + 0.4), (x0, ys["add"] - 0.25)); arrow((x0, ys["add"] + 0.25), (x0, ys["ln"] - 0.4))
+        arrow((x0, ys["ln"] + 0.4), (x0, ys["sub2"] - 0.4)); arrow((x0, ys["sub2"] + 0.4), (x0, ys["add2"] - 0.25)); arrow((x0, ys["add2"] + 0.25), (x0, ys["ln2"] - 0.4)); arrow((x0, ys["ln2"] + 0.4), (x0, ys["out"] - 0.2))
+        for y0, y1 in [(ys["inp"] + 0.75, ys["add"]), ((ys["ln"] + ys["sub2"]) / 2, ys["add2"])]:   # 两条残差支路
+            ax.plot([x0, x0 - 1.25, x0 - 1.25, x0 - 0.22], [y0, y0, y1, y1], color=hl, lw=2.4, solid_joinstyle="round")
+        ax.text(x0 - 1.4, (ys["inp"] + ys["add"]) / 2 + 0.3, "残差支路", color=hl, fontsize=9, ha="right", va="center")
+        for y in [ys["ln"], ys["ln2"]]:
+            ax.text(x0 + 1.05, y, "残差相加之后\n又穿过 LN：梯度\n每层都被它缩放", color="#d9480f", fontsize=9, va="center")
+        ax.set_title("Post-LN（原版 Transformer、BERT）\nx ← LN(x + F(x))", fontsize=11)
+    else:
+        ys = dict(inp=0.4, ln=1.5, sub=2.6, add=3.8, ln2=4.9, sub2=6.0, add2=7.2, lnf=8.2, out=9.1)
+        box(ys["ln"], "Norm", "#fde8de", "#d9480f"); box(ys["sub"], "Attention", "#e8ebff", "#1d2bd8"); plus(ys["add"])
+        box(ys["ln2"], "Norm", "#fde8de", "#d9480f"); box(ys["sub2"], "FFN", "#e8ebff", "#1d2bd8"); plus(ys["add2"])
+        box(ys["lnf"], "final Norm（所有层之后）", "#fff3d6", "#b7791f")
+        for a, b in [("ln", "sub"), ("ln2", "sub2")]: arrow((x0, ys[a] + 0.4), (x0, ys[b] - 0.4))
+        arrow((x0, ys["sub"] + 0.4), (x0, ys["add"] - 0.25)); arrow((x0, ys["sub2"] + 0.4), (x0, ys["add2"] - 0.25)); arrow((x0, ys["add2"] + 0.25), (x0, ys["lnf"] - 0.4)); arrow((x0, ys["lnf"] + 0.4), (x0, ys["out"] - 0.2))
+        arrow((x0, ys["inp"] + 0.2), (x0, ys["ln"] - 0.4)); arrow((x0, ys["add"] + 0.25), (x0, ys["ln2"] - 0.4))
+        ax.plot([x0 - 1.25, x0 - 1.25], [ys["inp"] + 0.3, ys["add2"]], color=hl, lw=4, alpha=0.85, solid_capstyle="round")
+        ax.plot([x0 - 1.25, x0 - 0.22], [ys["add"], ys["add"]], color=hl, lw=2.4); ax.plot([x0 - 1.25, x0 - 0.22], [ys["add2"], ys["add2"]], color=hl, lw=2.4)
+        ax.plot([x0 - 1.25, x0], [ys["inp"] + 0.3, ys["inp"] + 0.3], color=hl, lw=2.4)
+        ax.text(x0 - 1.4, (ys["inp"] + ys["add2"]) / 2, "恒等直通路：\n梯度不经过\n任何 norm", color=hl, fontsize=9, ha="right", va="center")
+        ax.set_title("Pre-LN（GPT-2 之后、Llama、Qwen、MiniMind）\nx ← x + F(Norm(x))", fontsize=11)
+    ax.text(x0, 0.05, "输入 x_l", ha="center", fontsize=10)
+fig, ax = plt.subplots(1, 2, figsize=(11, 6.3))
+draw_block(ax[0], 0, "post"); draw_block(ax[1], 0, "pre")
+for a in ax: a.set_xlim(-3, 2.6); a.set_ylim(-0.2, 9.6); a.axis("off")
+plt.tight_layout(); plt.show()
+
+##MD
+Pre-LN 里，第 $L$ 层的输出可以展开成 $x_L = x_0+\sum_{l<L}F_l(\mathrm{Norm}(x_l))$：反向时 $\partial x_L/\partial x_l$ 里有一项恒等矩阵 $I$，**梯度能不打折扣地直达任何一层**。Post-LN 里，每层都是 $x_{l+1}=\mathrm{LN}(x_l+F_l(x_l))$，梯度回传要连乘 $L$ 个 LN 的 Jacobian（每个都会按当前尺度缩放、并投影掉均值方向），越往底层越不受控。
+
+### 5.2 Xiong et al. 2020 的结论 + 初始化时每层的梯度
+
+*On Layer Normalization in the Transformer Architecture*（arXiv 2002.04745）的摘要说：
+
+- 用平均场理论证明：**初始化时 Post-LN 输出层附近参数的期望梯度很大**，此时直接用大学习率会让训练不稳定，**warmup 正是用来避免这个问题的**；
+- 把 LN 放进残差块内部（Pre-LN）后，**初始化时梯度表现良好**；
+- 因此可以**去掉 warmup**，Pre-LN Transformer 不加 warmup 就能达到与基线相当的结果，训练时间和调参量都明显减少。
+
+（原版 Transformer 用 warmup_steps=4000，§5.3；BERT 预训练 warmup 前 10,000 步，§A.2。）
+
+下面搭一个 **12 层、宽 48 的窄 Transformer**（Post-LN 和 Pre-LN 两个版本，其他完全相同），先看初始化时各层 FFN 第二个矩阵 $W_2$ 的梯度范数（对应 Xiong 论文图 3 的做法，取 4 个随机种子平均）。
+
+##CODE
+TLM = 32
+def lm_batch(bs, g):                                    # 字符级语言模型的一个 batch（用 4.3 节的同一份语料）
+    xb = get_batch(train_ids, bs, TLM, g); return xb[:, :-1], xb[:, 1:]
+
+class Block(nn.Module):
+    """一个 Transformer 块；pre=True 是 Pre-LN，否则 Post-LN。注意力用 PyTorch 的 SDPA（因果 mask）。"""
+    def __init__(self, d, h, pre):
+        super().__init__(); self.pre, self.h = pre, h
+        self.ln1, self.ln2 = nn.LayerNorm(d), nn.LayerNorm(d)
+        self.qkv, self.o = nn.Linear(d, 3 * d), nn.Linear(d, d)
+        self.f1, self.f2 = nn.Linear(d, 4 * d), nn.Linear(4 * d, d)
+    def attn(self, x):
+        Bq, Tq, Dq = x.shape
+        q, k, v = self.qkv(x).view(Bq, Tq, 3, self.h, Dq // self.h).permute(2, 0, 3, 1, 4)
+        y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        return self.o(y.transpose(1, 2).reshape(Bq, Tq, Dq))
+    def ffn(self, x): return self.f2(F.gelu(self.f1(x)))
+    def forward(self, x):
+        if self.pre:                                    # Pre-LN：x + F(LN(x))
+            x = x + self.attn(self.ln1(x))
+            x = x + self.ffn(self.ln2(x))
+        else:                                           # Post-LN：LN(x + F(x))
+            x = self.ln1(x + self.attn(x))
+            x = self.ln2(x + self.ffn(x))
+        return x
+
+class TinyLM(nn.Module):
+    def __init__(self, L=12, d=48, h=4, pre=True, final_norm=True):
+        super().__init__()
+        self.emb, self.pos = nn.Embedding(VOCAB, d), nn.Parameter(torch.randn(TLM, d) * 0.02)
+        self.blocks = nn.ModuleList(Block(d, h, pre) for _ in range(L))
+        self.lnf = nn.LayerNorm(d) if (pre and final_norm) else nn.Identity()   # Post-LN 最后一层已经是 LN
+        self.head = nn.Linear(d, VOCAB)
+    def forward(self, x, rec=None):
+        hdn = self.emb(x) + self.pos[: x.shape[1]]
+        for b in self.blocks:
+            hdn = b(hdn)
+            if rec is not None: rec.append(hdn.detach().pow(2).mean().sqrt().item())   # 记录残差流的 RMS
+        return self.head(self.lnf(hdn))
+
+gn_init = {True: [], False: []}
+for pre in [False, True]:
+    for seed in range(4):
+        torch.manual_seed(seed); m = TinyLM(pre=pre); xb, yb = lm_batch(32, torch.Generator().manual_seed(100 + seed))
+        F.cross_entropy(m(xb).reshape(-1, VOCAB), yb.reshape(-1)).backward()
+        gn_init[pre].append([b.f2.weight.grad.norm().item() for b in m.blocks])
+fig, ax = plt.subplots(figsize=(8.5, 3.8))
+for pre, c, lab in [(False, "#d9480f", "Post-LN"), (True, "#0b8a64", "Pre-LN")]:
+    arr = np.array(gn_init[pre]); ax.plot(range(1, 13), arr.mean(0), "o-", color=c, lw=2, label=lab)
+    ax.fill_between(range(1, 13), arr.min(0), arr.max(0), color=c, alpha=0.15)
+ax.set_xlabel("层号（1 = 最靠近输入，12 = 最靠近输出）"); ax.set_ylabel("‖∂loss/∂W₂‖（4 个种子，阴影=最小~最大）")
+ax.set_title("初始化时各层 FFN 权重的梯度范数"); ax.set_xticks(range(1, 13)); ax.legend(); plt.tight_layout(); plt.show()
+for pre in [False, True]:
+    arr = np.array(gn_init[pre]).mean(0); print(f"{'Pre-LN ' if pre else 'Post-LN'}：第 12 层 / 第 1 层 梯度范数之比 = {arr[-1] / arr[0]:.2f}")
+
+##MD
+**怎么读：** 方向和 Xiong 等人的结论一致：Post-LN 的梯度**越靠近输出层越大**（第 12 层 / 第 1 层 ≈ 1.09，中间有起伏，种子之间的阴影也很宽）；Pre-LN 反而越往上越小（≈ 0.76），各层更均衡、种子之间也更一致。12 层、宽 48 的玩具上差距不夸张，论文里层数更多、宽度更大时差距更明显。真正的「后果」要看训练，下一节就是。
+
+### 5.3 实验：不同学习率下 Post-LN vs Pre-LN
+
+同一个 12 层窄 Transformer，在 4.3 节的字符级语料上做语言模型，Adam($\beta_2=0.98$，和原版 Transformer 一样)，100 步。三种配置：**Post-LN 不加 warmup**、**Post-LN 加 50 步线性 warmup**、**Pre-LN 不加 warmup**；三个学习率：1e-3、1e-2、3e-2。
+
+##CODE
+def train_tiny(pre, lr, warm=0, steps=100, seed=0, final_norm=True, keep=False):
+    torch.manual_seed(seed); m = TinyLM(pre=pre, final_norm=final_norm)
+    opt = torch.optim.Adam(m.parameters(), lr=lr, betas=(0.9, 0.98))
+    g = torch.Generator().manual_seed(seed); hist = []
+    for s in range(steps):
+        for pg in opt.param_groups: pg["lr"] = lr * min(1.0, (s + 1) / warm) if warm else lr
+        xb, yb = lm_batch(16, g)
+        loss = F.cross_entropy(m(xb).reshape(-1, VOCAB), yb.reshape(-1))
+        opt.zero_grad(); loss.backward(); opt.step(); hist.append(loss.item())
+    return (hist, m) if keep else hist
+
+LRS = [1e-3, 1e-2, 3e-2]
+CFG = [("Post-LN，无 warmup", False, 0, "#d9480f"), ("Post-LN，warmup 50 步", False, 50, "#b7791f"), ("Pre-LN，无 warmup", True, 0, "#0b8a64")]
+pp = {}
+t = time.time()
+for lr in LRS:
+    for name, pre, warm, _ in CFG:
+        if pre and lr == 1e-2:
+            pp[(name, lr)], pre_model = train_tiny(pre, lr, warm, keep=True)    # 留下这个模型给 5.4 节用
+        else:
+            pp[(name, lr)] = train_tiny(pre, lr, warm)
+print(f"9 次训练共 {time.time() - t:.0f}s")
+uni = -(torch.bincount(train_ids, minlength=VOCAB).float() / len(train_ids)).clamp_min(1e-12).log().mul(torch.bincount(train_ids, minlength=VOCAB).float() / len(train_ids)).sum().item()
+print(f"参考：只学字符频率（unigram）的 loss = {uni:.3f}，均匀猜 = ln {VOCAB} = {math.log(VOCAB):.3f}")
+print(f"{'':22s}" + "".join(f"lr={lr:<10g}" for lr in LRS))
+for name, *_ in CFG:
+    print(f"{name:20s}  " + "".join(f"{np.mean(pp[(name, lr)][-10:]):<13.3f}" for lr in LRS))
+
+##CODE
+fig, ax = plt.subplots(1, 3, figsize=(13, 3.8), sharey=True)
+for k, lr in enumerate(LRS):
+    for name, pre, warm, c in CFG:
+        ax[k].plot(pp[(name, lr)], color=c, lw=1.8, label=name)
+    ax[k].axhline(uni, ls=":", color="gray"); ax[k].text(60, uni + 0.06, "unigram 水平", color="gray", fontsize=9)
+    ax[k].set_title(f"学习率 {lr:g}"); ax[k].set_xlabel("训练步"); ax[k].set_ylim(0.7, 4.0)
+ax[0].set_ylabel("训练 loss"); ax[0].legend(fontsize=9)
+fig.suptitle("12 层窄 Transformer：学习率一大，不加 warmup 的 Post-LN 卡在 unigram 水平；Pre-LN 都能训", fontsize=11)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读（对照打印的表）：**
+
+- **lr=1e-3**：三种都能训，Post-LN 最后 10 步 1.09、Pre-LN 1.06，差不多；加 warmup 的 Post-LN 因为前 50 步学习率小，反而慢一点（1.20）。
+- **lr=1e-2**：不加 warmup 的 Post-LN 一开始就卡在 3.2 附近——几乎就是只学字符频率的 unigram 水平（3.41），也就是**模型基本废了**；加 50 步 warmup 的 Post-LN 能训下去（1.40），但曲线上有好几次尖峰；Pre-LN 不加 warmup 训得最好（0.99）。
+- **lr=3e-2**：Post-LN 即使加了 warmup，也在学习率升到 1.5e-2 左右（第 25 步前后）时突然崩回 unigram 水平；Pre-LN 依旧能训（1.24）。
+
+这就是 Xiong et al. 2020 的结论在玩具上的复现：**Post-LN 对学习率很敏感、离不开 warmup；Pre-LN 不要 warmup 也能用大学习率**。
+
+**面试时怎么说：** 「Post-LN 把 LN 放在残差主干上，梯度回传要穿过每一层的 LN，初始化时输出层附近梯度大、各层梯度不均衡，大学习率下容易崩，必须 warmup；Pre-LN 主干上是恒等路径，梯度平稳，可以不用（或少用）warmup、用更大学习率，所以现在的 LLM 基本都是 Pre-Norm。代价是 Pre-LN 的残差流会随层数变大、深层的贡献被稀释（有工作认为它最终效果略逊于调好的 Post-LN），所以也出现了 DeepNorm 这类改良 Post-LN 的方案（未在本章展开）。」
+
+### 5.4 final norm 为什么必须有
+
+Pre-LN 的残差主干上没有 norm，每层都往上**加**东西：$x_L=x_0+\sum_l F_l(\cdot)$。于是残差流的尺度随深度增长，最后一层输出的尺度可能很大、而且随训练漂移。**final norm 把它拉回固定尺度再交给 `lm_head`**，这样 logits 的尺度（也就是 softmax 的「温度」）由 final norm 的 γ 和 `lm_head` 决定，而不是由「残差流此刻有多大」决定。Post-LN 不需要它，因为每层的最后一步已经是 LN。GPT-2 在改成 Pre-LN 的同时就在最后一个块之后加了一个 LN（见第 6 节表）。
+
+量两个东西：① 训练后残差流的 RMS 随层数怎么变（5.3 节 lr=1e-2 训好的 Pre-LN 模型，以及 4.3 节的玩具 MiniMind）；② 把 Pre-LN 的 final norm 去掉再训一次。
+
+##CODE
+gq = torch.Generator().manual_seed(7)
+xq, _ = lm_batch(32, gq)
+rec_pre = []; pre_model.eval()
+with torch.no_grad(): pre_model(xq, rec_pre)
+# 玩具 MiniMind：每个 input_layernorm 的输入就是该层之前的残差流，final norm 的输入是最后一层之后
+mm_rms = [captured[n].pow(2).mean().sqrt().item() for n in names if "input_layernorm" in n] + [captured["model.norm"].pow(2).mean().sqrt().item()]
+hist_nofinal = train_tiny(True, 1e-2, final_norm=False)
+fig, ax = plt.subplots(1, 2, figsize=(12, 3.8))
+ax[0].plot(range(1, 13), rec_pre, "o-", color="#0b8a64", lw=2, label="12 层 Pre-LN（5.3 节，lr=1e-2）")
+ax[0].plot(range(0, len(mm_rms)), mm_rms, "s-", color="#1d2bd8", lw=2, label="玩具 MiniMind（4.3 节，第 0 点 = embedding）")
+ax[0].set_xlabel("第几层之后"); ax[0].set_ylabel("残差流的 RMS"); ax[0].set_title("Pre-Norm 的残差流随深度变大"); ax[0].legend(fontsize=9)
+ax[1].plot(smooth(pp[("Pre-LN，无 warmup", 1e-2)], 5), color="#0b8a64", lw=2, label=f"Pre-LN + final norm（最后 10 步 {np.mean(pp[('Pre-LN，无 warmup', 1e-2)][-10:]):.3f}）")
+ax[1].plot(smooth(hist_nofinal, 5), color="#b5257f", lw=2, label=f"Pre-LN 去掉 final norm（最后 10 步 {np.mean(hist_nofinal[-10:]):.3f}）")
+ax[1].set_xlabel("训练步"); ax[1].set_ylabel("训练 loss（平滑）"); ax[1].set_title("lr=1e-2：有没有 final norm"); ax[1].legend(fontsize=9); ax[1].set_ylim(0.7, 4)
+plt.tight_layout(); plt.show()
+print("12 层 Pre-LN 残差流 RMS：第 1 层后", f"{rec_pre[0]:.2f}", "→ 第 12 层后", f"{rec_pre[-1]:.2f}")
+print("玩具 MiniMind 残差流 RMS：", " → ".join(f"{v:.2f}" for v in mm_rms))
+
+##MD
+**怎么读：**
+
+- 左图：12 层 Pre-LN 的残差流 RMS 从第 1 层后的 3.8 涨到第 12 层后的 15.7（约 4 倍），基本是「每层加一点」的单调增长；玩具 MiniMind 从 embedding 的 0.05（官方初始化 std=0.02）涨到 4 层后的 1.40。层数越多越明显——这也是 Pre-LN 的一个代价：越深的层，它的输出相对于已经很大的残差流越「小」，对最终表示的贡献被稀释。
+- 右图：**这个玩具上去掉 final norm 没看到差别**（最后 10 步 0.978 vs 0.988，在噪声范围内）。原因可能是：只有 12 层、100 步，残差流尺度虽然大但还算稳定，`lm_head` 能跟着学一个合适的缩放。所以不要把这个结果读成「final norm 没用」：它几乎零成本，是结构上的保险，Pre-Norm 模型都带着它（GPT-2 论文 §2.3 的「additional layer normalization」、MiniMind 的 `MiniMindModel.norm`）；自己改模型结构时漏掉它，是一类不报错、只是让训练变差的实现 bug。
+
+### 5.5 QK-Norm：在 q、k 上再加一个 norm
+
+MiniMind 的 `Attention` 里还有两个 RMSNorm：`self.q_norm = RMSNorm(head_dim)`、`self.k_norm = RMSNorm(head_dim)`，在 RoPE 之前对每个头的 q、k 单独归一化（`mm_lite.py` 第 139–152 行）。这就是 **QK-Norm**：
+
+- ViT-22B（Dehghani et al. 2023，arXiv 2302.05442）：扩大 ViT 时训练几千步后 loss 发散，原因是注意力 logits 变得极大、注意力权重接近 one-hot（熵几乎为 0）；在点积之前对 q、k 做 LayerNorm 后，8B 参数的实验不再发散。
+- Qwen3 技术报告（arXiv 2505.09388）：去掉了 Qwen2 的 QKV bias，在注意力里引入 QK-Norm「to ensure stable training」。
+
+直观上：归一化后 $\|\hat q\|=\|\hat k\|=\sqrt{d_h}$（不计 γ），点积再除以 $\sqrt{d_h}$ 后 logits 的绝对值不超过 $\sqrt{d_h}$（再乘 γ 的尺度），**q、k 的尺度怎么漂移都无法让 logits 爆炸**。下面把 q、k 整体放大，看注意力熵：
+
+##CODE
+torch.manual_seed(0)
+dh, Tq = 64, 32
+q0, k0 = torch.randn(Tq, dh), torch.randn(Tq, dh)
+def attn_entropy(q, k):
+    p = torch.softmax(q @ k.T / math.sqrt(dh), -1); return -(p * p.clamp_min(1e-12).log()).sum(-1).mean().item()
+sc = np.logspace(-0.5, 1.3, 30)
+ent_raw = [attn_entropy(q0 * s, k0 * s) for s in sc]
+ent_qk = [attn_entropy(rms_norm(q0 * s, torch.ones(dh)), rms_norm(k0 * s, torch.ones(dh))) for s in sc]
+fig, ax = plt.subplots(figsize=(8.5, 3.6))
+ax.semilogx(sc, ent_raw, "o-", color="#d9480f", ms=3, lw=2, label="不加 QK-Norm")
+ax.semilogx(sc, ent_qk, "s-", color="#0b8a64", ms=3, lw=2, label="q、k 先过 RMSNorm（γ=1）")
+ax.axhline(math.log(Tq), ls=":", color="gray"); ax.text(0.35, math.log(Tq) - 0.25, f"均匀注意力 ln {Tq}", color="gray", fontsize=9)
+ax.set_xlabel("q、k 的整体放大倍数（模拟训练中 q/k 尺度漂移）"); ax.set_ylabel("注意力分布的平均熵")
+ax.set_title("q、k 尺度变大 → logits 变大 → 注意力塌缩成 one-hot；QK-Norm 让熵与尺度无关"); ax.legend(); plt.tight_layout(); plt.show()
+print(f"放大 {sc[-1]:.0f} 倍时：不加 QK-Norm 熵 {ent_raw[-1]:.3f}，加了 {ent_qk[-1]:.3f}（均匀 = {math.log(Tq):.3f}）")
+
+##MD
+**怎么读：** 不加 QK-Norm 时，q、k 放大 $s$ 倍，logits 放大 $s^2$ 倍，熵迅速掉到接近 0（注意力塌缩成 one-hot，梯度几乎只流向一个位置，这正是 ViT-22B 观察到的发散前兆）；加了 QK-Norm 后熵是一条水平线——注意力有多「尖」只能由 γ 和 q、k 的方向决定，不再受尺度漂移影响。
+
+---
+## 6 归一化放在哪：主流模型总表
+
+只列核对过原文（或本机代码）的条目：
+
+| 模型 | Norm 类型 | 位置 | 出处 |
+|---|---|---|---|
+| ResNet（CNN） | BatchNorm | 每个卷积之后、激活之前 | He et al. 2015（arXiv 1512.03385）§3.4，batch 256 |
+| 原版 Transformer | LayerNorm | **Post-LN**：`LayerNorm(x + Sublayer(x))` | Vaswani et al. 2017（arXiv 1706.03762）§3.1 |
+| BERT | LayerNorm | Post-LN（「基于 Vaswani et al. 的原始实现」） | Devlin et al. 2018（arXiv 1810.04805）§3 |
+| GPT-2 | LayerNorm | Pre-LN + 最后一个块之后额外一个 LN | GPT-2 论文 §2.3（不在 arXiv 上，**未在线核对，凭记忆**） |
+| ViT | LayerNorm | Pre-LN：$z'_\ell=\mathrm{MSA}(\mathrm{LN}(z_{\ell-1}))+z_{\ell-1}$ | Dosovitskiy et al. 2020（arXiv 2010.11929）式 (2)(3) |
+| Llama | RMSNorm | Pre-normalization（「normalize the input of each transformer sub-layer」） | Touvron et al. 2023（arXiv 2302.13971）§2.2 |
+| Qwen3（dense） | RMSNorm + QK-Norm | Pre-normalization；去掉 QKV bias、加 QK-Norm | Qwen3 技术报告（arXiv 2505.09388） |
+| DeepSeek-V3 | RMSNorm | MLA 的压缩潜向量后还额外加了 RMSNorm | V3 技术报告（arXiv 2412.19437）§4.2；块级 Pre-Norm 结构报告里没有逐字写，**凭开源代码记忆，未核对** |
+| ViT-22B | LayerNorm + QK-Norm | 在 q、k 点积前做 LN | Dehghani et al. 2023（arXiv 2302.05442） |
+| MiniMind | RMSNorm（eps 1e-6）+ QK-Norm | Pre-Norm，每块 2 个 + final norm；q_norm/k_norm 按 head_dim | 本机 `mm_lite.py`（与官方 `model_minimind.py` 一致） |
+| 检测 / 分割 / 视频（小 batch） | GroupNorm（默认 G=32） | 替换 BN | Wu & He 2018（arXiv 1803.08494）§3.1 |
+
+**一句话记忆：** CNN 大 batch → BN；CNN 小 batch → GN；Transformer 老一代 → LN + Post；现代 LLM → RMSNorm + Pre + final norm（越来越多再加 QK-Norm）。
+
+---
+## 7 真实训练里怎么做：8 卡 H20 上跑 MiniMind 时，norm 相关的看什么、怎么查
+
+归一化层本身很少「写错」，但它是**最好的探针**：残差流、norm 的输入尺度、γ 的分布、注意力 logits，能最早告诉你训练哪里不对。下面这个监控函数在玩具模型上实跑一遍，真实训练里每隔 N 步对一个固定 batch 调一次、写进日志即可。
+
+##CODE
+@torch.no_grad()
+def norm_probe(model, xb):
+    """返回：每个 RMSNorm 输入的 RMS、γ 的均值/最大值、注意力 logits 的最大值（按层）。只读，不改模型。"""
+    stats, hooks = {}, []
+    for name, mod in model.named_modules():
+        if isinstance(mod, MM.RMSNorm):
+            hooks.append(mod.register_forward_hook(lambda m, i, o, n=name: stats.__setitem__(n, (i[0].float().pow(2).mean().sqrt().item(), m.weight.mean().item(), m.weight.abs().max().item()))))
+    model.eval(); model(xb)
+    for h in hooks: h.remove()
+    return stats
+st = norm_probe(model_rms, get_batch(val_ids, 8, 48, torch.Generator().manual_seed(3)))
+print(f"{'norm 层':14s} {'输入 RMS':>9s} {'γ 均值':>8s} {'γ 最大':>8s}")
+for n, (r, gm, gx) in st.items(): print(f"{short(n):14s} {r:9.3f} {gm:8.3f} {gx:8.3f}")
+
+##MD
+**真实训练时盯这几个数（【需要 GPU，本次未运行】的部分只给做法，不给跑出来的数）：**
+
+| 现象 | 可能原因 | 怎么查 / 怎么改 |
+|---|---|---|
+| loss 前几百步突然飙升或 NaN，且残差流 RMS 在最后几层指数增长 | 学习率太大 / warmup 太短；某层 norm 的输入过大 | 用上面的 `norm_probe` 看是哪一层先涨；加长 warmup（MiniMind 的 `get_lr` 支持 `warmup_ratio`）、降学习率、保持梯度裁剪 1.0 |
+| 注意力熵快速掉到 0、loss 抖动 | 注意力 logits 爆炸 | 检查 QK-Norm 是否生效（MiniMind 默认有）；自己改的模型去掉了 q_norm/k_norm 的话加回来 |
+| bf16 训练比 fp32 差很多 / 偶发 NaN | norm 在低精度里算 | 确认 norm 内部 `.float()`（MiniMind 有）；eps 别比 1e-6 小太多 |
+| 推理结果和训练时验证不一致（CNN/检测） | BN 没切 eval、running stats 被小 batch 带偏 | `model.eval()`；小 batch 微调冻结 BN 或换 GN；DDP 下需要时用 `SyncBatchNorm` |
+| 某层 γ 的均值持续变小 / 很多维变成 0 | 这一层的输出被模型「关掉」 | 记录 γ 的分布；配合 weight decay 一起看（见下） |
+
+一个容易忽略的点：按 `minimind-tutorial` 第 2 章对 `train_pretrain.py` 的精读，MiniMind 直接 `AdamW(model.parameters(), lr=...)`，**所有参数（包括 RMSNorm 的 γ）都吃默认 `weight_decay`**（PyTorch AdamW 默认 0.01，可以 `inspect.signature(torch.optim.AdamW)` 确认）。很多大模型训练代码会把 norm 的 γ、bias 从 weight decay 里排除（理由：γ 的「正确值」在 1 附近，衰减把它往 0 拉没有意义）。在 H20 上做对比的思路：
+
+```python
+# 【需要 GPU，本次未运行】把 norm 参数、bias 放进 weight_decay=0 的参数组
+decay, no_decay = [], []
+for n, p in model.named_parameters():
+    (no_decay if (p.ndim == 1 or n.endswith("norm.weight")) else decay).append(p)
+optimizer = torch.optim.AdamW([{"params": decay, "weight_decay": 0.1},
+                               {"params": no_decay, "weight_decay": 0.0}], lr=args.learning_rate)
+```
+
+```bash
+# 【需要 GPU，本次未运行】8 卡跑官方预训练，两组各跑一次，对比 loss 曲线和 norm_probe 日志
+cd trainer && torchrun --nproc_per_node 8 train_pretrain.py           # 参数名见 minimind-tutorial 第 2 章 2.4 节
+```
+
+做 norm 相关的消融（LN vs RMSNorm、有无 QK-Norm、Pre vs Post）时：**只改一处、固定种子、至少 2 个种子**——4.3 节已经看到，在小规模上种子之间的差别可能比被比较的东西还大。
+
+---
+## 8 练习
+
+**练习 1：手写 GroupNorm。** 输入 `[N, C, H, W]`，把 C 分成 G 组，每个 (样本, 组) 在 (C/G, H, W) 上算均值和有偏方差，再乘逐通道的 γ、加 β。提示：`view` 成 `[N, G, C//G, H, W]`。
+
+##CODE
+def my_group_norm(x, G, weight, bias, eps=1e-5):
+    """x: [N, C, H, W]；weight、bias: [C]。返回和 F.group_norm(x, G, weight, bias, eps) 一样的结果。"""
+    raise NotImplementedError
+
+def _test_gn():
+    torch.manual_seed(0)
+    x = torch.randn(3, 8, 4, 4) * 2 + 1; w, b = torch.rand(8) + 0.5, torch.randn(8)
+    for G in [1, 2, 4, 8]:
+        check(f"GroupNorm G={G}", my_group_norm(x, G, w, b), F.group_norm(x, G, w, b))
+exercise("手写 GroupNorm", _test_gn)
+
+##MD
+<details><summary>参考答案</summary>
+
+```python
+def my_group_norm(x, G, weight, bias, eps=1e-5):
+    N, C, H, W = x.shape
+    xg = x.view(N, G, C // G, H, W)
+    mu = xg.mean((2, 3, 4), keepdim=True)
+    var = xg.var((2, 3, 4), unbiased=False, keepdim=True)
+    x_hat = ((xg - mu) / torch.sqrt(var + eps)).view(N, C, H, W)
+    return x_hat * weight.view(1, C, 1, 1) + bias.view(1, C, 1, 1)
+```
+</details>
+
+**练习 2：BN 的一步（含 running stats）。** 写一个纯函数：训练模式用 batch 统计量归一化、并返回更新后的 running stats；推理模式用 running stats。要和 `nn.BatchNorm1d(affine=False)` 完全一致（注意 3.1 节实测的两处细节）。
+
+##CODE
+def bn_step(x, running_mean, running_var, training, momentum=0.1, eps=1e-5):
+    """x: [N, C]。返回 (y, new_running_mean, new_running_var)；不要原地修改传入的张量。"""
+    raise NotImplementedError
+
+def _test_bn():
+    torch.manual_seed(1)
+    ref = nn.BatchNorm1d(4, affine=False); rm, rv = torch.zeros(4), torch.ones(4)
+    for _ in range(3):
+        xb = torch.randn(10, 4) * 3 - 1
+        y, rm, rv = bn_step(xb, rm, rv, training=True)
+        check("训练模式输出", y, ref(xb))
+    check("running_mean", rm, ref.running_mean); check("running_var", rv, ref.running_var)
+    ref.eval(); xe = torch.randn(5, 4)
+    y, rm2, rv2 = bn_step(xe, rm, rv, training=False)
+    check("推理模式输出", y, ref(xe)); check("推理不改 running stats", rm2, rm)
+exercise("BN 的一步", _test_bn)
+
+##MD
+<details><summary>参考答案</summary>
+
+```python
+def bn_step(x, running_mean, running_var, training, momentum=0.1, eps=1e-5):
+    if training:
+        n = x.shape[0]
+        mu, var = x.mean(0), x.var(0, unbiased=False)                         # 归一化用有偏方差
+        new_rm = (1 - momentum) * running_mean + momentum * mu
+        new_rv = (1 - momentum) * running_var + momentum * var * n / (n - 1)  # 更新用无偏方差
+    else:
+        mu, var, new_rm, new_rv = running_mean, running_var, running_mean, running_var
+    return (x - mu) / torch.sqrt(var + eps), new_rm, new_rv
+```
+</details>
+
+**练习 3：Pre-LN 和 Post-LN 的块。** 给定 5.2 节 `Block` 的子模块（`norm1, attn, norm2, ffn` 都是可调用对象），分别写出 Pre-LN 和 Post-LN 的前向。测试会拿你的函数和 `Block(pre=True/False)` 对比。
+
+##CODE
+def pre_ln_block(x, norm1, attn, norm2, ffn):
+    raise NotImplementedError
+
+def post_ln_block(x, norm1, attn, norm2, ffn):
+    raise NotImplementedError
+
+def _test_blocks():
+    torch.manual_seed(2); x = torch.randn(2, 7, 48)
+    for pre, fn in [(True, pre_ln_block), (False, post_ln_block)]:
+        b = Block(48, 4, pre)
+        check(("Pre" if pre else "Post") + "-LN 块", fn(x, b.ln1, b.attn, b.ln2, b.ffn), b(x))
+exercise("Pre-LN / Post-LN 块", _test_blocks)
+
+##MD
+<details><summary>参考答案</summary>
+
+```python
+def pre_ln_block(x, norm1, attn, norm2, ffn):
+    x = x + attn(norm1(x))          # 残差主干不经过 norm
+    return x + ffn(norm2(x))
+
+def post_ln_block(x, norm1, attn, norm2, ffn):
+    x = norm1(x + attn(x))          # 先加残差，再 norm
+    return norm2(x + ffn(x))
+```
+</details>
+
+---
+## 9 本章要点
+
+1. 不归一化时，深层网络的激活尺度按 $g^L$ 指数漂移；归一化把每层输入的尺度钉住，让一大片超参区域都能训。
+2. BN 的原始动机是减少 internal covariate shift，但 noisy BN 实验表明这不是关键；更被接受的解释是它让损失面和梯度更平滑（Santurkar 2018）。
+3. 所有 norm 是同一个公式，只差统计集合：BN (N,H,W)、LN (C,H,W)/[D]、IN (H,W)、GN (C/G,H,W)、RMSNorm 同 LN 但不减均值；GN 的 G=1 是 LN、G=C 是 IN。
+4. BN 训练用 batch 统计量、推理用 running stats：PyTorch `momentum=0.1` 是新值权重，归一化用有偏方差、running_var 用无偏方差。小 batch 噪声 ∝1/√n，batch=2 基本训不了。
+5. BN 不适合 LLM：batch 内跨样本、跨时间的信息泄漏，padding 污染，推理 batch=1 无法统计；LN/RMSNorm 每个 token 独立，训练推理一致。
+6. RMSNorm = 只保留 re-scaling；$\cos(\mathrm{LN},\mathrm{RMS})=1/\sqrt{1+(\mu/\sigma)^2}$，真实隐藏状态里 μ/σ 很小，所以效果与 LN 相当、更省。norm 内部用 fp32，eps 只防病态输入。
+7. Post-LN 梯度要穿过每层 LN，初始化时梯度不均衡、大学习率下需要 warmup；Pre-LN 有恒等直通路，更稳，但残差流随深度变大，所以必须有 final norm。
+8. 现代 LLM 标配：RMSNorm + Pre-Norm + final norm，越来越多再加 QK-Norm 防注意力 logits 爆炸。
+
+## 面试题
+
+**Q1. BatchNorm 和 LayerNorm 分别在哪些维度上算统计量？对 `[B, T, D]` 的 LLM 激活呢？**
+<details><summary>参考答案</summary>BN 对每个通道在 (N, H, W) 上统计，一共 C 组；LN 对每个样本在 (C, H, W) 上统计。对 [B, T, D]：BN 对每个特征维 d 在 B·T 个 token 上统计（跨句子、跨位置）；LN/RMSNorm 对每个 token 在 D 维上统计，一共 B·T 组，和其他 token 无关。</details>
+
+**Q2. BN 训练和推理有什么区别？running_var 是怎么更新的？**
+<details><summary>参考答案</summary>训练时用当前 batch 的均值和有偏方差归一化，同时 EMA 更新 running stats：running = (1−m)·running + m·batch_stat，PyTorch 默认 m=0.1（是新值的权重，等价于 TF 的 0.9），running_var 用无偏方差（×n/(n−1)）更新，与 BN 原论文 Algorithm 2 一致。推理（eval）时直接用 running_mean/var，不再看 batch。忘了 eval() 或 running stats 不代表推理分布是常见事故。</details>
+
+**Q3. 为什么 batch 小时 BN 效果差？有哪些替代方案？**
+<details><summary>参考答案</summary>batch 统计量是真实统计量的估计，噪声 ∝ σ/√n；n 小时每个样本被减去的均值像随机数，相当于加了大噪声，且训练（batch 统计）和推理（running 统计）落差大；n=2 时输出退化成 ±1 的符号函数，梯度病态。替代：SyncBatchNorm 跨卡凑大 batch、GroupNorm（GN 论文：batch 2 时 ResNet-50 BN 34.7% vs GN 24.1% 错误率）、LayerNorm、冻结 BN（只用预训练的 running stats）。</details>
+
+**Q4. 为什么 Transformer / LLM 不用 BatchNorm？**
+<details><summary>参考答案</summary>① 变长序列和 padding 让 batch 统计量不稳定、被 padding 污染；② BN 跨 batch 和时间统计，token 的输出依赖同 batch 其他句子和自己句子的未来 token，破坏自回归的因果性；③ 推理时 batch=1、逐 token 增量解码，无法计算 batch 统计量，只能用与推理分布不一致的 running stats；④ NLP 的 batch 统计量本身方差大。LN 每个 token 独立，训练推理一致。</details>
+
+**Q5. RMSNorm 和 LayerNorm 的区别？为什么 LLM 用 RMSNorm？**
+<details><summary>参考答案</summary>RMSNorm 不减均值、没有 β，只除以 RMS（x/√(mean(x²)+ε)·γ）。论文（Zhang & Sennrich 2019）假设 LN 的 re-centering 不变性可有可无，只保留 re-scaling；效果与 LN 相当，运行时间减少 7%～64%。几何上：LN 投影到和为 0 的超平面再缩放到球面，RMSNorm 只缩放到球面；二者夹角余弦 = 1/√(1+(μ/σ)²)，隐藏状态里 μ/σ 很小，所以差别不大。选它主要因为更简单、少一次归约和一组参数、效果不掉。</details>
+
+**Q6. Pre-LN 和 Post-LN 的区别？为什么现在都用 Pre-LN？**
+<details><summary>参考答案</summary>Post-LN：x ← LN(x + F(x))，LN 在残差主干上；Pre-LN：x ← x + F(LN(x))，主干是恒等路径。Xiong et al. 2020 证明 Post-LN 初始化时输出层附近参数梯度大，大学习率下不稳定，需要 warmup；Pre-LN 梯度表现良好，可去掉 warmup、训练更快更省调参。代价：Pre-LN 残差流随深度增长、需要 final norm，深层贡献可能被稀释。</details>
+
+**Q7. Pre-LN 模型最后为什么要加一个 final norm？去掉会怎样？**
+<details><summary>参考答案</summary>Pre-LN 的主干上每层都在累加子层输出，残差流 RMS 随深度增长且随训练漂移；final norm 把最后的隐藏状态拉回固定尺度再交给 lm_head，否则 logits 的尺度（softmax 温度）由残差流尺度决定，训练不稳、对学习率更敏感。Post-LN 每层最后已经是 LN，不需要额外的 final norm。GPT-2 就是在改成 Pre-LN 的同时在最后一个块之后加了一个 LN。</details>
+
+**Q8. norm 里的 eps 起什么作用？为什么 RMSNorm 要先转 fp32？**
+<details><summary>参考答案</summary>eps 防止输入全零或极小时除以 0；当 RMS² 远大于 eps 时可忽略，当 RMS² ~ eps 时输出被压扁（不再归一到 1）。转 fp32：fp16 中 |x|>256 时 x² 溢出为 inf，rsqrt 得 0，整个 token 输出变 0；bf16 不溢出但有效位只有 8 位，求平方均值精度差。所以 MiniMind 在 fp32 里算 norm 再转回原精度。</details>
+
+**Q9. 什么是 QK-Norm？解决什么问题？**
+<details><summary>参考答案</summary>在注意力点积前对每个头的 q、k 分别做 LayerNorm/RMSNorm（MiniMind 的 q_norm/k_norm、Qwen3、ViT-22B）。q、k 尺度漂移变大时，logits ∝ 尺度²，注意力塌缩成 one-hot、熵≈0，训练发散；归一化后 logits 有界，注意力尖锐程度只由 γ 和方向决定。Qwen3 用它替代 QKV bias 来保证训练稳定。</details>
+
+**Q10. internal covariate shift 是什么？现在认为 BN 为什么有效？**
+<details><summary>参考答案</summary>ICS 指训练中前面层参数变化导致后面层输入分布不断变化，BN 原论文以减少 ICS 为动机。Santurkar et al. 2018 在 BN 后注入每步变化的随机均值/方差噪声（noisy BN），分布偏移更大却训得和 BN 一样好，说明 ICS 不是关键；他们发现 BN 让损失函数和梯度的 Lipschitz 性更好（沿梯度方向 loss 和梯度变化更小），因此可以用更大学习率、对初始化不敏感。</details>
+
+**Q11. GroupNorm 的 G 取 1 和取 C 分别是什么？为什么检测任务常用 GN？**
+<details><summary>参考答案</summary>G=1 退化为 LayerNorm（整个样本一组），G=C 退化为 InstanceNorm（每个通道一组）；默认 G=32。检测、分割、视频的输入大、每卡 batch 只有 1～2，BN 统计量噪声大，GN 与 batch 大小无关，batch 2 时比 BN 好很多。</details>
+
+**Q12. 训练一个 LLM，loss 在前几百步突然飙升，你会怎么从 norm 的角度排查？**
+<details><summary>参考答案</summary>① 用 forward hook 记录每层 norm 输入的 RMS、残差流 RMS、注意力 logits 最大值，看是哪一层先发散；② 确认是 Pre-Norm 且有 final norm，norm 在 fp32 里算；③ 检查 QK-Norm 是否存在/生效（logits 爆炸、注意力熵塌缩是典型信号）；④ 调参：加长 warmup、降低学习率、保持梯度裁剪；⑤ 自定义改动（换 norm、改 eps、去掉 .float()）逐个回退做消融，固定种子、多种子对比。</details>
+
+## 延伸阅读
+
+- Ioffe & Szegedy 2015，*Batch Normalization: Accelerating Deep Network Training by Reducing Internal Covariate Shift*，arXiv 1502.03167
+- Ba, Kiros & Hinton 2016，*Layer Normalization*，arXiv 1607.06450
+- Wu & He 2018，*Group Normalization*，arXiv 1803.08494
+- Santurkar et al. 2018，*How Does Batch Normalization Help Optimization?*，arXiv 1805.11604
+- Zhang & Sennrich 2019，*Root Mean Square Layer Normalization*，arXiv 1910.07467
+- Xiong et al. 2020，*On Layer Normalization in the Transformer Architecture*，arXiv 2002.04745
+- Dehghani et al. 2023，*Scaling Vision Transformers to 22 Billion Parameters*（QK-Norm），arXiv 2302.05442
+- Qwen Team 2025，*Qwen3 Technical Report*，arXiv 2505.09388（RMSNorm + Pre-Norm + QK-Norm）
+- Touvron et al. 2023，*LLaMA: Open and Efficient Foundation Language Models*，arXiv 2302.13971 §2.2
+
+##CODE
+print(f"整本 notebook 运行时间：{time.time() - T0:.0f} 秒")

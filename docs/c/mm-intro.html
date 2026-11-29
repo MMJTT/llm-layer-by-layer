@@ -1,0 +1,98 @@
+<article class="nb readme"><div class="md"><p>对照仓库：&lt;https://github.com/jingyaogong/minimind&gt;，基于提交 <code>96de8920ad12d888fb5c1c8ab4a42065f4c2ed98</code>（2026-11-26）。
+教程里贴出的源码都来自这个提交；仓库以后更新时，行号和细节可能对不上。</p>
+<h2 id="mm-intro-s1">怎么用</h2>
+<p>按顺序打开下面 7 个 notebook。每章都是：理论（带公式）→ 官方源码逐段讲解 → 能在 CPU 上跑的小实验 → 可视化 → 练习 → 面试题（附参考答案）。
+所有 notebook 都已经跑过，输出和图都保存在文件里，不运行也能直接看。</p>
+<div class="scroll tbl"><table>
+<thead>
+<tr>
+<th>章</th>
+<th>文件</th>
+<th>内容</th>
+<th>本次运行的关键结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><code>00_环境_PyTorch基础_Tokenizer.ipynb</code></td>
+<td>Tensor、autograd、nn.Module、Dataset/DataLoader、优化器、混合精度；BPE tokenizer 与 chat template</td>
+<td></td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>01_模型结构逐行精读.ipynb</code></td>
+<td>RMSNorm、RoPE/YaRN、GQA、QK-Norm、SwiGLU、MoE、权重共享、参数量计算、KV cache 生成</td>
+<td>官方 768×8 配置约 63.9M 参数</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>02_预训练.ipynb</code></td>
+<td>PretrainDataset、shift 与交叉熵、学习率调度、梯度累积/裁剪、断点续训、DDP</td>
+<td>玩具模型困惑度 2.43，注意力热力图</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>03_SFT监督微调.ipynb</code></td>
+<td>只在 assistant 回答上算 loss、两种数据增强、截断的坑</td>
+<td>加法严格正确率 0% → 66%</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>04_LoRA.ipynb</code></td>
+<td>低秩分解、初始化、只挂方阵、保存/加载/合并、ΔW 的奇异值</td>
+<td>只训 0.5% 参数，减法 0% → 84%；拔掉 adapter 加法能力原样恢复</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>05_DPO直接偏好优化.ipynb</code></td>
+<td>从 RLHF 目标推出 DPO、DPODataset、dpo_loss</td>
+<td>用模型自己的错误造偏好对：66% → 84%；学习率大了会学崩；和继续 SFT 的对照</td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>06_强化学习_PPO_GRPO.ipynb</code></td>
+<td>策略梯度与基线、PPO clip/GAE/Critic/KL 估计器、GRPO/CISPO、奖励设计</td>
+<td>GRPO：66% → 92%；学习率过大时梯度消失</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="mm-intro-s2">玩具世界</h2>
+<p>为了在 CPU 上几分钟跑完，所有实验用同一个小任务：<strong>一位数加法问答</strong>（「3+4等于多少？」→「3+4=7」），评测要求输出完全等于 <code>a+b=c</code>。
+模型是 MiniMind 同一套结构缩小版（hidden 128、4 层，约 170 万参数），tokenizer 用官方的 <code>tokenizer.json</code>。
+数据由 <code>mm_lite.make_toy_data()</code> 生成到 <code>toy_data/</code>，格式和官方 jsonl 完全一样；每章训练好的权重存在 <code>toy_ckpt/</code>，后面的章节接着用：</p>
+<p>预训练 → <code>pretrain_toy.pth</code> → SFT → <code>full_sft_toy.pth</code> → LoRA / DPO / GRPO</p>
+<h2 id="mm-intro-s3">文件</h2>
+<ul>
+<li><code>mm_lite.py</code>：官方 <code>model_minimind.py</code> 的原样拷贝，只把 <code>transformers</code> 依赖换成了几行替身（这样只装 PyTorch 就能跑）；另外有玩具数据、tokenizer 封装、评测函数。</li>
+<li><code>tokenizer.json</code>：官方 tokenizer（Apache-2.0）。</li>
+<li><code>toy_data/</code>、<code>toy_ckpt/</code>：玩具数据和各阶段权重。直接从第 4 章开始看也可以。</li>
+</ul>
+<h2 id="mm-intro-s4">在自己电脑上运行这些 notebook</h2>
+<pre class="hl"><code>pip<span class="w"> </span>install<span class="w"> </span>torch<span class="w"> </span>matplotlib<span class="w"> </span>numpy<span class="w"> </span>tokenizers<span class="w"> </span>jupyter
+<span class="nb">cd</span><span class="w"> </span>minimind-tutorial<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>jupyter<span class="w"> </span>lab<span class="w">        </span><span class="c1"># 必须在这个文件夹里启动，notebook 要 import mm_lite</span>
+</code></pre>
+<p>CPU 即可。第 4～6 章每章在 4 线程 CPU 上约 2～3 分钟。图里的中文需要系统有中文字体（如 Noto Sans CJK / 文泉驿），没有的话只是标题显示成方块。
+第 1 章有一处「和官方代码对比输出」的单元：只有装了官方依赖（transformers）时才会执行，没装时会跳过，文件里保存的输出就是跳过的状态。</p>
+<h2 id="mm-intro-s5">没有跑的部分</h2>
+<ul>
+<li><strong>完整规模的训练</strong>（768 维 × 8 层，官方数据集）：需要 GPU。README 给出的参考是单张 3090 上预训练 mini 数据约 1.2 小时、SFT 约 1.1 小时、RLAIF 约 1.1 小时。</li>
+<li><strong>官方数据集</strong>：没有下载。</li>
+<li><strong>奖励模型</strong> <code>internlm2-1_8b-reward</code>：没有下载，第 6 章用规则奖励代替。</li>
+<li><strong>PPO 训练</strong>：只讲了原理和代码，没有在玩具任务上完整训练。</li>
+<li><strong>tool calling 版 chat template</strong> 和 <code>train_agent.py</code>：只做了介绍。</li>
+</ul>
+<h2 id="mm-intro-s6">跑真正的 MiniMind</h2>
+<pre class="hl"><code>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/jingyaogong/minimind<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">cd</span><span class="w"> </span>minimind
+pip<span class="w"> </span>install<span class="w"> </span>-r<span class="w"> </span>requirements.txt<span class="w">            </span><span class="c1"># 另外按显卡装对应 CUDA 版本的 torch</span>
+<span class="c1"># 数据集：ModelScope gongjy/minimind_dataset 或 HuggingFace jingyaogong/minimind_dataset，放到 ./dataset/</span>
+<span class="c1">#   pretrain_t2t_mini.jsonl（约 1.2GB）、sft_t2t_mini.jsonl（约 1.6GB）、dpo.jsonl（约 53MB）、rlaif.jsonl（约 24MB）</span>
+<span class="nb">cd</span><span class="w"> </span>trainer
+python<span class="w"> </span>train_pretrain.py
+python<span class="w"> </span>train_full_sft.py
+python<span class="w"> </span>train_lora.py<span class="w"> </span>--lora_name<span class="w"> </span>lora_medical<span class="w">     </span><span class="c1"># 可选，需要自备 lora 数据</span>
+python<span class="w"> </span>train_dpo.py
+python<span class="w"> </span>train_grpo.py<span class="w">                               </span><span class="c1"># 需要奖励模型</span>
+<span class="nb">cd</span><span class="w"> </span>..<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>python<span class="w"> </span>eval_llm.py<span class="w"> </span>--weight<span class="w"> </span>full_sft
+</code></pre>
+<p>每个 notebook 结尾都有对应阶段的真实训练命令和超参说明。</p></div></article>

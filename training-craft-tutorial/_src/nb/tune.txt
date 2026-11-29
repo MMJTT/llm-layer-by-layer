@@ -1,0 +1,946 @@
+##MD
+# 第 06 章：调参方法论：学习率、batch 与梯度裁剪
+
+> 「基础件、调参与 Debug」第二段的第 1 章。前五章讲的是零件（归一化、池化、激活、初始化、优化器），从这一章开始讲「零件装好以后，怎么把它训好」。本章只讲**通用**调参：先调什么、怎么在小实验上找到好参数、怎么把参数搬到大规模；SFT / LoRA / DPO / GRPO 各自的旋钮放到第 7 章。
+
+**本章目标**
+
+1. 建立调参的「心法」：一次只改一个变量、固定种子并且跑多个种子看方差、先让模型能过拟合一小批、**学习率永远第一个调**；能讲清 Google Tuning Playbook 里 scientific / nuisance / fixed 三类超参的区别。
+2. 亲手做一次学习率网格扫描，画出「最终 loss vs 学习率」的 U 形曲线，认出最优点、宽平的「好区间」和发散边界；再做一次 LR range test，学会读那条「先降后爆」的曲线，并和网格扫描对照。
+3. 弄清 batch size 和学习率的关系：线性缩放、平方根缩放、临界 batch size（梯度噪声尺度），并亲眼看到**横轴选「步数」还是「样本数」会得出相反的结论**。
+4. 梯度累积的一个真实大坑：token 级 loss 下「按 micro-batch 平均再除以累积步数」是有偏的，用数值把偏差算出来。
+5. 梯度裁剪：`clip_grad_norm_` 的全局范数公式，为什么 LLM 几乎都设 1.0；用注入的坏 batch 制造 loss spike，对比有无裁剪；学会把「裁剪前的梯度范数」当成第一监控量。
+6. 知道小模型调好的参数怎么搬到大模型（经验规则、muP、DeepSeek LLM 的超参 scaling law），以及在 8 卡 H20 上跑 MiniMind 官方预训练时具体怎么改参数、怎么扫。
+
+**前置知识**
+
+- `minimind-tutorial/00_环境_PyTorch基础_Tokenizer.ipynb` 0.5 节（AdamW、梯度裁剪、梯度累积各一句话）和 `02_预训练.ipynb` 2.4 节（`train_pretrain.py` 的参数默认值）、2.5 节（训练循环）。
+- `distributed-inference-tutorial` 第 1 章 1.5 节（梯度累积 = 大 batch 的证明）、第 2 章（DDP）。
+- 本套教程第 5 章（优化器与学习率调度：AdamW 的 $m, v$、warmup、cosine）、第 4 章（初始化 / Dropout）。本章默认你知道 AdamW 和 cosine 调度是什么，只讲「怎么调」。
+
+| 节 | 内容 | 核心图 / 验证 |
+|---|---|---|
+| 0 | 实验台：一个 CPU 上 2 秒训完的微型 MiniMind | 参数量、初始 loss = ln V |
+| 1 | 调参的顺序与心法 | 3 个种子的 loss 带；过拟合一小批 |
+| 2 | 学习率网格扫描（含**动画**） | **「最终 loss vs lr」U 形曲线** |
+| 3 | LR range test | 一条曲线读出好 lr；和网格对照 |
+| 4 | Batch size 与学习率 | 梯度噪声尺度；「按步数」vs「按样本数」两种横轴 |
+| 5 | 梯度累积的一个坑 | 有偏 / 无偏两种写法 vs 全 batch 梯度 |
+| 6 | 梯度裁剪 | 手写 = 官方；注入坏 batch 的 spike；grad norm 监控 |
+| 7 | Weight decay 与 dropout 怎么调 | 预训练 vs 微调 |
+| 8 | 从小规模搬到大规模 | muP；DeepSeek LLM 超参 scaling law |
+| 9 | 在 8 卡 H20 上调 MiniMind 官方预训练 | 全局 batch 的账、扫描方案 |
+| 10 | 调参优先级总表、要点、面试题、延伸阅读 | |
+
+**符号约定**
+
+```text
+η          学习率（learning rate），η* 表示扫描得到的最优学习率
+B          batch size：一次参数更新用到的序列条数（本章的「样本」= 一条长度 SEQ 的序列）
+SEQ        序列长度（本章实验 32 个 token）
+S, E       训练步数、看过的样本数（E = S × B）
+g          梯度（所有参数拼成一个长向量），‖g‖ 是它的 L2 范数，「grad norm」都指裁剪前的 ‖g‖
+c          裁剪阈值 max_norm（LLM 里通常 1.0）
+K          梯度累积步数（accumulation_steps）；n_i 是第 i 个 micro-batch 里参与 loss 的 token 数
+```
+
+##CODE
+import sys, os; sys.path.insert(0, ".")
+import math, time, json
+import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt
+from matplotlib.colors import LogNorm
+from tc_utils import setup_plot, check, exercise, show_anim
+from mm_lite import MiniMindForCausalLM, toy_config, read_jsonl, get_lr
+setup_plot()
+torch.set_num_threads(1)            # 这台机器上同时跑着别的 notebook：只用 1 个线程
+torch.manual_seed(0); np.random.seed(0)
+T0 = time.time()                    # 记录整本 notebook 的运行时间
+print("torch", torch.__version__)
+
+##MD
+---
+## 0 实验台：一个 2 秒训完的微型 MiniMind
+
+调参课最怕的是「讲道理没有实验」。可调参的实验又贵：一个点要训一次，一张 U 形曲线要十几次。所以先搭一个**足够像 LLM 训练、又足够便宜**的实验台，后面所有小节共用它：
+
+- **模型**：就是 MiniMind 官方代码（`mm_lite.MiniMindForCausalLM`，RMSNorm + RoPE + GQA + SwiGLU，和 768×8 的官方模型同一份代码），只是缩成 hidden 64、2 层，约 12.6 万参数。比 `toy_config()` 默认的 128×4 还小，因为本章要训几十次。
+- **数据**：`toy_data/pretrain_toy.jsonl`（一位数加法世界的预训练文本，3000 行）。前 2700 行训练，后 300 行做验证集。
+- **分词**：这台机器没装 `tokenizers` 库（`MiniTokenizer` 依赖它），而且玩具语料只有 33 个不同字符，所以这里用**字符级**词表：0/1/2 留给 pad/bos/eos（和 MiniMind 一样），字符从 3 开始编号，词表 V = 36。调参规律和分词方式无关。
+- **packing**：每行文本前后加 bos/eos，拼成一条长 token 流，随机切长度 32 的窗口（就是 `minimind-tutorial` 第 2 章练习 2 的 `PackedPretrainDataset` 思路），没有 padding 浪费。
+- **训练循环**：和官方 `train_pretrain.py` 一样：AdamW（PyTorch 默认 β=(0.9, 0.999)、weight_decay=0.01，官方也是 `optim.AdamW(model.parameters(), lr=args.learning_rate)`，见 minimind-tutorial 第 2 章 2.5 节）、官方 `get_lr`（cosine 从 η 降到 0.1η）、`clip_grad_norm_(…, 1.0)`。每步记下 loss、**裁剪前**的梯度范数和当步学习率。
+- **公平比较**：`seed` 同时决定初始化和数据顺序。比较不同学习率时用同一个 seed，模型和数据完全一样，只有 η 不同。
+
+##CODE
+rows = read_jsonl("toy_data/pretrain_toy.jsonl")
+chars = sorted(set("".join(r["text"] for r in rows)))
+stoi = {c: i + 3 for i, c in enumerate(chars)}          # 0 pad / 1 bos / 2 eos，和 MiniMind 的约定一致
+V = len(chars) + 3
+
+def to_stream(rs):
+    """packing：每条文本变成 [bos] + 字符 id + [eos]，全部首尾相接成一条长 token 流。"""
+    ids = []
+    for r in rs:
+        ids += [1] + [stoi[c] for c in r["text"]] + [2]
+    return torch.tensor(ids)
+
+train_ids, val_ids = to_stream(rows[:2700]), to_stream(rows[2700:])
+SEQ = 32
+
+def get_batch(data, bs, g):
+    """从长 token 流里随机切 bs 个长度 SEQ 的窗口。g 是独立的随机数生成器：数据顺序只由它决定。"""
+    ix = torch.randint(0, len(data) - SEQ, (bs,), generator=g)
+    return torch.stack([data[i:i + SEQ] for i in ix])
+
+VAL = get_batch(val_ids, 64, torch.Generator().manual_seed(123))   # 固定的验证 batch：64 条 × 32 token
+
+def make_model(seed):
+    torch.manual_seed(seed)
+    return MiniMindForCausalLM(toy_config(hidden_size=64, num_hidden_layers=2, vocab_size=V))
+
+@torch.no_grad()
+def val_loss(model):
+    return model(VAL, labels=VAL).loss.item()      # MiniMind 的 forward 内部会把 labels 右移一位
+
+m0 = make_model(0)
+print(f"词表 V = {V}，训练 token {len(train_ids):,}，验证 token {len(val_ids):,}")
+print(f"模型参数 {sum(p.numel() for p in m0.parameters()):,}（hidden 64，2 层，4 个 Q 头 / 2 个 KV 头）")
+print(f"初始化时的验证 loss = {val_loss(m0):.4f}，ln V = {math.log(V):.4f}  ← 随机初始化应当接近均匀分布的交叉熵")
+
+##MD
+初始 loss ≈ ln V 是 Karpathy 说的 **verify loss @ init**：一个正常初始化的语言模型，一开始应该对 V 个 token「一视同仁」，交叉熵就是 $\ln V$。如果你在真实训练里看到第一步 loss 是 ln V 的好几倍，先别调参，去查初始化和 logits 的尺度（第 4 章、第 10 章）。
+
+下面是所有实验共用的 `train()`。注意三个细节：(1) `clip_grad_norm_` 的**返回值是裁剪前的总范数**，我们记的就是它；(2) 不裁剪时传 `inf`，函数照样返回范数；(3) `inject` 用来在指定步换成「坏 batch」（第 6 节用）。
+
+##CODE
+def ema(xs, beta=0.9):
+    """带偏差修正的指数滑动平均：画 loss 曲线和 LR range test 都用它（和 TensorBoard 的 smoothing 是一回事）。"""
+    out, a = [], 0.0
+    for i, x in enumerate(xs):
+        a = beta * a + (1 - beta) * x
+        out.append(a / (1 - beta ** (i + 1)))
+    return np.array(out)
+
+RUNS = {}                                           # 缓存：同样的配置只训一次，后面的小节直接复用
+
+def train(lr, steps=150, bs=16, seed=0, clip=1.0, wd=0.01, warmup=0.0, lr_fn=None, inject=None, callback=None):
+    key = (lr, steps, bs, seed, clip, wd, warmup, lr_fn is None and inject is None and callback is None)
+    if key[-1] and key in RUNS:
+        return RUNS[key]
+    model = make_model(seed)
+    g = torch.Generator().manual_seed(1000 + seed)              # 数据顺序也由 seed 决定
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=wd)
+    hist = {"loss": [], "gnorm": [], "lr": []}
+    for step in range(steps):
+        if callback: callback(step, model)
+        cur = lr_fn(step) if lr_fn else get_lr(step, steps, lr, warmup)   # 官方 get_lr：cosine，η → 0.1η
+        for pg in opt.param_groups: pg["lr"] = cur
+        x = get_batch(train_ids, bs, g)
+        if inject and step in inject:                             # 第 6 节：这一步换成坏 batch
+            x_bad, K = inject[step]
+            raw = model(x_bad, labels=x_bad).loss
+            loss = K * raw                                        # K 倍的 loss = K 倍的梯度
+        else:
+            raw = loss = model(x, labels=x).loss
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        gn = torch.nn.utils.clip_grad_norm_(model.parameters(), clip if clip else float("inf"))  # 返回裁剪前范数
+        opt.step()
+        hist["loss"].append(raw.item()); hist["gnorm"].append(gn.item()); hist["lr"].append(cur)
+        if not math.isfinite(raw.item()):
+            break                                                 # NaN / inf：停
+    hist["val"] = val_loss(model)
+    if key[-1]: RUNS[key] = hist
+    return hist
+
+t = time.time(); h = train(1e-2)
+print(f"一次 150 步训练（bs 16 × 32 token）用时 {time.time() - t:.1f}s；train loss {h['loss'][0]:.3f} → {np.mean(h['loss'][-10:]):.3f}，验证 loss {h['val']:.3f}")
+
+##MD
+---
+## 1 调参的顺序与心法
+
+### 1.1 三类超参：scientific / nuisance / fixed
+
+Google 的 *Deep Learning Tuning Playbook*（github.com/google-research/tuning_playbook，Google Developers 上有同内容的网页版「A scientific approach to improving model performance」）把每一轮实验里的超参分成三类：
+
+- **scientific**：这一轮实验**想测量其影响**的超参。比如「ReLU 还是 tanh 更好？」里的激活函数，「6 层比 5 层好吗？」里的层数。
+- **nuisance**：为了公平比较 scientific 超参的不同取值，**必须分别调到最优**的超参。原文的例子：比较不同层数时，学习率是 nuisance，因为只有各自用最好的学习率，5 层和 6 层的比较才公平。
+- **fixed**：这一轮里固定不动的超参，为了减少试验次数。代价是结论只在这个固定值下成立。
+
+Playbook 还专门说：学习率、动量、学习率调度这些优化器超参「往往和其他改动交互最强」，所以通常是 nuisance。**这就是「学习率永远第一个调」的真正含义**：不是因为学习率调完就万事大吉，而是因为你比较任何别的东西（模型结构、数据配比、batch size）之前，都得先把学习率重新调一遍，否则比的是「谁碰巧离自己的最优学习率更近」。
+
+> 面试时怎么说：「我会先明确这一轮的 scientific 超参是什么，把学习率当 nuisance：每个候选配置各扫一遍学习率，比各自最好的结果。其他次要超参先 fixed，结论记录下它们的取值。」
+
+### 1.2 Karpathy 的配方：先让它能过拟合
+
+Karpathy 2019 年的博客 *A Recipe for Training Neural Networks*（karpathy.github.io/2019/04/25/recipe/）是另一份必读。和调参直接相关的几条（引号里是原文小标题）：
+
+- 搭好端到端骨架时就要 **「fix random seed」**、**「verify loss @ init」**（第 0 节做过）、**「overfit one batch」**：先确认模型能把一个小 batch 背到 loss 接近 0。背不下来，说明代码有 bug，调参没有意义（第 10 章展开）。
+- **「adam is safe」**：做 baseline 时用 Adam、学习率 3e-4，它对学习率宽容得多。
+- **「complexify only one at a time」**：一次只加一样东西，每加一样都要看到预期的提升。
+- **「do not trust learning rate decay defaults」**：别照抄别人的衰减配置，先用常数学习率把事情做对。
+- 调参阶段 **「random over grid search」**：多个超参一起搜时，随机搜索比网格好（重要的维度会被采到更多不同的值）。本章只扫一个维度，所以用网格。
+
+下面先做两个最便宜、最该先做的实验：**过拟合一小批**，以及**同一配置跑 3 个种子看方差**。
+
+##CODE
+# 1.2a 过拟合一个固定的小 batch：8 条 × 32 token，常数学习率，100 步
+model = make_model(0)
+xb = get_batch(train_ids, 8, torch.Generator().manual_seed(42))
+opt = torch.optim.AdamW(model.parameters(), lr=3e-3, weight_decay=0.0)
+overfit = []
+for step in range(100):
+    loss = model(xb, labels=xb).loss
+    opt.zero_grad(); loss.backward(); opt.step(); overfit.append(loss.item())
+print(f"过拟合一小批：loss {overfit[0]:.3f} → {overfit[-1]:.4f}（100 步）；对比正常训练 150 步的验证 loss {train(1e-2)['val']:.3f}")
+
+##MD
+### 1.3 种子方差：两个配置差多少才算「真的不同」？
+
+同一个配置，只换随机种子（初始化 + 数据顺序），结果也会抖。如果两个学习率的差距比种子之间的抖动还小，那就**不能下结论**。下面对 η = 1e-2 和 η = 2e-2 各跑 3 个种子。
+
+##CODE
+SEEDS = [0, 1, 2]
+seed_runs = {lr: [train(lr, seed=s) for s in SEEDS] for lr in [1e-2, 2e-2]}
+for lr, rs in seed_runs.items():
+    v = [r["val"] for r in rs]
+    print(f"η={lr:.0e}  三个种子的验证 loss {np.round(v, 3)}  均值 {np.mean(v):.3f}  极差 {max(v) - min(v):.3f}")
+
+fig, ax = plt.subplots(1, 2, figsize=(11, 3.8), gridspec_kw={"width_ratios": [2.2, 1]})
+cols = {1e-2: "#1d2bd8", 2e-2: "#d9480f"}
+for lr, rs in seed_runs.items():
+    S = np.stack([ema(r["loss"]) for r in rs]); xs = np.arange(S.shape[1])
+    ax[0].fill_between(xs, S.min(0), S.max(0), color=cols[lr], alpha=.18, lw=0)
+    ax[0].plot(xs, S.mean(0), color=cols[lr], lw=2, label=f"η = {lr:.0e}：3 个种子的均值（阴影 = 最小～最大）")
+ax[0].set_ylim(0.7, 2.2); ax[0].set_xlabel("训练步"); ax[0].set_ylabel("训练 loss（EMA 平滑）")
+ax[0].set_title("同一配置换种子：曲线是一条「带」，不是一条线"); ax[0].legend(fontsize=9)
+for k, (lr, rs) in enumerate(seed_runs.items()):
+    v = [r["val"] for r in rs]
+    ax[1].scatter([k] * 3, v, s=60, color=cols[lr], zorder=3)
+    ax[1].errorbar(k, np.mean(v), yerr=[[np.mean(v) - min(v)], [max(v) - np.mean(v)]], color=cols[lr], capsize=8, lw=2)
+    for s, vv in zip(SEEDS, v): ax[1].annotate(f"seed {s}", (k, vv), xytext=(8, -3), textcoords="offset points", fontsize=8)
+ax[1].set_xticks([0, 1]); ax[1].set_xticklabels(["η = 1e-2", "η = 2e-2"]); ax[1].set_xlim(-.6, 1.8)
+ax[1].set_ylabel("最终验证 loss"); ax[1].set_title("两组的区间重叠吗？")
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** η = 1e-2 的 3 个种子，验证 loss 在 0.895～0.926 之间（极差 0.031）；η = 2e-2 在 0.936～0.949。两组均值差 0.031，和单组内部的极差是同一个量级。这次两组的区间刚好不重叠，可以说 1e-2 略好；但如果每组只跑了一个种子，比如 1e-2 碰巧是 seed 1（0.926）、2e-2 碰巧是 seed 2（0.936），差距就只剩 0.01，完全分不出来。左图里两条「带」在 80 步之后几乎贴在一起，也是同一个意思。
+
+这就是调参实验的基本纪律：
+
+1. **先量噪声，再比信号**。在你的任务上先用 2～3 个种子量一次「同配置的抖动」有多大，之后任何小于它的差距都当作没差。
+2. **比较不同配置时，用同一组种子**（这里 seed 同时决定初始化和数据顺序），这样两组之间的差异只来自你改的那个变量。
+3. 大模型上跑不起多个种子怎么办？至少在**小规模代理实验**上量一次噪声；大规模只跑一次时，别把 0.5% 以内的差距当结论。
+
+> 面试时怎么说：「我会先跑同一配置的 2～3 个种子量噪声底，之后只把超过噪声底的差距当成真实差异；对比实验固定种子，一次只改一个变量。」
+
+---
+## 2 学习率网格扫描
+
+### 2.1 动画：一个小模型上看完本章的五个现象
+
+在跑真实的扫描之前，先用一个动画建立直觉。动画里在浏览器中**真的训练**一个 1→16→1 的 tanh MLP 拟合一维函数（几百步、几毫秒），依次展示：6 条不同学习率的 loss 曲线（太小 / 合适 / 震荡 / 发散）→ 汇总成「最终 loss vs lr」的 U 形 → LR range test 一条曲线读出好学习率 → batch size 的两种横轴 → 梯度裁剪挡住一次异常大梯度、下面同步画 grad norm。动画里的数都是 JS 实时算出来的（固定种子）。
+
+操作：点 ▶ 自动播放；← → 方向键或按钮翻页；拖动进度条跳到任意一步；右侧有每一步的公式和对应代码。看完再回来看 2.2 节在微型 MiniMind 上的真实扫描，两者的形状是一致的。
+
+##CODE tags=anim:tune
+show_anim("tune", height=800)
+
+##MD
+### 2.2 在微型 MiniMind 上扫一遍
+
+做法：**对数网格**。学习率的影响是乘性的（1e-3 和 2e-3 的差别，与 1e-2 和 2e-2 的差别差不多），所以按 log 均匀取点。先粗扫（每 0.5 个数量级一个点，覆盖 4 个数量级），找到 U 形底部后再在底部附近加密。每个点训练 150 步（cosine 到 0.1η，无 warmup，裁剪 1.0），记录**验证集**上的最终 loss。所有点用同一个 seed（同初始化、同数据顺序）。
+
+为什么看验证 loss 而不是训练 loss？两个原因：训练 loss 每步换 batch，噪声大；而且最终我们关心的是泛化。（在预训练里数据只过一遍时两者差不多；微调时差别很大，第 7 章。）
+
+##CODE
+LRS = [1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 2e-2, 5e-2, 1e-1, 2e-1, 5e-1, 1.0]
+grid = {lr: train(lr) for lr in LRS}
+L0 = grid[LRS[0]]["loss"][0]
+def unstable(h):          # 判据：第 10 步之后训练 loss 曾经超过第 0 步的 loss（≈ ln V），或者出现 NaN
+    return (not all(map(math.isfinite, h["loss"]))) or max(h["loss"][10:]) > h["loss"][0]
+print(" η        验证loss   训练loss峰值(10步后)   最大grad norm   判定")
+for lr, h in grid.items():
+    print(f"{lr:7.0e}   {h['val']:7.3f}     {max(h['loss'][10:]):8.2f}            {max(h['gnorm']):7.2f}      {'失稳/发散' if unstable(h) else ''}")
+best_lr = min(LRS, key=lambda lr: grid[lr]["val"]); best_val = grid[best_lr]["val"]
+edge = min(lr for lr in LRS if unstable(grid[lr]))
+good = [lr for lr in LRS if grid[lr]["val"] <= best_val * 1.05]
+print(f"\n最优 η* = {best_lr:.0e}（验证 loss {best_val:.3f}）；最小的失稳学习率 = {edge:.0e}；η*/失稳边界 = 1/{edge / best_lr:.0f}")
+print(f"验证 loss 在最优值 5% 以内的「好区间」：{min(good):.0e} ～ {max(good):.0e}（跨 {math.log10(max(good) / min(good)):.1f} 个数量级）")
+
+##CODE
+fig, ax = plt.subplots(1, 2, figsize=(12.5, 4.4))
+cmap = plt.get_cmap("viridis"); norm = LogNorm(LRS[0], LRS[-1])
+for lr, h in grid.items():
+    y = np.clip(ema(h["loss"]), None, 6.0)
+    ax[0].plot(y, color=cmap(norm(lr)), lw=2 if lr == best_lr else 1.2, alpha=1 if lr == best_lr else .85)
+    if max(ema(h["loss"])) > 5.9:                                # 冲出画框的：在第一次超出处打 ×
+        k = int(np.argmax(ema(h["loss"]) > 5.9))
+        ax[0].plot(k, 5.9, "x", color="#c0392b", ms=10, mew=2.5)
+ax[0].text(60, 5.0, "η = 0.5、1.0 冲出画框（×）\nη = 0.2 回到 ln V 附近趴着", fontsize=8.5, color="#c0392b")
+ax[0].axhline(math.log(V), ls=":", color="gray"); ax[0].text(148, math.log(V) + .08, "ln V（瞎猜）", ha="right", fontsize=8, color="gray")
+ax[0].set_ylim(0.6, 6.1); ax[0].set_xlabel("训练步"); ax[0].set_ylabel("训练 loss（EMA 平滑）")
+ax[0].set_title("11 个学习率的 loss 曲线（颜色 = log η）")
+sm = plt.cm.ScalarMappable(norm=norm, cmap=cmap); fig.colorbar(sm, ax=ax[0], label="学习率 η")
+vals = [grid[lr]["val"] for lr in LRS]
+ax[1].axvspan(edge / 1.2, LRS[-1] * 1.3, color="#c0392b", alpha=.08)
+ax[1].text(edge * 0.95, 2.35, "失稳区：\n训练中 loss 曾\n回到初始值以上", fontsize=8.5, color="#c0392b", ha="center")
+ax[1].axvspan(min(good) / 1.1, max(good) * 1.1, color="#0b8a64", alpha=.12)
+ax[1].text(math.sqrt(min(good) * max(good)), best_val * 1.05 + 0.33, "好区间\n（≤ 最优 +5%）", ha="center", fontsize=8.5, color="#0b8a64")
+ax[1].plot(LRS, vals, "o-", color="#3b4a6b", lw=2, ms=7)
+for lr in LRS:
+    if unstable(grid[lr]): ax[1].plot(lr, grid[lr]["val"], "x", color="#c0392b", ms=12, mew=2.5)
+ax[1].plot(best_lr, best_val, "*", color="#d9480f", ms=20, zorder=5)
+ax[1].annotate(f"最优 η* = {best_lr:g}\n验证 loss {best_val:.3f}", (best_lr, best_val), xytext=(best_lr * 4, best_val + 0.55),
+               arrowprops=dict(arrowstyle="->", color="#d9480f"), fontsize=9, color="#d9480f")
+sd = [r["val"] for r in seed_runs[1e-2]]
+ax[1].errorbar(1e-2, np.mean(sd), yerr=[[np.mean(sd) - min(sd)], [max(sd) - np.mean(sd)]], color="#d9480f", capsize=5, lw=1.5)
+ax[1].annotate("误差棒 = 1.3 节量到的\n种子噪声", (1e-2, max(sd)), xytext=(2.2e-4, 1.45), fontsize=8, arrowprops=dict(arrowstyle="->", color="gray"))
+ax[1].annotate("太小：150 步\n根本没走完", (1e-4, vals[0]), xytext=(1.15e-4, 3.2), fontsize=8.5)
+ax[1].set_xscale("log"); ax[1].set_ylim(0.6, 3.6); ax[1].set_xlabel("学习率 η（对数轴）"); ax[1].set_ylabel("150 步后的验证 loss")
+ax[1].set_title("「最终 loss vs 学习率」：U 形曲线")
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读这张 U 形图（本章最重要的一张图）：** 左图：η ≤ 1e-3 的曲线降得慢，150 步结束时离底部还很远；3e-3～2e-2 几条曲线挤在一起，快速降到 0.9 附近；5e-2、0.1 明显落后；η = 0.2 在第 10 步之后训练 loss 最高到 3.78（比初始的 3.65 还高），最后验证 loss 3.27，几乎什么都没学会；0.5 和 1.0 的 loss 一度到 17.9 和 67.1，冲出画框。右图：U 形的底部在 **η\* = 1e-2**（验证 0.895），**3e-3～2e-2 都在最优值 5% 以内**（好区间跨 0.8 个数量级）。1.3 节量到的种子误差棒（0.895～0.926）比 3e-3 和 1e-2 之间的差（0.027）还大：在好区间里，「谁最优」本身就落在噪声里。从 0.1 开始明显变差（1.29），0.2 起失稳。
+
+**关于「最优学习率在发散边界的 1/3～1/2」这条经验**：这是一个流传很广的说法（未核对出处）。在这个玩具上，最优 η\* = 1e-2，最小的失稳学习率是 0.2，比值约 **1/20**，不是 1/3～1/2；即使把「明显变差」的 0.1（验证 1.29）当边界，比值也是 1/10。可能的原因：网格很粗（0.1 和 0.2 之间没有点）；梯度裁剪推迟了发散；训练只有 150 步，cosine 把后期学习率降到 0.1η，大学习率在后期被「救回来」一部分；以及这个任务本身的好区间很宽。所以别把它当定律；它真正有用的部分是：**最优点往往离发散边界不远，扫描要一直扫到看见发散为止**，否则你不知道自己是不是还在 U 形的左半边。
+
+三条实用结论：
+
+1. **U 形底部是平的**。在好区间里，差别和种子噪声同量级，没必要把学习率抠到第二位有效数字；但出了好区间（尤其是右侧），loss 迅速变差。宁可偏左（略小），不要偏右：左侧是「慢一点」，右侧是「随时会炸」。
+2. **左侧的「太小」和训练长度有关**。1e-4 只是 150 步没走完；训练更久，它的最终 loss 会继续下降，U 形的左臂会往下压。所以**扫描时的训练长度要接近真实训练**（或至少用真实训练的同一种调度、按比例缩短），不然会系统性偏向大学习率。
+3. **右侧的失稳不一定是 NaN**。这里 η = 0.2 没有 NaN，loss 只是回到 ln V 附近趴着不动（模型「忘光了」），这在真实训练里同样常见：loss 不降但也不报错，比 NaN 更难发现。判断失稳要看曲线，不能只看有没有 NaN。
+
+> 面试时怎么说：「学习率按对数网格扫，先粗后细，一直扫到看见发散；看验证 loss 的 U 形，取底部偏左一点的位置；扫描用的训练长度和调度要贴近正式训练，否则会偏向大学习率。」
+
+---
+## 3 LR range test：一次训练读出好学习率
+
+### 3.1 方法
+
+网格扫描要训练十几次。Leslie Smith 在 *Cyclical Learning Rates for Training Neural Networks*（arXiv 1506.01186）里给了一个只训一次的办法，原文的说法是用「在几个 epoch 里线性增大学习率」的一次训练来估计学习率的「合理上下界」，这就是 **LR range test**。fast.ai 的 `lr_find` 把它普及了，常见实现是让学习率**按指数增长**（在 log 轴上均匀扫过），记录每步 loss，loss 暴涨后就停。
+
+公式：第 $s$ 步（共 $S$ 步）的学习率
+
+$$\eta_s=\eta_{\min}\left(\frac{\eta_{\max}}{\eta_{\min}}\right)^{s/(S-1)}$$
+
+**怎么读**：把平滑后的 loss 对 $\log\eta$ 作图，曲线通常是「平 → 陡降 → 最低点 → 暴涨」。
+
+- 不要选**最低点**：最低点附近已经快不稳了，而且最低点的 loss 包含了「前面所有步累积的训练进度」。
+- 常用的选法是**下降最陡处**（$d\,\mathrm{loss}/d\log\eta$ 最负的位置），或者「最低点 ÷ 10」（fast.ai 社区的常见经验，未核对出处）。
+
+##CODE
+RT_STEPS, RT_LO, RT_HI = 150, 1e-5, 1.0
+rt_lr = lambda s: RT_LO * (RT_HI / RT_LO) ** (s / (RT_STEPS - 1))
+rt = train(1.0, steps=RT_STEPS, lr_fn=rt_lr)                  # lr_fn 覆盖调度：每步按指数增长
+rt_lrs = np.array(rt["lr"]); rt_sm = ema(rt["loss"], 0.9)
+slope = np.gradient(rt_sm, np.log10(rt_lrs))                 # d loss / d log10(η)
+i_steep = int(np.argmin(slope[5:-5])) + 5                      # 两头各去掉 5 步（EMA 刚启动和末尾的边界效应）
+i_min = int(np.argmin(rt_sm))
+lr_steep, lr_min = rt_lrs[i_steep], rt_lrs[i_min]
+print(f"LR range test（{RT_STEPS} 步，η 从 {RT_LO:g} 指数增长到 {RT_HI:g}）")
+print(f"  下降最陡处 η = {lr_steep:.2e}（斜率 {slope[i_steep]:.2f} / 每个数量级）")
+print(f"  平滑 loss 最低点 η = {lr_min:.2e}，最低点 ÷ 10 = {lr_min / 10:.2e}")
+print(f"  对照：2.2 节网格扫描的最优 η* = {best_lr:.0e}，好区间 {min(good):.0e} ～ {max(good):.0e}")
+print(f"  网格上「下降最陡处」对应的验证 loss ≈ 插值 {np.interp(np.log10(lr_steep), np.log10(LRS), [grid[l]['val'] for l in LRS]):.3f}")
+
+##CODE
+fig, ax = plt.subplots(figsize=(10.5, 4.3))
+ax.plot(rt_lrs, rt["loss"], color="#b8c4e0", lw=1, label="每步的训练 loss（原始）")
+ax.plot(rt_lrs, rt_sm, color="#1d2bd8", lw=2.4, label="EMA 平滑（β = 0.9）")
+ax.axvspan(min(good) / 1.1, max(good) * 1.1, color="#0b8a64", alpha=.10, label="网格扫描的好区间（2.2 节）")
+ax.axvline(best_lr, color="#0b8a64", ls="--", lw=1.5)
+ax.text(best_lr * 1.08, 3.55, f"网格最优 {best_lr:g}", color="#0b8a64", fontsize=9)
+ax.plot(lr_steep, rt_sm[i_steep], "o", color="#d9480f", ms=10, zorder=5)
+ax.annotate(f"下降最陡处\nη = {lr_steep:.1e}  ← 推荐", (lr_steep, rt_sm[i_steep]), xytext=(lr_steep / 25, rt_sm[i_steep] - 0.55),
+            arrowprops=dict(arrowstyle="->", color="#d9480f"), color="#d9480f", fontsize=10)
+ax.plot(lr_min, rt_sm[i_min], "v", color="#b5257f", ms=10, zorder=5)
+ax.annotate(f"最低点 η = {lr_min:.1e}\n（别选它：再往右就炸）", (lr_min, rt_sm[i_min]), xytext=(lr_min * 1.8, 0.75),
+            arrowprops=dict(arrowstyle="->", color="#b5257f"), color="#b5257f", fontsize=9)
+ax.annotate("η 太小：\nloss 几乎不动", (2e-5, rt_sm[10]), xytext=(1.3e-5, 2.6), fontsize=9)
+ax.annotate("η 太大：loss 回升、暴涨", (rt_lrs[-12], rt_sm[-12]), xytext=(0.012, 3.3), fontsize=9, arrowprops=dict(arrowstyle="->", color="gray"))
+ax.set_xscale("log"); ax.set_ylim(0.6, 3.9); ax.set_xlabel("这一步的学习率 η（对数轴；横轴同时也是训练步）"); ax.set_ylabel("训练 loss")
+ax.set_title("LR range test：一次训练，学习率从 1e-5 指数涨到 1"); ax.legend(loc="lower left", fontsize=9)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 平滑曲线在 1e-4 之前几乎是平的（学习率太小，什么都没学）；1e-3～1e-2 陡降；**下降最陡处 η = 6.6e-3**，落在网格扫描的好区间（3e-3～2e-2）里，离网格最优 1e-2 只差 1.5 倍，网格上这个学习率的验证 loss 插值约 0.904（最优 0.895）。**平滑 loss 的最低点在 2.3e-2**，恰好在好区间的右端，再往右 loss 缓慢回升、0.2 以后暴涨。「最低点 ÷ 10」给出 2.3e-3，比好区间左端略小，偏保守。一次 150 步的训练，得到了和 11 次训练的网格扫描基本一致的结论。（动画第 8 步在一个小 MLP 上做了同样的事，那里最陡处就偏保守得多：这个经验法则依赖任务。）
+
+LR range test 的**局限**（面试常追问）：
+
+- 它测的是「训练**早期**、当前这段 loss 下」什么学习率能让 loss 降得快，不是「整个训练」的最优学习率。训练后期 loss 低了，能承受的学习率一般更小，这正是要衰减学习率的原因。
+- 结果依赖 range test 自己的步数和 batch：步数太少时曲线噪声大、最低点会右移；所以它适合用来**确定网格扫描的范围**（「在 3e-3 ～ 3e-2 之间加密扫」），而不是替代扫描。
+- 对 LLM 预训练这种「一次训练就要几天」的任务，大家更常做的是**小规模代理模型 + 网格扫描**，再按第 8 节的规律外推；range test 更常用在微调或者新任务的快速摸底。
+
+### 练习 1：从 range test 曲线自动给出建议学习率
+
+实现 `suggest_lr(lrs, losses)`：先用 `ema(losses, 0.9)` 平滑；在 $\log_{10}\eta$ 上求斜率（`np.gradient`）；**只在平滑 loss 第一次超过「最低值 × 4」之前**的区间里找、并且去掉开头 5 个点，返回斜率最负处的学习率。
+
+##CODE
+def suggest_lr(lrs, losses):
+    """lrs, losses: 一维数组（range test 每一步的学习率和 loss）。返回建议学习率（float）。"""
+    raise NotImplementedError
+
+def _test_suggest():
+    # 合成曲线：loss = 2 − tanh(2·(log10 η + 2)) 在 η = 1e-2 处下降最陡；之后加一段暴涨
+    lr = 10 ** np.linspace(-5, 0, 200)
+    x = np.log10(lr)
+    loss = 2 - np.tanh(2 * (x + 2)) + np.where(x > -0.8, (x + 0.8) * 40, 0)
+    got = suggest_lr(lr, loss)
+    assert 0.5e-2 < got < 2e-2, f"合成曲线上应在 1e-2 附近，得到 {got:.2e}"
+    got2 = suggest_lr(rt_lrs, np.array(rt["loss"]))
+    assert abs(math.log10(got2) - math.log10(lr_steep)) < 0.15, f"真实 range test 上应接近 {lr_steep:.2e}，得到 {got2:.2e}"
+exercise("range test 建议学习率", _test_suggest)
+
+##MD
+---
+## 4 Batch size 与学习率
+
+### 4.1 三条经典规则
+
+**线性缩放规则**（Goyal et al., *Accurate, Large Minibatch SGD: Training ImageNet in 1 Hour*, arXiv 1706.02677）：batch 乘以 $k$，学习率也乘以 $k$，同时配一个 warmup。直觉：SGD 下一个大 batch 的一步 ≈ $k$ 个小 batch 的 $k$ 步之和（前提是这 $k$ 步里参数变化不大）。他们用这条规则加 warmup，把 ResNet-50 的 minibatch 做到 8192 张图、精度不掉，256 张 GPU 上一小时训完（摘要原文）。
+
+**平方根缩放规则**：batch 乘以 $k$，学习率乘以 $\sqrt{k}$。Adam / RMSprop 这类自适应优化器常用这个说法。Malladi et al., *On the SDEs and Scaling Rules for Adaptive Gradient Algorithms*（arXiv 2205.10287，NeurIPS 2022）从随机微分方程近似推出了 Adam 的平方根缩放规则（论文第 5 节；论文里的完整规则还要求同时调整 $\beta_1,\beta_2,\epsilon$，具体换算以原文为准，这里只用「$\eta\propto\sqrt{B}$」这一部分）。直觉：Adam 的更新已经除以了梯度二阶矩的平方根，梯度噪声随 $1/\sqrt{B}$ 缩小，学习率跟着 $\sqrt{B}$ 放大就能保持「信号/噪声」的步长相近。
+
+**两条规则都有上限：临界 batch size**。McCandlish et al., *An Empirical Model of Large-Batch Training*（arXiv 1812.06162）定义了**梯度噪声尺度**（第 2.2 节式 2.9 的简化版）
+
+$$\mathcal{B}_{\text{simple}}=\frac{\operatorname{tr}(\Sigma)}{|G|^2}$$
+
+$G$ 是真实（全数据）梯度，$\Sigma$ 是**单样本**梯度的协方差。直觉：$\operatorname{tr}\Sigma/B$ 是 batch 梯度的噪声能量，$|G|^2$ 是信号能量；$B\approx\mathcal B$ 时两者相当。
+
+- $B\ll\mathcal B$：梯度主要是噪声，batch 翻倍 ≈ 噪声减半 ≈ 步数减半，**几乎完美加速、不浪费样本**；
+- $B\gg\mathcal B$：梯度已经很准了，再加大 batch 只是更准地朝同一个方向走一步，**步数几乎不减、样本白白多花**。
+
+论文把「达到同一 loss 需要的步数 $S$ 和样本数 $E$」的关系写成 $(S/S_{\min}-1)(E/E_{\min}-1)=1$（第 2.3 节式 2.11），临界 batch $B_{\text{crit}}=E_{\min}/S_{\min}\approx\mathcal B_{\text{noise}}$。摘要里还有两句很重要的观察：噪声尺度**随 loss 下降而增大**；模型大小主要通过「模型更好、loss 更低」来影响它。这就是为什么大模型预训练后期可以（也应该）用更大的 batch，DeepSeek-V3 就在前 469B token 里把 batch 从 3072 逐步加到 15360（V3 技术报告 4.2 节）。
+
+### 4.2 量一量我们这个任务的梯度噪声尺度
+
+论文附录 A.1 给了一个不用算单样本梯度的估计法：分别用小 batch $B_s$ 和大 batch $B_b$ 算梯度范数平方，因为 $\mathbb E|G_B|^2=|G|^2+\operatorname{tr}\Sigma/B$，两个方程解两个未知数：
+
+$$|G|^2\approx\frac{B_b|G_{B_b}|^2-B_s|G_{B_s}|^2}{B_b-B_s},\qquad \operatorname{tr}\Sigma\approx\frac{|G_{B_s}|^2-|G_{B_b}|^2}{1/B_s-1/B_b}$$
+
+下面在一次 η = 1e-2 的训练中，每隔一段停下来量一次（$B_s=4,\ B_b=64$，各重复 24 次取平均；这里一个「样本」= 一条 32 token 的序列）。
+
+##CODE
+def flat_grad(model, x):
+    model.zero_grad(set_to_none=True)
+    model(x, labels=x).loss.backward()
+    return torch.cat([p.grad.reshape(-1) for p in model.parameters() if p.grad is not None])
+
+def noise_scale(model, bs_small=4, bs_big=64, reps=24, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    gs = np.mean([flat_grad(model, get_batch(train_ids, bs_small, g)).pow(2).sum().item() for _ in range(reps)])
+    gb = np.mean([flat_grad(model, get_batch(train_ids, bs_big, g)).pow(2).sum().item() for _ in range(reps)])
+    G2 = (bs_big * gb - bs_small * gs) / (bs_big - bs_small)          # |G|^2 的无偏估计
+    S = (gs - gb) / (1 / bs_small - 1 / bs_big)                       # tr(Σ) 的无偏估计
+    return G2, S, S / G2
+
+NS_AT = [0, 10, 25, 50, 100, 199]
+ns_log = {}
+def _ns_cb(step, model):
+    if step in NS_AT:
+        ns_log[step] = noise_scale(model, seed=step)
+        model.zero_grad(set_to_none=True)
+ns_run = train(1e-2, steps=200, callback=_ns_cb)
+print(" 步数   训练loss(EMA)    |G|^2     tr(Σ)     B_simple = tr(Σ)/|G|^2（单位：条序列）")
+ns_sm = ema(ns_run["loss"])
+for s in NS_AT:
+    G2, S, B = ns_log[s]
+    print(f"{s:5d}   {ns_sm[max(s - 1, 0)] if s else ns_run['loss'][0]:8.3f}      {G2:8.4f}  {S:8.3f}   {B:8.1f}")
+
+##CODE
+fig, ax = plt.subplots(figsize=(9.5, 3.6))
+ax.plot(ns_sm, color="#3b4a6b", lw=2); ax.set_xlabel("训练步"); ax.set_ylabel("训练 loss（EMA）", color="#3b4a6b")
+ax2 = ax.twinx()
+Bs = [ns_log[s][2] for s in NS_AT]
+ax2.semilogy(NS_AT, Bs, "o-", color="#d9480f", lw=2, ms=8); ax2.set_ylabel("梯度噪声尺度 B_simple（条序列，对数轴）", color="#d9480f")
+for s, b in zip(NS_AT, Bs): ax2.annotate(f"{b:.0f}", (s, b), xytext=(4, 6), textcoords="offset points", color="#d9480f", fontsize=9)
+ax2.axhline(16, ls=":", color="gray"); ax2.text(196, 17.5, "本章默认 bs = 16", ha="right", fontsize=8, color="gray")
+ax.set_title("loss 越低，梯度噪声尺度越大（McCandlish et al. 的观察，在玩具上复现）")
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 初始化时 B_simple ≈ 5.5 条序列，前 25 步在 4～9 之间；loss 降到 1.0 左右（第 50 步）时涨到 23，第 100 步 25；到第 199 步，loss 已接近平台、学习率也衰减到 0.1η，|G|² 只剩 0.011，B_simple 跳到约 266。最后这个点要打折扣：|G|² 是两个带噪的数相减估出来的，值越小相对误差越大，只能说明「已经非常大」。趋势和 McCandlish et al. 的观察一致：**训练早期 batch 只要几条就够，越到后期，大 batch 越划算**。也就是说，本章默认的 bs = 16 在训练前段高于噪声尺度（多花了样本），在后段低于它。
+
+### 4.3 实验：换 batch size 时，学习率要不要跟着改？横轴怎么选？
+
+设定：2.2 节在 **bs = 16** 上调出了 η* = 1e-2。现在换成 bs = 4 和 bs = 64，学习率有三种选择：**不变**、**平方根缩放**（×√(B/16)）、**线性缩放**（×B/16）。所有配置看同样多的样本（2048 条序列 ≈ 6.6 万 token），所以 bs = 4 训 512 步、bs = 16 训 128 步、bs = 64 只训 32 步。cosine 调度按各自的总步数走完。
+
+然后用**两种横轴**画同一批曲线：按「步数」和按「看过的 token 数」。
+
+##CODE
+BUDGET, BS_REF, LR_REF = 2048, 16, 1e-2
+bs_runs = {}
+for bs in [4, 16, 64]:
+    rules = {"不变": LR_REF} if bs == BS_REF else {"不变": LR_REF, "平方根": LR_REF * math.sqrt(bs / BS_REF), "线性": LR_REF * bs / BS_REF}
+    for name, lr in rules.items():
+        bs_runs[(bs, name)] = (lr, train(lr, steps=BUDGET // bs, bs=bs))
+print(" bs   规则     η        步数   最终验证 loss")
+for (bs, name), (lr, h) in bs_runs.items():
+    print(f"{bs:3d}   {name:4s}  {lr:8.2e}  {len(h['loss']):5d}   {h['val']:.3f}")
+
+##CODE
+fig, ax = plt.subplots(1, 3, figsize=(14, 4.2), gridspec_kw={"width_ratios": [1.15, 1.15, .9]})
+bcol = {4: "#1d2bd8", 16: "#3b4a6b", 64: "#d9480f"}
+lsty = {"不变": "-", "平方根": "--", "线性": ":"}
+for (bs, name), (lr, h) in bs_runs.items():
+    y = ema(h["loss"], 0.9 if bs > 4 else 0.97)
+    steps_ax = np.arange(1, len(y) + 1); tok_ax = steps_ax * bs * SEQ
+    lab = f"bs={bs}，η {name}（{lr:.1e}）" if bs != BS_REF else f"bs={bs}（参考，η=1e-2）"
+    for a, xs in zip(ax[:2], [steps_ax, tok_ax]):
+        a.plot(xs, y, lsty[name], color=bcol[bs], lw=2 if name == "不变" else 1.6, label=lab)
+ax[0].set_xlabel("训练步（参数更新次数）"); ax[0].set_title("横轴 = 步数：大 batch 「看起来」最好")
+ax[0].set_xlim(0, 140); ax[0].annotate("同一步数下 bs=64 最低", (31, 1.3), xytext=(45, 2.3), fontsize=9, color="#d9480f", arrowprops=dict(arrowstyle="->", color="#d9480f"))
+ax[0].text(138, 2.85, "（bs=4 的 512 步只画了前 140 步）", ha="right", fontsize=8, color="gray")
+ax[1].set_xlabel("看过的 token 数"); ax[1].set_title("横轴 = token 数：同样的数据，谁更省？")
+for a in ax[:2]:
+    a.set_ylim(0.7, 3.0); a.set_ylabel("训练 loss（EMA）")
+ax[1].legend(fontsize=8, loc="upper right")
+labels = [f"{bs}\n{name}" for (bs, name) in bs_runs]; vals = [h["val"] for _, (_, h) in bs_runs.items()]
+bars = ax[2].bar(range(len(vals)), vals, color=[bcol[bs] for (bs, _) in bs_runs], alpha=.85)
+for b, v in zip(bars, vals): ax[2].text(b.get_x() + b.get_width() / 2, v + 0.02, f"{v:.2f}", ha="center", fontsize=8)
+ax[2].set_xticks(range(len(vals))); ax[2].set_xticklabels(labels, fontsize=8); ax[2].set_ylim(0.6, max(vals) + 0.25)
+ax[2].set_ylabel("最终验证 loss"); ax[2].set_title("同样 6.6 万 token 的最终结果")
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 左图按步数：同一步数下 bs = 64 的 loss 最低（每步看的数据多、梯度更准），bs = 4 最慢；只看这张图会得出「batch 越大越好」。中图按 token 数：bs = 4 的三条曲线和 bs = 16 几乎重合，**bs = 64 落在最后**：同样 6.6 万 token，它只做了 32 次更新。右图：bs = 4 的三种 lr 规则在 0.886～0.910，和 bs = 16 的 0.904 相差都在种子噪声以内（1.3 节的极差约 0.03）；bs = 64 最好的反而是「lr 不变」（1.132），平方根缩放（1.369）和线性缩放（1.582）**更差**。和 4.2 节对得上：训练前段的梯度噪声尺度只有个位数到二十来条序列（bs = 64 只训 32 步，正好整段都处在这个阶段），bs = 64 远超临界 batch，加大 batch 不再能等比减少步数；而且只有 32 步、没有 warmup，放大的学习率还没发挥作用就被 cosine 衰减掉了，前几步还更容易走过头。所以缩放规则是「在临界 batch 以下、步数足够、有 warmup」时的近似，不是无条件成立的定律。bs = 4 一侧三种规则差别都在噪声里，说明小 batch 区域对学习率的容忍度很宽。
+
+**横轴选错会得出什么错误结论？** 只看左图（按步数），你会说「batch 越大越好」，于是把 batch 拉满。但每一步的成本和 batch 成正比：bs = 64 的一步要算 bs = 4 的 16 倍 token。**公平的比较是固定计算量（≈ 固定 token 数）**，或者固定墙钟时间。规则：
+
+- 比较**样本效率 / 算力效率**（做 scaling、选 batch）：横轴用 token 数（或 FLOPs）。
+- 比较**墙钟时间**（集群上 batch 大可以并行）：横轴用时间。大 batch 的价值在于**并行**：只要 $B\lesssim B_{\text{crit}}$，加大 batch 几乎不多花样本，却能把步数（墙钟）砍下来。
+- 只有在比较「同一 batch 下的不同 lr / 调度」时，按步数画才没问题。
+
+> 面试时怎么说：「batch 和学习率要一起调。SGD 常用线性缩放 + warmup，Adam 常用平方根缩放，但两者都只在临界 batch size 以下近似成立；临界 batch 可以用梯度噪声尺度 tr(Σ)/|G|² 估，它随训练 loss 降低而变大，所以后期可以加大 batch。比较不同 batch 时横轴一定用 token 数或算力，而不是步数。」
+
+---
+## 5 梯度累积 = 大 batch，以及一个真实的坑
+
+梯度累积在数学上等价于大 batch（证明见 `distributed-inference-tutorial` 第 1 章 1.5 节），这里不重讲，只演示一个**很多人（包括一些框架）踩过的坑**。
+
+常见写法：每个 micro-batch 算一个 **token 平均**的 loss，除以累积步数 $K$ 再 `backward()`，等于对 $K$ 个 micro-batch 的平均 loss 取了平均：
+
+$$\mathcal L_{\text{常见}}=\frac1K\sum_{i=1}^K\frac{1}{n_i}\sum_{t\in\text{mb}_i}\ell_t
+\qquad\text{vs.}\qquad
+\mathcal L_{\text{全 batch}}=\frac{1}{\sum_i n_i}\sum_{i=1}^K\sum_{t\in\text{mb}_i}\ell_t$$
+
+当每个 micro-batch 里参与 loss 的 token 数 $n_i$ 一样时（预训练 packing，每条都满长度），两者相同。**但 SFT 只对 assistant 回答算 loss、序列有长有短、有 padding**，$n_i$ 不同，常见写法就会给「token 少的 micro-batch」里的每个 token 更大的权重，结果既不等于全 batch，也会随累积步数 $K$ 改变（DDP 多卡之间也是同一个问题：每张卡先在自己的 token 上平均）。正确写法是按 token 加权：$\mathcal L=\sum_i \frac{n_i}{\sum_j n_j}\,\bar\ell_i$。
+
+下面构造两个 micro-batch：A 里每条有 30 个 token 参与 loss（长回答），B 里每条只有 6 个（短回答，其余位置 label = −100）。
+
+##CODE
+model = make_model(0)
+g = torch.Generator().manual_seed(7)
+xA, xB = get_batch(train_ids, 4, g), get_batch(train_ids, 4, g)
+yA, yB = xA.clone(), xB.clone()
+yB[:, 7:] = -100                    # B 的每条只保留前 7 个位置的 label → 右移一位后每条 6 个 token 参与 loss
+nA, nB = (yA[:, 1:] != -100).sum().item(), (yB[:, 1:] != -100).sum().item()
+
+def grads_of(loss_fn):
+    model.zero_grad(set_to_none=True); loss_fn().backward()
+    return torch.cat([p.grad.reshape(-1).clone() for p in model.parameters()])
+
+g_full = grads_of(lambda: model(torch.cat([xA, xB]), labels=torch.cat([yA, yB])).loss)   # 一次性的大 batch（token 平均）
+lA = lambda: model(xA, labels=yA).loss                                                    # micro-batch 内的 token 平均
+lB = lambda: model(xB, labels=yB).loss
+g_naive = grads_of(lambda: lA() / 2 + lB() / 2)                                           # 常见写法：每个 micro 平均后 ÷K
+g_nodiv = grads_of(lambda: lA() + lB())                                                   # 忘了 ÷K
+g_tok = grads_of(lambda: lA() * nA / (nA + nB) + lB() * nB / (nA + nB))                   # 按 token 数加权
+rel = lambda gg: ((gg - g_full).norm() / g_full.norm()).item()
+print(f"micro-batch A 参与 loss 的 token 数 n_A = {nA}，B 的 n_B = {nB}")
+print(f"常见写法（各自平均后 ÷K）  相对误差 {rel(g_naive):.3f}")
+print(f"忘了 ÷K                     相对误差 {rel(g_nodiv):.3f}")
+check("按 token 加权的累积 = 全 batch 梯度", g_tok, g_full)
+
+##CODE
+fig, ax = plt.subplots(1, 2, figsize=(10.5, 3.3))
+names = ["全 batch\n（参考）", "按 token\n加权", "各自平均\n后 ÷K", "忘了 ÷K"]
+w_full = [1 / (nA + nB)] * 2; w_tok = w_full; w_naive = [1 / (2 * nA), 1 / (2 * nB)]; w_nodiv = [1 / nA, 1 / nB]
+W = np.array([w_full, w_tok, w_naive, w_nodiv]) * (nA + nB)
+xs = np.arange(4)
+ax[0].bar(xs - .18, W[:, 0], .36, color="#1d2bd8", label=f"A 中每个 token（n_A={nA}）")
+ax[0].bar(xs + .18, W[:, 1], .36, color="#d9480f", label=f"B 中每个 token（n_B={nB}）")
+ax[0].axhline(1, ls=":", color="gray"); ax[0].set_xticks(xs); ax[0].set_xticklabels(names, fontsize=9)
+ax[0].set_ylabel("每个 token 在 loss 里的权重\n（以 1/总token数 为单位）"); ax[0].legend(fontsize=8); ax[0].set_title("每个 token 被算了多少分量")
+errs = [0, rel(g_tok), rel(g_naive), rel(g_nodiv)]
+ax[1].bar(xs, errs, color=["#0b8a64", "#0b8a64", "#d9480f", "#c0392b"])
+for x, e in zip(xs, errs): ax[1].text(x, e + 0.02, f"{e:.3f}", ha="center", fontsize=9)
+ax[1].set_xticks(xs); ax[1].set_xticklabels(names, fontsize=9); ax[1].set_ylabel("‖g − g_全batch‖ / ‖g_全batch‖"); ax[1].set_title("梯度和全 batch 的相对误差")
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** n_A = 124、n_B = 24。左图：常见写法给 B 里每个 token 的权重是 A 里的 124/24 ≈ 5.2 倍；全 batch 下两者应该一样。右图：常见写法的梯度和全 batch 的相对误差是 **0.92**，已经不是同一个梯度了；忘了 ÷K 时是 2.22。按 token 数加权和全 batch 梯度逐元素一致（最大误差 2e-8）。
+
+工程上的正确做法：先数清楚这一次**更新**（所有 micro-batch、所有卡）里参与 loss 的总 token 数 $N$，每个 micro-batch 用 `reduction="sum"` 求和后除以 $N$ 再 `backward()`；多卡时 $N$ 要先 all-reduce 求全局总数。另外「忘了 ÷K」在加了梯度裁剪时会被裁剪部分掩盖（方向没错，只是范数大了 K 倍），所以**更难发现**：grad norm 曲线整体抬高 K 倍是它的特征。
+
+### 练习 2：token 加权的累积系数
+
+实现 `accum_coeffs(n_tokens)`：输入每个 micro-batch 参与 loss 的 token 数列表，返回每个 micro-batch 的「token 平均 loss」应乘的系数，使 $\sum_i c_i\bar\ell_i$ 等于全 batch 的 token 平均 loss。
+
+##CODE
+def accum_coeffs(n_tokens):
+    """n_tokens: list[int]，每个 micro-batch 参与 loss 的 token 数。返回 list[float]，同长度。"""
+    raise NotImplementedError
+
+def _test_accum():
+    c = accum_coeffs([nA, nB])
+    gg = grads_of(lambda: lA() * c[0] + lB() * c[1])
+    assert torch.allclose(gg, g_full, atol=1e-6), "和全 batch 梯度对不上"
+    c3 = accum_coeffs([10, 10, 10])
+    assert np.allclose(c3, [1 / 3] * 3), "token 数相同时应该退化成 1/K"
+    rng = np.random.default_rng(0); n = rng.integers(1, 50, 6); lbar = rng.random(6)
+    assert abs(sum(ci * li for ci, li in zip(accum_coeffs(list(n)), lbar)) - (n * lbar).sum() / n.sum()) < 1e-12
+exercise("token 加权的梯度累积", _test_accum)
+
+##MD
+---
+## 6 梯度裁剪
+
+### 6.1 公式与实现
+
+`torch.nn.utils.clip_grad_norm_(params, max_norm)` 做的是**全局范数裁剪**：把所有参数的梯度拼成一个长向量 $g$，
+
+$$\|g\|=\sqrt{\sum_{p}\|g_p\|_2^2},\qquad g\leftarrow g\cdot\min\!\left(1,\ \frac{c}{\|g\|+10^{-6}}\right)$$
+
+只缩放、不改方向；所有参数共用一个系数。本机 PyTorch 源码（`torch/nn/utils/clip_grad.py` 的 `_clip_grads_with_norm_`）就是 `clip_coef = max_norm / (total_norm + 1e-6)`，再 `clamp(max=1.0)`，**函数返回裁剪前的 total_norm**。
+
+另一种是 `clip_grad_value_`（逐元素截断到 $[-c, c]$），会改变方向，LLM 里很少用。
+
+##CODE
+def my_clip_grad_norm_(params, max_norm):
+    params = [p for p in params if p.grad is not None]
+    total = torch.sqrt(sum(p.grad.detach().pow(2).sum() for p in params))   # 全局 L2 范数
+    coef = torch.clamp(max_norm / (total + 1e-6), max=1.0)                   # 只缩小，不放大
+    for p in params:
+        p.grad.mul_(coef)
+    return total                                                              # 和官方一样：返回裁剪前范数
+
+mA, mB = make_model(3), make_model(3)
+x = get_batch(train_ids, 8, torch.Generator().manual_seed(3))
+for m in (mA, mB): (5 * m(x, labels=x).loss).backward()                    # ×5 让范数明显大于 1
+n_mine = my_clip_grad_norm_(mA.parameters(), 1.0)
+n_ref = torch.nn.utils.clip_grad_norm_(mB.parameters(), 1.0)
+check("裁剪前的总范数", n_mine, n_ref)
+check("裁剪后的梯度", torch.cat([p.grad.reshape(-1) for p in mA.parameters()]), torch.cat([p.grad.reshape(-1) for p in mB.parameters()]))
+print(f"裁剪前 ‖g‖ = {n_ref:.3f}，裁剪后 ‖g‖ = {torch.sqrt(sum(p.grad.pow(2).sum() for p in mB.parameters())):.4f}")
+
+##MD
+### 6.2 为什么 LLM 几乎都设 1.0
+
+核对过的原文配置：
+
+| 模型 | 梯度裁剪 | 同时的其他设置 | 出处 |
+|---|---|---|---|
+| Llama 2 | 1.0 | AdamW β=(0.9, 0.95)、eps 1e-5、wd 0.1、cosine 到峰值 10%、warmup 2000 步 | arXiv 2307.09288 §2.2 |
+| DeepSeek LLM 7B/67B | 1.0 | AdamW β=(0.9, 0.95)、wd 0.1、warmup 2000 步、多段阶梯调度 | arXiv 2401.02954 §2.3 |
+| DeepSeek-V3 | 1.0 | AdamW β=(0.9, 0.95)、wd 0.1、峰值 2.2e-4 | arXiv 2412.19437 §4.2 |
+| MiniMind 官方 `train_pretrain.py` | 1.0（`--grad_clip`） | AdamW PyTorch 默认 | minimind-tutorial 第 2 章 2.4 节 |
+
+为什么是 1.0 而不是别的数？没有一篇论文证明 1.0 最优，它更像一个被反复验证过的「安全默认」。理解它要抓住三点：
+
+1. **裁剪的目标是挡住少数异常步，而不是天天裁**。正常训练里 grad norm 大部分时间在一个稳定区间（大模型稳定后常常低于 1），只有坏 batch、数值问题时才会冲到几十几百。阈值设在「正常区间的上沿」附近，平时不起作用，出事时把更新拉回正常尺度。
+2. **对 Adam 来说，裁剪保护的是二阶矩 $v$**。Adam 的更新是 $\hat m/\sqrt{\hat v}$，一个 100 倍的梯度不会让当步更新变大 100 倍（会被 $\sqrt v$ 部分抵消），但它会把 $v$ 抬高上千倍，$\beta_2=0.999$ 时要上千步才衰减回来，这段时间**有效学习率被压得极低**，训练「卡住」。这一点下面的实验会直接看到。
+3. 训练早期（以及小模型、大学习率）grad norm 常常大于 1，这时 1.0 相当于每步都在裁剪，效果接近「归一化梯度」，配合 warmup 反而更稳。我们的玩具也是这样：前二十来步 grad norm 多在 1 以上，之后正常步大多在 0.3～1 之间（中位数约 0.7），裁剪只偶尔起作用（下图下左）。
+
+### 6.3 实验：注入坏 batch，看有无裁剪的差别
+
+在 η = 1e-2 的训练中，第 80、81、82 步换成「坏 batch」：内容是随机 token（标签全乱），并且把它的 loss 放大 K = 30 倍，模拟梯度比平时大几十倍的异常 batch（真实里可能来自脏数据、超长重复片段、某种数值溢出）。两次训练除了 `clip` 之外完全相同（同种子、同数据、同坏 batch）。
+
+##CODE
+X_BAD = torch.randint(3, V, (16, SEQ), generator=torch.Generator().manual_seed(99))
+INJ = {s: (X_BAD, 30.0) for s in [80, 81, 82]}
+clip_runs = {"无裁剪": train(1e-2, steps=200, clip=None, inject=INJ), "裁剪 c = 1.0": train(1e-2, steps=200, clip=1.0, inject=INJ)}
+for name, h in clip_runs.items():
+    L, G = np.array(h["loss"]), np.array(h["gnorm"])
+    print(f"{name:10s} 注入前 10 步 loss {L[70:80].mean():.3f}  注入后第 10～20 步 {L[92:102].mean():.3f}  最后 10 步 {L[-10:].mean():.3f}"
+          f"  验证 loss {h['val']:.3f}  |  注入步 grad norm {np.round(G[80:83], 1)}  正常步中位数 {np.median(G[:80]):.2f}")
+
+##CODE
+fig = plt.figure(figsize=(13.5, 6.2))
+gs = fig.add_gridspec(2, 2, width_ratios=[1.6, 1], height_ratios=[1.25, 1], hspace=.35, wspace=.25)
+a0, a1, a2 = fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[1, 0]), fig.add_subplot(gs[:, 1])
+ccol = {"无裁剪": "#c0392b", "裁剪 c = 1.0": "#1d2bd8"}
+for name, h in clip_runs.items():
+    L = np.array(h["loss"]); mask = np.ones(len(L), bool); mask[80:83] = False
+    xs = np.arange(len(L))
+    a0.plot(xs[mask], ema(L[mask], 0.8), color=ccol[name], lw=2, label=name)
+    a1.semilogy(xs, h["gnorm"], color=ccol[name], lw=1.3, label=f"{name}：裁剪前 ‖g‖")
+for a in (a0, a1): a.axvspan(79.5, 82.5, color="#f2b84b", alpha=.35)
+a0.text(83, 2.75, "← 第 80～82 步：坏 batch\n（随机 token，loss ×30）", fontsize=9)
+a0.set_ylim(0.6, 3.2); a0.set_ylabel("正常 batch 的训练 loss（EMA）"); a0.legend(fontsize=9, loc="upper right")
+a0.set_title("同一个坏 batch：有裁剪只抖一下，无裁剪要很久才恢复")
+a1.axhline(1.0, ls="--", color="#0b8a64"); a1.text(199, 1.15, "裁剪阈值 c = 1.0", ha="right", color="#0b8a64", fontsize=9)
+g_bad = clip_runs["裁剪 c = 1.0"]["gnorm"][81]
+a1.annotate(f"‖g‖ ≈ {g_bad:.0f}：平时的几十倍", (81, g_bad), xytext=(110, g_bad / 1.8), arrowprops=dict(arrowstyle="->"), fontsize=9)
+a1.set_xlabel("训练步"); a1.set_ylabel("grad norm（对数轴）"); a1.legend(fontsize=8, loc="center right")
+for lr, c in [(1e-2, "#0b8a64"), (1e-1, "#b7791f"), (2e-1, "#d9480f"), (1.0, "#c0392b")]:
+    a2.semilogy(grid[lr]["gnorm"], color=c, lw=1.3, label=f"η = {lr:g}（验证 loss {grid[lr]['val']:.2f}）")
+a2.axhline(1.0, ls="--", color="gray"); a2.set_xlabel("训练步"); a2.set_ylabel("裁剪前 grad norm（对数轴）")
+a2.set_title("2.2 节扫描里的 grad norm：\n大 η 先冲高；模型退化后反而变小"); a2.legend(fontsize=8)
+plt.show()
+
+##MD
+**怎么读：** 上左：第 80 步之前两次训练的 loss 几乎一样（都在 0.88 左右）。坏 batch 进来以后，**有裁剪**的那次 loss 只鼓起一个小包（EMA 最高约 1.3），注入后第 10～20 步平均 0.916，最后 10 步 0.840、验证 0.884，和没出事差不多（2.2 节同学习率的验证 0.895）；**无裁剪**的那次 loss 冲出画框，注入后第 10～20 步平均 3.19（接近 ln V，相当于「忘光了」），到第 200 步也只恢复到 1.55，验证 1.58。下左：坏 batch 的 grad norm 约 100，是正常步（中位数约 0.7）的一百多倍；有裁剪时这一步的更新被缩到范数 1，而且**不论坏 batch 的梯度是 30 倍还是 300 倍，裁剪后的更新都一样**（只保留方向）。右：扫描里 η = 1 的 grad norm 一直在 10～40 的高位；但 η = 0.1 和 0.2 在前几步冲高之后，grad norm 反而**低于** η = 0.01，因为模型已经退化到接近「瞎猜」的状态，停在平坦区，梯度很小。所以 grad norm 小不等于健康，必须和 loss 一起看。
+
+**「裁剪前的 grad norm」为什么是最有用的监控量之一**：
+
+- 它对坏 batch、学习率过大、数值问题都敏感，而且通常**比 loss 更早报警**：loss 是平均出来的，几个坏 token 不一定在 loss 上显形，但会在梯度上显形。
+- 正常的形状：开始较大（甚至几十）→ 快速降到一个平台 → 后期缓慢变化。危险信号：(1) 孤立尖峰（坏 batch，去查那一步的数据）；(2) 平台整体缓慢抬升（学习率相对偏大、或者某层在发散，第 9 章按层看）；(3) 突然整体下移很多倍（梯度累积 / loss 缩放写错，或者大部分参数被冻结了）。
+- 记录时一定记**裁剪前**的值（`clip_grad_norm_` 的返回值），裁剪后的值永远 ≤ c，什么也看不出来。用了 fp16 + GradScaler 时，要先 `scaler.unscale_(optimizer)` 再裁剪和记录（minimind-tutorial 0.6 节）。
+
+> 面试时怎么说：「LLM 基本都用全局范数裁剪 1.0（Llama 2、DeepSeek-V3 原文都是）。它的作用主要是挡住少数异常步：对 Adam 来说，一个巨大的梯度会把二阶矩抬得很高，之后很久有效学习率都被压低；裁剪后更新与那个 batch 梯度的大小无关。我会把裁剪前的 grad norm 和 loss 一起画，孤立尖峰查数据，整体抬升降学习率。」
+
+---
+## 7 Weight decay 与 dropout 怎么调
+
+这两个的原理在第 4 章（Dropout）和第 5 章（AdamW 的解耦 weight decay）讲过，这里只讲「怎么调」，以及预训练和微调为什么不一样。
+
+| | 预训练（数据 ≫ 参数，每条数据基本只看一遍） | 微调（数据少，会多个 epoch） |
+|---|---|---|
+| **dropout** | 现代 LLM 预训练基本设 0（MiniMind `toy_config` / 官方默认也是 `dropout=0.0`）。数据只过一遍，几乎不存在过拟合，dropout 只会减慢收敛。 | 小数据、多 epoch 时可以考虑 0.05～0.1；LoRA 自带的 `lora_dropout` 是常调项（第 7 章）。 |
+| **weight decay** | AdamW 下 0.1 是主流（Llama 2、DeepSeek LLM、DeepSeek-V3 原文都是 0.1）。它在预训练里的作用更像「控制参数范数、稳定训练」而不是防过拟合。 | 常用 0 或很小的值（0～0.01，未核对的经验值），全参微调时太大的 wd 会把权重往 0 拉，偏离预训练解。 |
+| **调参优先级** | 低：先用 0.1 / 0 的默认，学习率和 batch 定了以后再扫 {0, 0.01, 0.1} | 中：数据少时和 epoch 数、早停一起看验证集 |
+
+两个容易忽略的细节：
+
+1. **AdamW 的 weight decay 实际效果 ∝ η × wd**（PyTorch 的实现是每步 $\theta\leftarrow\theta-\eta\lambda\theta$，第 5 章）。所以改了学习率，weight decay 的「实际强度」也变了。调参时把 wd 当成和 lr 有交互的超参，别在 lr 扫完后再单独扫 wd 然后又改 lr。
+2. **哪些参数不加 decay**：常见做法是 LayerNorm/RMSNorm 的 weight、bias 不加 decay（第 1 章），embedding 各家做法不一。MiniMind 官方直接 `AdamW(model.parameters())`，所有参数一起 decay（wd = PyTorch 默认 0.01）。
+
+---
+## 8 从小规模搬到大规模
+
+调参最贵的地方在于：**大模型上没法扫**。实践里都是「小模型上扫 → 找规律 → 外推」。
+
+### 8.1 经验规则（标准参数化下）
+
+- **模型变宽，最优学习率变小**。标准参数化（SP，就是普通的 `nn.Linear` + 固定 std 初始化）下，宽度翻倍，Adam 的最优学习率大致变小（muP 论文的核心动机就是 SP 下最优学习率随宽度漂移）。Llama 2 7B/13B 用 3e-4、34B/70B 用 1.5e-4（Llama 2 表 1），DeepSeek LLM 7B 用 4.2e-4、67B 用 3.2e-4（DeepSeek LLM 表 2），都是「越大越小」。
+- **训练变长（token 变多），最优学习率略变小**；**batch 变大，最优学习率变大**（第 4 节，限于临界 batch 以下）。
+- **深度**：只加深不加宽时，残差分支的输出方差随层数累积，常配合残差缩放 / 初始化缩放（第 4 章）；学习率随深度的漂移一般比随宽度小（未核对的经验说法，不同工作结论不一）。
+
+### 8.2 muP：让最优学习率不随宽度漂移
+
+*Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer*（Yang et al., arXiv 2203.03466）提出 **muTransfer**：把模型改成 **Maximal Update Parametrization（muP）**，按宽度对初始化方差、各层学习率、输出层乘子做特定的缩放，使得「最优超参在不同宽度下基本不变」。于是可以在一个窄的代理模型上调好超参，**零样本**直接搬到宽模型。摘要里的两个例子：从 13M 参数模型迁移的超参超过了已发表的 BERT-large（350M）结果；从 40M 模型迁移的超参超过了已发表的 6.7B GPT-3 结果，调参总成本只有预训练成本的 7%。
+
+一段话记住思路：SP 下，宽度变大时每一层的更新量相对于激活的尺度会变（有的层更新过大、有的过小），所以最优 lr 会漂；muP 按宽度缩放每层的学习率和初始化，让「每一步更新对激活的相对影响」与宽度无关，最优 lr 就固定了。代价是要改模型代码（官方实现 `microsoft/mup`），而且对深度、batch、训练长度的迁移它本身不保证。
+
+### 8.3 超参 scaling law：DeepSeek LLM 的拟合
+
+DeepSeek LLM（arXiv 2401.02954）第 3.1 节在 1e17～2e19 FLOPs 的算力范围上做了大量小实验，拟合出最优 batch 和学习率随算力 $C$ 的幂律（式 1），并在 1e20 的算力上验证：
+
+$$\eta_{\text{opt}}=0.3118\cdot C^{-0.1250},\qquad B_{\text{opt}}=0.2920\cdot C^{0.3271}$$
+
+$C$ 的单位是 FLOPs（他们在 3.2 节用 $C=M\cdot D$，$M$ 是每 token 的非 embedding FLOPs，$D$ 是 token 数）；$B_{\text{opt}}$ 的单位论文 3.1 节没有写明，下面按原式直接算数值，单位不做换算。同一节还有一个和第 2 节呼应的观察：**泛化误差在一个相当宽的 batch / lr 范围内都保持稳定**（他们把「离最优 0.25% 以内」都算近似最优）。
+
+##CODE
+Cs = np.logspace(17, 24, 50)
+eta = 0.3118 * Cs ** -0.1250
+Bopt = 0.2920 * Cs ** 0.3271
+fig, ax = plt.subplots(1, 2, figsize=(11, 3.6))
+for a, y, name, col in [(ax[0], eta, "最优学习率 η_opt", "#1d2bd8"), (ax[1], Bopt, "最优 batch B_opt（按原式数值）", "#d9480f")]:
+    fit = (Cs >= 1e17) & (Cs <= 2e19)
+    a.loglog(Cs[fit], y[fit], color=col, lw=2.6, label="拟合区间 1e17～2e19 FLOPs")
+    a.loglog(Cs[Cs >= 2e19], y[Cs >= 2e19], "--", color=col, lw=1.6, label="外推")
+    for c in [1e18, 1e20, 1e22, 1e24]:
+        v = np.interp(np.log10(c), np.log10(Cs), y)
+        a.plot(c, v, "o", color=col); a.annotate(f"{v:.2e}" if v < 1 else f"{v:,.0f}", (c, v), xytext=(5, 6), textcoords="offset points", fontsize=8)
+    a.set_xlabel("算力 C（FLOPs）"); a.set_title(name); a.legend(fontsize=8)
+plt.suptitle("DeepSeek LLM §3.1 式 1：算力每涨 10 倍，η_opt × 0.75，B_opt × 2.1", y=1.03)
+plt.tight_layout(); plt.show()
+print(f"算力 ×10 时：η_opt × {10 ** -0.125:.3f}，B_opt × {10 ** 0.3271:.2f}")
+
+##MD
+**怎么用这类公式**：不要把系数直接搬到你的模型上（数据、tokenizer、架构、调度都不同，系数会变），要学的是**方法**：在 3～5 个小算力点上各做一次 lr × batch 的网格，取每个点的最优值，在 log-log 上拟合直线，外推到目标算力；再在目标附近做 1～2 个验证点。DeepSeek 自己就是这么做的，而且他们发现指数稳定、系数和数据质量有关（见原文 3.1、3.3 节的讨论）。
+
+> 面试时怎么说：「大模型上没法扫参，一般在小模型上扫、找规律外推。标准参数化下宽度越大最优 lr 越小，可以用 muP 让 lr 不随宽度漂移；DeepSeek LLM 拟合了 η_opt ∝ C^-0.125、B_opt ∝ C^0.327 的超参 scaling law，并发现近似最优区域很宽。」
+
+---
+## 9 在 8 卡 H20 上调 MiniMind 官方预训练
+
+本节的命令都**【需要 GPU，本次未运行】**。官方 `trainer/train_pretrain.py` 的默认值（来自 minimind-tutorial 第 2 章 2.4 节，读自官方仓库）：`batch_size 32`、`learning_rate 5e-4`、`accumulation_steps 8`、`max_seq_len 340`、`epochs 2`、`grad_clip 1.0`、`warmup_ratio 0.0`、`dtype bfloat16`，模型默认 768×8。
+
+### 9.1 先算全局 batch 的账
+
+##CODE
+def global_batch(bs, accum, gpus, seq=340):
+    seqs = bs * accum * gpus
+    return seqs, seqs * seq
+for name, (bs, acc, n) in {"官方默认，单卡": (32, 8, 1), "官方默认参数直接 torchrun 8 卡": (32, 8, 8), "8 卡、accumulation_steps 改成 1": (32, 1, 8)}.items():
+    s, tkn = global_batch(bs, acc, n)
+    print(f"{name:32s} 全局 batch = {bs}×{acc}×{n} = {s:5d} 条 ≈ {tkn / 1e3:6.0f}K token / 更新")
+print(f"\n8 卡直接跑：全局 batch ×8。按线性规则 lr 应 ×8 → {5e-4 * 8:.0e}；按平方根规则 ×√8 → {5e-4 * math.sqrt(8):.1e}；"
+      f"同时总更新步数 ÷8。")
+
+##MD
+**要不要改 lr？** 有三种做法，按推荐顺序：
+
+1. **最省心：保持全局 batch 不变**。8 卡时把 `--accumulation_steps` 从 8 改成 1：全局 batch 仍是 32×1×8 = 256 条，和官方单卡默认的 32×8×1 完全一样，`learning_rate 5e-4` 原样可用，墙钟时间约缩短到 1/8（加上通信开销）。这是「改并行方式不改优化问题」的原则：**换卡数时优先保持全局 batch 不变**。
+2. **想用更大的全局 batch（2048 条 ≈ 70 万 token）**：总更新步数会变成 1/8。这时按 Adam 的平方根规则先试 5e-4 × √8 ≈ 1.4e-3，并**加 warmup**（比如 `--warmup_ratio 0.02`；官方默认 0 是因为它有 QK-Norm 且 batch 较小），然后围绕它扫 {7e-4, 1.4e-3, 2.8e-3}。注意第 4 节：全局 batch 是否超过临界 batch，要看相同 token 预算下的 loss，而不是相同步数下的 loss。
+3. **想认真调**：按下面 9.2 的方案在小数据上扫一遍。
+
+### 9.2 在 `pretrain_t2t_mini` 上做 lr 扫描的具体方案
+
+```bash
+# 【需要 GPU，本次未运行】
+cd minimind/trainer
+# 0) 准备一个小的扫描子集：取 pretrain_t2t_mini.jsonl 的前 20 万行（扫描只看趋势）
+head -n 200000 ../dataset/pretrain_t2t_mini.jsonl > ../dataset/pretrain_sweep.jsonl
+# 1) 每张卡跑一个学习率（8 卡 = 8 个点并行），单卡实验，全局 batch 32×8 = 256 和官方默认一致
+#    数据路径参数的名字以你 clone 的版本为准（本教程未核对，看 train_pretrain.py 的 argparse）
+for i in 0 1 2 3 4 5 6 7; do
+  LR=$(python -c "print([1.25e-4,2.5e-4,5e-4,7e-4,1e-3,1.4e-3,2e-3,4e-3][$i])")
+  CUDA_VISIBLE_DEVICES=$i nohup python train_pretrain.py --learning_rate $LR --epochs 1 \
+       --batch_size 32 --accumulation_steps 8 > sweep_lr_$LR.log 2>&1 &
+done
+```
+
+具体看什么、怎么判断：
+
+- **每个点记三条曲线**：训练 loss、裁剪前 grad norm、学习率（官方日志里打印 loss 和 lr；grad norm 要自己在 `clip_grad_norm_` 那行接住返回值打印，见第 6 节）。
+- **画 U 形**：取每个点**同一 token 数**处（比如扫描子集跑完时）的 loss，对 log lr 作图，和本章 2.2 节一样找底部、好区间、失稳边界。扫描子集上看到的失稳边界会比完整训练略偏大（训练短），正式训练取底部偏左。
+- **8 个点并行的前提**：这些单卡实验之间不需要通信，相当于把 8 卡当成 8 台机器用，比「8 卡跑一个点」快得多。确定 lr 后再用 DDP 跑正式训练：`torchrun --nproc_per_node 8 train_pretrain.py --learning_rate <选定值> --accumulation_steps 1`（全局 batch 仍是 256）。
+- **结束条件**：如果底部在网格边缘（最好的是 4e-3 或 1.25e-4），说明没扫到底，往那一侧再扩一个点。
+- **grad norm 的健康范围**：768×8 的 bf16 训练里，grad norm 稳定后应在一个平台上缓慢变化，如果在高 lr 的点上看到平台持续抬升或出现反复尖峰，把它当成失稳边界的信号，即使 loss 还没炸。
+
+---
+## 10 调参优先级总表
+
+| 优先级 | 超参 | 怎么调 | 本章 / 相关章节 |
+|---|---|---|---|
+| 0（先于调参） | 正确性 | loss@init ≈ ln V；能过拟合一小批；固定种子可复现 | 0、1 节；第 10 章 |
+| 1 | 学习率 η | 对数网格，先粗后细，扫到看见发散；LR range test 定范围 | 2、3 节 |
+| 2 | batch size（全局） | 先按硬件定到临界 batch 附近；改 batch 时 lr 跟着缩放（Adam 先试 √）；比较时横轴用 token 数 | 4 节 |
+| 2 | 调度：warmup、衰减形状、最低 lr | 大 batch / 大 lr 必配 warmup；cosine 到峰值 10% 是常见默认 | 第 5 章 |
+| 3 | 梯度裁剪 c | 默认 1.0；监控裁剪前 grad norm，看有多大比例的步被裁 | 6 节 |
+| 3 | Adam β₂、eps | LLM 常用 β₂ = 0.95（比默认 0.999 对尖峰恢复更快）；eps 一般不动 | 第 5 章 |
+| 4 | weight decay、dropout | 预训练 wd 0.1、dropout 0；微调看验证集 | 7 节；第 7 章 |
+| 搬到大规模 | 宽度、算力变化 | 小模型扫 → 拟合 → 外推；或 muP | 8 节 |
+
+### 练习 3：用两个 batch 估计梯度噪声尺度
+
+实现 `noise_scale_from_norms(g2_small, g2_big, b_small, b_big)`：输入小 / 大 batch 梯度范数平方的期望值和两个 batch 大小，返回 `(G2, trSigma, B_simple)`（公式见 4.2 节）。测试用一个已知 $|G|^2$ 和 $\operatorname{tr}\Sigma$ 的合成例子，以及 4.2 节的真实测量。
+
+##CODE
+def noise_scale_from_norms(g2_small, g2_big, b_small, b_big):
+    """E|G_B|^2 = |G|^2 + tr(Σ)/B。返回 (|G|^2, tr(Σ), B_simple)。"""
+    raise NotImplementedError
+
+def _test_ns():
+    G2, S = 0.5, 20.0
+    out = noise_scale_from_norms(G2 + S / 4, G2 + S / 64, 4, 64)
+    assert np.allclose(out, (G2, S, S / G2)), f"合成例子应得到 {(G2, S, S / G2)}，得到 {out}"
+    torch.manual_seed(0)                                          # 真的采样一次：单样本梯度 = G + 噪声
+    d, G = 50, torch.randn(50) * 0.1
+    def batch_g2(B, reps=4000):
+        noise = torch.randn(reps, B, d).mean(1) * 1.0             # 每维方差 1 → tr(Σ) = d
+        return ((G + noise) ** 2).sum(1).mean().item()
+    est = noise_scale_from_norms(batch_g2(2), batch_g2(32), 2, 32)
+    assert abs(est[1] / d - 1) < 0.1, f"tr(Σ) 应约为 {d}，得到 {est[1]:.1f}"
+exercise("梯度噪声尺度", _test_ns)
+
+##MD
+---
+## 本章要点
+
+1. **学习率是 nuisance 超参**：比较任何别的东西之前，先给每个候选配置各自调好学习率。调参前先确认正确性：loss@init ≈ ln V、能过拟合一小批、固定种子可复现。
+2. **先量噪声再比信号**：同配置换种子的抖动（本章玩具上约 0.03）就是「差多少才算不同」的门槛。
+3. **学习率按对数网格扫，一直扫到看见发散**。U 形底部宽而平，好区间跨了约 0.8 个数量级；右侧失稳不一定是 NaN，也可能是 loss 回到 ln V 趴着不动。扫描的训练长度和调度要贴近正式训练。
+4. **LR range test** 一次训练读出范围：选下降最陡处，不选最低点；本章玩具上最陡处 6.6e-3，落在网格好区间（3e-3～2e-2）里，和网格最优 1e-2 只差 1.5 倍（但动画里的 MLP 上它偏保守得多）。它更适合定扫描范围，不能替代扫描。
+5. **batch 与 lr 一起调**：SGD 线性缩放 + warmup，Adam 常用平方根缩放，二者都只在临界 batch（梯度噪声尺度 tr Σ / |G|²）以下近似成立；噪声尺度随 loss 降低而增大。**比较不同 batch 时横轴用 token 数，不用步数。**
+6. **梯度累积的 token 级 loss 要按 token 数加权**，「每个 micro-batch 平均后 ÷K」在 SFT 这类 token 数不等的场景下有偏。
+7. **梯度裁剪 1.0 是 LLM 的标准默认**（Llama 2、DeepSeek LLM、DeepSeek-V3、MiniMind）；对 Adam 它主要保护二阶矩不被异常梯度污染。**裁剪前的 grad norm** 是和 loss 并列的第一监控量。
+8. 大规模上没法扫：小模型扫 → 拟合幂律 → 外推（DeepSeek LLM：$\eta_{\text{opt}}\propto C^{-0.125}$，$B_{\text{opt}}\propto C^{0.327}$），或者用 muP 让最优 lr 不随宽度漂移；换卡数时优先保持全局 batch 不变。
+
+---
+## 面试题（附参考答案）
+
+**Q1：你拿到一个新模型 / 新数据，调参的顺序是什么？**
+<details><summary>参考答案</summary>
+
+先保证正确性：loss@init ≈ ln V、能过拟合一个小 batch、固定种子可复现、数据和 label 对齐（第 10 章）。然后：(1) 用一个保守 baseline（AdamW、lr 3e-4 量级、裁剪 1.0、wd 0.1、cosine + 少量 warmup）跑通；(2) 量一次种子噪声；(3) 按硬件定全局 batch；(4) 对学习率做对数网格扫描（或先 LR range test 定范围），扫到看见发散；(5) 再调调度（warmup 长度、最低 lr）；(6) 最后才是 wd、dropout、β₂ 等次要超参。每一步一次只改一个变量，用验证 loss 和 grad norm 一起判断。
+</details>
+
+**Q2：什么是 scientific / nuisance / fixed 超参？学习率通常属于哪类？**
+<details><summary>参考答案</summary>
+
+出自 Google Deep Learning Tuning Playbook。scientific：这一轮实验想测量其影响的超参；nuisance：为了公平比较 scientific 超参的不同取值而必须分别调优的超参；fixed：这一轮固定不变的超参（结论只在这个取值下成立）。学习率等优化器超参因为和其他改动交互最强，通常是 nuisance：比较 5 层和 6 层，要各自用最优学习率。
+</details>
+
+**Q3：学习率扫描的 U 形曲线，左右两侧分别意味着什么？最优点怎么选？**
+<details><summary>参考答案</summary>
+
+左侧是学习率太小、在给定步数内没收敛完（与训练长度有关，训得越久左臂越低）；右侧是太大，震荡、失稳甚至发散（不一定是 NaN，也可能 loss 回到初始值附近趴着）。底部通常宽而平，好区间内差别和种子噪声同量级。选底部偏左一点：左侧代价是慢一点，右侧代价是随时可能炸；而且正式训练更长，最优 lr 往往比短扫描的最优略小。
+</details>
+
+**Q4：LR range test 怎么做、怎么读？为什么不选 loss 最低点？**
+<details><summary>参考答案</summary>
+
+一次训练中让 lr 从很小按指数增长到很大（Smith 原文是线性增长若干 epoch，fast.ai 的 lr_find 常用指数），记录每步 loss，平滑后对 log lr 作图：平 → 陡降 → 最低 → 暴涨。选下降最陡处（或最低点 ÷10）。不选最低点是因为最低点已贴近失稳边界，而且那里的 loss 含有前面所有步积累的训练进度，并不代表「这个 lr 本身最好」。局限：它反映的是训练早期的情况，结果依赖步数和 batch，更适合定网格扫描的范围。
+</details>
+
+**Q5：batch size 翻 4 倍，学习率怎么改？有什么前提？**
+<details><summary>参考答案</summary>
+
+SGD 常用线性缩放（×4）+ warmup（Goyal et al. 2017）；Adam 常用平方根缩放（×2，Malladi et al. 2022 从 SDE 近似推出，完整规则还要同时调 β、ε）。前提是 batch 仍在临界 batch size 以下：McCandlish et al. 的梯度噪声尺度 B_simple = tr(Σ)/|G|²，B 远大于它时加大 batch 几乎不减少步数，再放大 lr 也没用甚至有害。实践里改 batch 后仍应围绕规则给出的值小范围扫一下。
+</details>
+
+**Q6：比较不同 batch size 的训练效果时，横轴应该用什么？为什么？**
+<details><summary>参考答案</summary>
+
+用看过的 token 数（或 FLOPs / 墙钟时间），不要用步数。大 batch 每步算的 token 多，按步数比它天然占便宜，会得出「batch 越大越好」的错误结论。本章实验里按步数看 bs=64 最好，按 token 数看则是 bs=4/16 更省样本。只有比较同一 batch 下的不同 lr/调度时，按步数画才公平。
+</details>
+
+**Q7：梯度累积的 loss 应该怎么写？常见写法有什么问题？**
+<details><summary>参考答案</summary>
+
+常见写法是每个 micro-batch 求 token 平均 loss，再除以累积步数 K 后 backward。当各 micro-batch 参与 loss 的 token 数相同时没问题；SFT 只对回答算 loss、序列长短不一，token 数不同，这种写法会让 token 少的 micro-batch 里每个 token 权重更大，梯度既不等于全 batch，也随 K 变化。正确做法：统计这次更新（含所有卡）参与 loss 的总 token 数 N，每个 micro-batch 用 sum 求和后除以 N。多卡时 N 要 all-reduce。
+</details>
+
+**Q8：clip_grad_norm_ 具体做了什么？为什么 LLM 普遍设 1.0？**
+<details><summary>参考答案</summary>
+
+把所有参数梯度拼成一个向量求全局 L2 范数 ‖g‖，若大于阈值 c 就整体乘以 c/(‖g‖+1e-6)，只缩放不改方向，返回裁剪前的范数。Llama 2、DeepSeek LLM、DeepSeek-V3、MiniMind 都设 1.0；它是被反复验证的安全默认，不是理论最优。作用是挡住少数异常步：对 Adam，巨大梯度会让二阶矩 v 暴涨，之后很久有效学习率被压低，训练卡住；裁剪后那一步的更新与坏 batch 梯度的大小无关。
+</details>
+
+**Q9：训练中你会监控哪些量来判断超参是否合适？**
+<details><summary>参考答案</summary>
+
+训练 / 验证 loss、裁剪前 grad norm（以及被裁剪步数的比例）、当前学习率，必要时按层看 grad norm 和参数范数、更新量与参数的比值（update/param ratio）。grad norm 孤立尖峰 → 查那一步的数据；平台持续抬升 → lr 相对偏大或某层发散；整体下降很多倍 → 累积 / loss 缩放写错或参数被冻结。loss 不降但没 NaN，也可能是 lr 过大导致模型退回到「瞎猜」水平。
+</details>
+
+**Q10：小模型上调好的学习率能直接用到大模型上吗？**
+<details><summary>参考答案</summary>
+
+标准参数化下不能直接用：宽度变大时最优 lr 一般变小（Llama 2 7B/13B 用 3e-4，34B/70B 用 1.5e-4）。做法有两种：(1) 在多个小规模上扫参，拟合最优 lr、batch 随算力的幂律再外推，DeepSeek LLM 拟合出 η_opt = 0.3118·C^-0.125、B_opt = 0.2920·C^0.3271；(2) 用 muP（Tensor Programs V）重新参数化，让最优 lr 不随宽度变化，在窄模型上调好零样本迁移。
+</details>
+
+**Q11：MiniMind 官方脚本从单卡改成 8 卡 DDP，学习率要不要改？**
+<details><summary>参考答案</summary>
+
+看全局 batch。默认 batch_size 32、accumulation_steps 8，单卡全局 batch 256 条；8 卡不改参数会变成 2048 条、总步数 ÷8。最省心的做法是把 accumulation_steps 改为 1，全局 batch 保持 256，lr 5e-4 不用动。如果想用更大全局 batch，按 Adam 平方根规则先试 5e-4×√8 ≈ 1.4e-3 并加 warmup，再小范围扫，比较时横轴用 token 数。
+</details>
+
+**Q12：为什么大模型预训练常常在训练中途加大 batch？**
+<details><summary>参考答案</summary>
+
+梯度噪声尺度（临界 batch）随 loss 降低而增大（McCandlish et al.）：训练早期梯度信号强，小 batch 就够，大 batch 浪费样本；后期梯度噪声相对变大，大 batch 才能有效降噪。所以先小后大既省样本又能在后期提高并行度。DeepSeek-V3 在前 469B token 里把 batch 从 3072 逐步加到 15360。
+</details>
+
+---
+### 延伸阅读
+
+- Google Research, *Deep Learning Tuning Playbook*：github.com/google-research/tuning_playbook（网页版：developers.google.com/machine-learning/guides/deep-learning-tuning-playbook）
+- Andrej Karpathy, *A Recipe for Training Neural Networks*（2019）：karpathy.github.io/2019/04/25/recipe/
+- Smith, *Cyclical Learning Rates for Training Neural Networks*：arXiv 1506.01186
+- Goyal et al., *Accurate, Large Minibatch SGD: Training ImageNet in 1 Hour*：arXiv 1706.02677
+- McCandlish et al., *An Empirical Model of Large-Batch Training*：arXiv 1812.06162
+- Malladi et al., *On the SDEs and Scaling Rules for Adaptive Gradient Algorithms*：arXiv 2205.10287
+- Yang et al., *Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer*（muP）：arXiv 2203.03466
+- DeepSeek-AI, *DeepSeek LLM: Scaling Open-Source Language Models with Longtermism*（§3.1 超参 scaling law）：arXiv 2401.02954
+- Touvron et al., *Llama 2: Open Foundation and Fine-Tuned Chat Models*（§2.2 训练超参）：arXiv 2307.09288
+- DeepSeek-AI, *DeepSeek-V3 Technical Report*（§4.2 超参、batch 递增）：arXiv 2412.19437
+
+##CODE
+print(f"整本 notebook 运行时间：{time.time() - T0:.0f} 秒")

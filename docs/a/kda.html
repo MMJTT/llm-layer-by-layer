@@ -1,0 +1,778 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>线性注意力 → DeltaNet → KDA 动画</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700&family=Spectral:ital,wght@1,500;1,600&display=swap" rel="stylesheet">
+<style>
+/* VOICE   everyday learning: a careful textbook figure, calm and exact
+   IDEA    the figure plate of a good ML textbook, made to move: real matrices, real numbers, one step at a time
+   PICTURE the computation itself, drawn large; tensors as coloured grids whose cells carry the numbers
+   COLOUR  white (night #0d0e18), ink, ultramarine accent; Q blue, K vermilion, V green, scores berry, output amber
+   TYPE    Noto Serif SC 700 for titles, Inter + Noto Sans SC for text, Spectral italic for maths, JetBrains Mono for code
+   LAYOUT  laptop: stage left, lesson panel right; phone: title, stage, sticky controls, lesson */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf3);--ink2:light-dark(#5d5a66,#a3a2b6);
+--line:light-dark(#e2e3ea,#262940);--panel:light-dark(#f5f6fa,#131526);--accent:light-dark(#1d2bd8,#8b96ff);
+--q:light-dark(#1d2bd8,#8b96ff);--k:light-dark(#d9480f,#ff8157);--v:light-dark(#0b8a64,#3fd3a0);
+--s:light-dark(#b5257f,#f07cc4);--o:light-dark(#b7791f,#f2b84b);--x:light-dark(#3b3f4a,#c3c6d4);
+--chip:light-dark(#ffffff,#1a1c2e);--codebg:light-dark(#0f1226,#080914);--codeink:#dfe3ff}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 Inter,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;overflow-x:clip;-webkit-text-size-adjust:100%}
+a{color:var(--accent)}
+.wrap{max-width:1400px;margin:0 auto;padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+.hd{padding-top:clamp(18px,3vw,40px);padding-bottom:clamp(14px,2vw,24px);border-bottom:1px solid var(--line)}
+.hd .top{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:14px;color:var(--ink2);margin-bottom:10px}
+.hd .top a{text-decoration:none;font-weight:500}
+.hd h1{font:700 clamp(28px,4.2vw,46px)/1.1 "Noto Serif SC",serif;letter-spacing:-.01em;margin:0 0 10px;text-wrap:balance}
+.hd p{margin:0;max-width:68ch;color:var(--ink2);font-size:16px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:12px;font-size:14px;color:var(--ink2)}
+.legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.legend i{width:12px;height:12px;border-radius:3px;display:inline-block}
+.grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
+@media(min-width:1000px){.grid{grid-template-columns:minmax(0,1fr) 380px}.panel{border-left:1px solid var(--line);position:sticky;top:0;max-height:100svh;overflow:auto}}
+.stagecol{padding-top:16px}
+.fig{position:relative;min-height:300px;touch-action:manipulation}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font:500 13px/1.3 Inter,sans-serif;padding:5px 8px;border-radius:6px;opacity:0;transition:opacity .15s;white-space:nowrap;z-index:2}
+.readout{min-height:3.4em;margin:6px 0 0;padding:10px 14px;border-radius:10px;background:var(--panel);font-size:15px;line-height:1.55;color:var(--ink);overflow-wrap:anywhere}
+.readout:empty{background:transparent}
+.readout b{font-weight:600}
+.readout .m{font-family:Spectral,"Noto Serif SC",serif;font-style:italic;font-size:17px}
+.ctrl{display:flex;align-items:center;gap:8px;padding:12px 0;background:var(--bg);z-index:3}
+@media(max-width:999px){.ctrl{position:sticky;bottom:0;border-top:1px solid var(--line);padding-bottom:max(12px,env(safe-area-inset-bottom,0px))}}
+.ctrl button{flex:none;width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--chip);color:var(--ink);display:grid;place-items:center;cursor:pointer}
+.ctrl button:hover{border-color:var(--accent)}
+.ctrl button:focus-visible,.steps button:focus-visible,.ctrl input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ctrl button.play{width:52px;height:52px;background:var(--accent);border-color:var(--accent);color:#fff}
+:root[data-theme=dark] .ctrl button.play{color:#0d0e18}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .ctrl button.play{color:#0d0e18}}
+.ctrl button:disabled{opacity:.35;cursor:default}
+.ctrl svg{width:20px;height:20px}
+.ctrl input[type=range]{flex:1;appearance:none;-webkit-appearance:none;height:44px;background:transparent;cursor:pointer}
+.ctrl input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--line) var(--p,0%))}
+.ctrl input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--line) var(--p,0%))}
+.ctrl input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:var(--bg);border:3px solid var(--accent);margin-top:-8px}
+.ctrl input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:var(--bg);border:3px solid var(--accent)}
+.cnt{flex:none;font:500 14px Inter,sans-serif;color:var(--ink2);font-variant-numeric:tabular-nums;white-space:nowrap;min-width:3.6em;text-align:right}
+.panel{padding:18px 0 32px}
+@media(min-width:1000px){.panel{padding:22px 0 32px 26px}}
+.sn{font-size:14px;color:var(--accent);font-weight:600}
+.panel h2{font:700 24px/1.25 "Noto Serif SC",serif;margin:4px 0 10px;text-wrap:balance}
+.sb{font-size:16px;line-height:1.7}
+.sb p{margin:0 0 10px}
+.sb b{font-weight:600}
+.sb .q{color:var(--q);font-weight:600}.sb .k{color:var(--k);font-weight:600}.sb .v{color:var(--v);font-weight:600}.sb .s{color:var(--s);font-weight:600}.sb .o{color:var(--o);font-weight:600}
+.formula{font:italic 500 20px/1.5 Spectral,"Noto Serif SC",serif;margin:12px 0;padding:10px 14px;border-left:3px solid var(--accent);background:var(--panel);border-radius:0 8px 8px 0;overflow-x:auto;white-space:nowrap}
+.formula:empty{display:none}
+.formula .n{font-style:normal;font-family:Inter,sans-serif;font-size:16px}
+.shapes{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;margin:12px 0;font-size:15px}
+.shapes:empty{display:none}
+.shapes dt{font-family:Spectral,serif;font-style:italic;font-size:17px;white-space:nowrap}
+.shapes dd{margin:0;font-family:"JetBrains Mono",monospace;font-size:14px;color:var(--ink2);overflow-wrap:anywhere}
+.code{margin:12px 0;padding:12px 14px;border-radius:10px;background:var(--codebg);color:var(--codeink);font:13px/1.6 "JetBrains Mono",ui-monospace,monospace;overflow-x:auto;white-space:pre}
+.code:empty{display:none}
+.code .c{color:#8f97c7}
+.steps{list-style:none;margin:20px 0 0;padding:16px 0 0;border-top:1px solid var(--line);display:grid;gap:2px;counter-reset:s}
+.steps button{width:100%;text-align:left;display:flex;gap:10px;align-items:baseline;background:none;border:0;color:var(--ink2);font:15px/1.4 Inter,"Noto Sans SC",sans-serif;padding:8px 10px;border-radius:8px;cursor:pointer;min-height:40px}
+.steps button::before{counter-increment:s;content:counter(s);flex:none;width:1.6em;font-variant-numeric:tabular-nums;color:var(--ink2);text-align:right}
+.steps button:hover{background:var(--panel);color:var(--ink)}
+.steps button[aria-current=step]{background:var(--panel);color:var(--ink);font-weight:600}
+.steps button[aria-current=step]::before{color:var(--accent)}
+.ft{border-top:1px solid var(--line);padding-top:18px;padding-bottom:32px;font-size:14px;color:var(--ink2)}
+.ft p{margin:0 0 6px;max-width:80ch}
+/* svg */
+svg text{font-family:Inter,"Noto Sans SC",sans-serif;fill:var(--ink)}
+svg .nd{transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .45s}
+svg .cell{transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .35s}
+svg .cell rect{transition:fill .25s}
+svg .cell text{font:500 13px Inter,sans-serif;text-anchor:middle;pointer-events:none;transition:opacity .25s}
+svg .ml{font:600 16px Spectral,"Noto Serif SC",serif;font-style:italic;text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1)}
+svg .ms{font:13px "JetBrains Mono",monospace;fill:var(--ink2);text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1)}
+svg .rl{font:500 14px Inter,"Noto Sans SC",sans-serif;text-anchor:end;transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .3s}
+svg .cl{font:13px Inter,"Noto Sans SC",sans-serif;fill:var(--ink2);text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .3s}
+svg .hb{fill:none;stroke:var(--ink);stroke-width:2.5;transition:transform .22s ease-out,opacity .2s}
+svg .hb.a{stroke:var(--accent)}
+svg .t-big{font:italic 600 22px Spectral,"Noto Serif SC",serif}
+svg .t-mid{font:500 15px Inter,"Noto Sans SC",sans-serif}
+svg .t-sm{font:13px Inter,"Noto Sans SC",sans-serif;fill:var(--ink2)}
+svg .t-ttl{font:700 16px "Noto Serif SC",serif}
+svg .t-c{text-anchor:middle}
+svg .t-e{text-anchor:end}
+svg .bx rect{transition:fill .3s,stroke .3s}
+svg .bx text{text-anchor:middle;pointer-events:none}
+svg .clk{cursor:pointer}
+svg .clk:hover rect{stroke:var(--accent);stroke-width:2.5}
+svg .arr{fill:none;stroke:var(--ink2);stroke-width:1.6}
+svg .arr.a{stroke:var(--accent)}
+svg .pth{fill:none;transition:stroke-width .3s,opacity .3s,stroke .3s}
+@media(prefers-reduced-motion:reduce){svg .nd,svg .cell,svg .ml,svg .ms,svg .rl,svg .cl,svg .hb{transition:none}}
+svg .t-big.sm{font-size:18px}
+
+
+</style>
+<style id="theme-bridge">:root{--bg:light-dark(#FAF9F5,#262624);--ink:light-dark(#1F1E1D,#F0EEE6);--ink2:light-dark(#5E5D59,#B5B3AA);--line:light-dark(#E6E3D8,#3B3A36);--panel:light-dark(#F3F1E9,#1F1E1D);--accent:light-dark(#A84B2A,#DE8363);--chip:light-dark(#FFFFFF,#30302E);--codebg:light-dark(#F0EEE5,#1B1A19);--codeink:light-dark(#2B2A27,#E8E6DC)}.code{font-size:14px}.code .c{color:light-dark(#6A685F,#A09E94)}.hd h1,.panel h2{font-weight:600}.ctrl button.play{color:#fff}:root[data-theme=dark] .ctrl button.play{color:#1F1E1D}@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .ctrl button.play{color:#1F1E1D}}</style></head>
+<body>
+<header class="hd"><div class="wrap">
+<div class="top"><span>进阶专题动画 · 5 / 线性注意力与 KDA（Kimi Linear）</span></div>
+<h1>从线性注意力到 KDA：一个 4×4 的记忆矩阵怎么读、写、改、忘</h1>
+<p>d_k = d_v = 4 的玩具状态 S：先看 softmax 的 KV cache 为什么越存越多，再看线性注意力的外积写入与读出、delta rule 的「先读旧值再按误差改写」、Gated DeltaNet 的整体衰减、KDA 的逐通道衰减，最后用 Kimi Linear 的真实配置算混合架构的缓存。格子里都是真实算出来的数。</p>
+<div class="legend"><span><i style="background:var(--s)"></i>状态 S</span><span><i style="background:var(--q)"></i>Query</span><span><i style="background:var(--k)"></i>Key</span><span><i style="background:var(--v)"></i>Value</span><span><i style="background:var(--o)"></i>读出 / 预测</span><span><i style="background:var(--x)"></i>衰减 α</span></div>
+</div></header>
+<main class="wrap grid">
+<section class="stagecol" aria-label="动画">
+<div class="fig" id="fig"><svg id="svg" role="img" aria-label="从线性注意力到 KDA：一个 4×4 的记忆矩阵怎么读、写、改、忘 分步动画"></svg><div class="tip" id="tip"></div></div>
+<div class="readout" id="ro" aria-live="polite"></div>
+<div class="ctrl">
+<button type="button" id="prev" aria-label="上一步"></button>
+<button type="button" id="play" class="play" aria-label="播放"></button>
+<button type="button" id="next" aria-label="下一步"></button>
+<input type="range" id="rng" min="0" max="1" step="1" value="0" aria-label="跳到第几步">
+<span class="cnt" id="cnt"></span>
+</div>
+</section>
+<aside class="panel" aria-live="polite">
+<div class="sn" id="sn"></div>
+<h2 id="st"></h2>
+<div class="sb" id="sb"></div>
+<div class="formula" id="sf"></div>
+<dl class="shapes" id="ss"></dl>
+<pre class="code" id="sc"></pre>
+<ol class="steps" id="steps"></ol>
+</aside>
+</main>
+<footer class="wrap ft"><p>对应教程：<b>advanced-topics / 05_线性注意力_DeltaNet_KDA.ipynb</b> 的 5.2～5.6 节（线性注意力、delta rule、门控、KDA）与 5.9 节（混合架构的 KV cache）。代码片段与教程里的 kda_recurrent 等实现一致。</p><p>玩具规模：d_k = d_v = 4，k、q 做 L2 归一化，向量由固定种子随机生成；delta rule 演示取 β = 1，完整 KDA 一步取 β = 0.7。最后两步用 HF moonshotai/Kimi-Linear-48B-A3B-Instruct 的 config.json（27 层：20 层 KDA、7 层 MLA；KDA 32 头 × 128；MLA latent 512 + RoPE 64），按 bf16、batch = 1 计算。方向键 ← → 翻页，空格播放。</p></footer>
+<script>
+{
+/* VZ: tiny keyed SVG scene renderer + step player shared by every page */
+const VZ = (() => {
+  const NS = 'http://www.w3.org/2000/svg', BASE = 40;
+  const PAL = {
+    light: {bg:'#faf9f5',base:'#efede4',ink:'#1f1e1d',ink2:'#5e5d59',line:'#d9d5c8',accent:'#a84b2a',
+      q:'#1d2bd8',k:'#d9480f',v:'#0b8a64',s:'#b5257f',p:'#b5257f',o:'#b7791f',x:'#3b4a6b',neg:'#8f877d',negx:'#c08a3e',
+      dk:'#1f1e1d',lt:'#ffffff'},
+    dark: {bg:'#262624',base:'#34332f',ink:'#f0eee6',ink2:'#b5b3aa',line:'#45433e',accent:'#de8363',
+      q:'#8b96ff',k:'#ff8157',v:'#3fd3a0',s:'#f07cc4',p:'#f07cc4',o:'#f2b84b',x:'#b8c4e0',neg:'#8d8374',negx:'#d9a85c',
+      dk:'#1f1e1d',lt:'#f0eee6'}
+  };
+  const isDark = () => {
+    const a = document.documentElement.dataset.theme;
+    if (a === 'dark') return true; if (a === 'light') return false;
+    return !!(window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+  };
+  const pal = () => PAL[isDark() ? 'dark' : 'light'];
+  const hx = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const mixA = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  const rgb = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+  const lum = c => (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255;
+  function heat(kind, v, vmax) {
+    const P = pal(), base = hx(P.base);
+    if (v == null || Number.isNaN(v)) return {f: P.base, tc: P.ink2};
+    let col = hx(P[kind] || P.x), a = Math.min(1, Math.abs(v) / (vmax || 1));
+    if (kind === 'p') a = Math.pow(Math.max(0, v), 0.75);
+    else if (v < 0) col = hx(kind === 'x' ? P.negx : P.neg);
+    a = 0.08 + 0.92 * a;
+    const c = mixA(base, col, a);
+    return {f: rgb(c), tc: lum(c) > 0.55 ? P.dk : P.lt};
+  }
+  const color = k => pal()[k] || k;
+  const fmt = (v, d = 2) => v == null ? '' : (v < 0 ? '−' : '') + Math.abs(v).toFixed(d);
+
+  function E(tag, attrs, par) {
+    const e = document.createElementNS(NS, tag);
+    if (attrs) for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (par) par.appendChild(e);
+    return e;
+  }
+  function setT(e, x, y, s) {
+    const v = `translate(${(+x).toFixed(1)}px,${(+y).toFixed(1)}px)` + (s != null && Math.abs(s - 1) > 1e-3 ? ` scale(${s.toFixed(4)})` : '');
+    if (e._tr !== v) { e._tr = v; e.style.transform = v; }
+  }
+  function setA(e, k, v) { if (e['_a' + k] !== v) { e['_a' + k] = v; e.setAttribute(k, v); } }
+  function setO(e, o) { const v = String(+o.toFixed(3)); if (e._op !== v) { e._op = v; e.style.opacity = v; } }
+  function rich(e, s) {
+    s = s == null ? '' : String(s);
+    if (e._rs === s) return; e._rs = s; e.textContent = '';
+    const re = /([_^])\{([^}]*)\}/g; let last = 0, m, shift = 0;
+    const add = (txt, dy, small) => {
+      const t = E('tspan', null, e); t.textContent = txt;
+      if (dy) t.setAttribute('dy', dy + 'em');
+      if (small) t.setAttribute('font-size', '0.72em');
+    };
+    while ((m = re.exec(s))) {
+      if (m.index > last) { add(s.slice(last, m.index), shift ? -shift : 0); shift = 0; }
+      const d = m[1] === '_' ? 0.32 : -0.42; add(m[2], d - shift, true); shift = d; last = re.lastIndex;
+    }
+    if (last < s.length) add(s.slice(last), shift ? -shift : 0);
+  }
+
+  let svg, root, tipEl, figEl;
+  const map = new Map();
+  function mount(s, tip) {
+    svg = s; tipEl = tip; figEl = s.parentNode;
+    svg.innerHTML = '';
+    const defs = E('defs', null, svg);
+    defs.innerHTML = `<pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="7" height="7" class="hatchbg"/><line x1="0" y1="0" x2="0" y2="7" class="hatchln" stroke-width="3"/></pattern>`
+      + ['ink2', 'accent', 'q', 'k', 'v', 's', 'o'].map(c => `<marker id="mk-${c}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mkf-${c}"/></marker>`).join('');
+    root = E('g', null, svg);
+    map.clear();
+  }
+  function paintDefs() {
+    const P = pal();
+    svg.querySelectorAll('.hatchbg').forEach(e => e.setAttribute('fill', P.base));
+    svg.querySelectorAll('.hatchln').forEach(e => e.setAttribute('stroke', isDark() ? '#4A4843' : '#D6D2C6'));
+    ['ink2', 'accent', 'q', 'k', 'v', 's', 'o'].forEach(c => svg.querySelectorAll('.mkf-' + c).forEach(e => e.setAttribute('fill', P[c])));
+  }
+  function tip(txt, x, y) {
+    if (!tipEl) return;
+    if (!txt) { tipEl.style.opacity = 0; return; }
+    tipEl.textContent = txt; tipEl.style.opacity = 1;
+    const W = figEl.clientWidth, w = tipEl.offsetWidth || 120;
+    tipEl.style.left = Math.max(4, Math.min(W - w - 4, x - w / 2)) + 'px';
+    tipEl.style.top = Math.max(0, y - 34) + 'px';
+  }
+
+  const R = {};
+  R.mat = (g, n) => {
+    const data = n.data, rows = data.length, cols = data[0].length;
+    const sig = `${rows}x${cols}|${n.rl ? n.rl.length : 0}|${n.cl ? n.cl.length : 0}|${(n.boxes || []).length}`;
+    if (g._sig !== sig) {
+      g._sig = sig; g.textContent = '';
+      g._cells = []; g._rl = []; g._cl = []; g._bx = [];
+      const cg = E('g', null, g);
+      for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+        const c = E('g', {class: 'cell'}, cg);
+        c._r = E('rect', {x: 1.5, y: 1.5, width: BASE - 3, height: BASE - 3, rx: 5}, c);
+        c._t = E('text', {x: BASE / 2, y: BASE / 2 + 4.6}, c);
+        const show = ev => { if (!c._info) return; const b = figEl.getBoundingClientRect(), r = c.getBoundingClientRect(); tip(c._info, r.left - b.left + r.width / 2, r.top - b.top); };
+        c.addEventListener('pointerenter', show); c.addEventListener('click', show);
+        c.addEventListener('pointerleave', () => tip(''));
+        g._cells.push(c);
+      }
+      (n.rl || []).forEach(() => g._rl.push(E('text', {class: 'rl'}, g)));
+      (n.cl || []).forEach(() => g._cl.push(E('text', {class: 'cl'}, g)));
+      g._lab = E('text', {class: 'ml'}, g); g._shp = E('text', {class: 'ms'}, g);
+      (n.boxes || []).forEach(() => g._bx.push(E('rect', {class: 'hb', rx: 6}, g)));
+    }
+    const cs = n.cs, s = cs / BASE, dec = n.dec == null ? 2 : n.dec;
+    const num = n.num != null ? n.num : cs >= 37;
+    const vmax = n.vmax || Math.max(1e-6, ...data.flat().filter(v => v != null).map(Math.abs));
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+      const c = g._cells[i * cols + j];
+      const p = n.pos ? n.pos(i, j) : [j, i];
+      const op = n.op ? n.op(i, j) : 1;
+      if (c._live !== !!n.live) { c._live = !!n.live; c.style.transition = n.live ? 'opacity .35s' : ''; }
+      setT(c, p[0] * cs, p[1] * cs, s); setO(c, op);
+      if (op > 0.05) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0] + 1); y1 = Math.max(y1, p[1] + 1); }
+      const shown = n.vis ? n.vis(i, j) : (n.reveal == null || i * cols + j < n.reveal);
+      const masked = n.mask && n.mask(i, j);
+      const v = data[i][j];
+      let f, tc, txt = '';
+      if (masked) { f = 'url(#hatch)'; tc = pal().ink2; txt = '−∞'; }
+      else if (!shown || v == null) { f = pal().base; tc = pal().ink2; txt = ''; }
+      else { const h = heat(n.kind || 'x', v, vmax); f = h.f; tc = h.tc; txt = fmt(v, dec); }
+      setA(c._r, 'fill', f);
+      setA(c._r, 'stroke', !shown && !masked ? pal().line : 'none');
+      setA(c._r, 'stroke-dasharray', !shown && !masked ? '3 3' : 'none');
+      c._t.textContent !== txt && (c._t.textContent = txt);
+      setA(c._t, 'fill', tc); setO(c._t, num || masked ? 1 : 0);
+      c._info = masked ? `${n.name || ''}[${i},${j}] = −∞（被遮住）` : (shown && v != null ? `${n.name || ''}[${i},${j}] = ${fmt(v, 3)}` : '');
+    }
+    if (x0 > x1) { x0 = 0; y0 = 0; x1 = cols; y1 = rows; }
+    const cx = (x0 + x1) / 2 * cs;
+    rich(g._lab, n.label || ''); rich(g._shp, n.shape || '');
+    const lb = n.lpos === 'bottom';
+    setT(g._lab, n.lx != null ? n.lx : cx, lb ? y1 * cs + 22 : y0 * cs - (n.cl ? 30 : 12));
+    setT(g._shp, n.lx != null ? n.lx : cx, lb ? y1 * cs + 42 : y1 * cs + 20);
+    (n.rl || []).forEach((t, i) => { const e = g._rl[i]; rich(e, t); setT(e, x0 * cs - 10, (y0 + i + 0.5) * cs + 5); setO(e, n.rlop ? n.rlop(i) : 1); });
+    (n.cl || []).forEach((t, j) => { const e = g._cl[j]; rich(e, t); setT(e, (x0 + j + 0.5) * cs, y0 * cs - 9); });
+    (n.boxes || []).forEach((b, k) => {
+      const e = g._bx[k]; if (!b) { setO(e, 0); return; }
+      setO(e, b.op == null ? 1 : b.op); setT(e, b.c * cs - 1, b.r * cs - 1);
+      setA(e, 'width', b.w * cs + 2); setA(e, 'height', b.h * cs + 2);
+      setA(e, 'class', 'hb' + (b.a ? ' a' : ''));
+    });
+  };
+  R.text = (g, n) => {
+    if (!g._e) { g.textContent = ''; g._e = E('text', null, g); }
+    setA(g._e, 'class', n.cls || 't-mid'); rich(g._e, n.s);
+    if (n.fill) setA(g._e, 'style', 'fill:' + color(n.fill)); else setA(g._e, 'style', '');
+  };
+  R.box = (g, n) => {
+    if (!g._r) {
+      g.textContent = ''; g._r = E('rect', null, g); g._l = E('text', null, g); g._s = E('text', null, g);
+    }
+    setA(g, 'class', 'nd bx' + (n.click ? ' clk' : ''));
+    setA(g._r, 'width', n.w); setA(g._r, 'height', n.h); setA(g._r, 'rx', n.rx == null ? 10 : n.rx);
+    const P = pal(), fc = n.fill ? color(n.fill) : P.bg;
+    const fill = n.tint != null ? rgb(mixA(hx(P.bg), hx(fc), n.tint)) : fc;
+    setA(g._r, 'fill', fill);
+    setA(g._r, 'stroke', n.stroke ? color(n.stroke) : P.line); setA(g._r, 'stroke-width', n.sw || 1.5);
+    setA(g._r, 'stroke-dasharray', n.dash ? '5 4' : 'none');
+    const tc = n.tc ? color(n.tc) : (n.tint == null && n.fill ? (lum(hx(fc)) > 0.55 ? P.dk : P.lt) : P.ink);
+    setA(g._l, 'class', n.lcls || 't-mid'); rich(g._l, n.label || '');
+    setA(g._l, 'x', n.w / 2); setA(g._l, 'y', n.sub ? n.h / 2 - 3 : n.h / 2 + 5); setA(g._l, 'style', 'fill:' + tc);
+    setA(g._s, 'class', 't-sm'); rich(g._s, n.sub || '');
+    setA(g._s, 'x', n.w / 2); setA(g._s, 'y', n.h / 2 + 15);
+    setA(g._s, 'style', 'fill:' + (n.tint == null && n.fill ? tc : P.ink2));
+  };
+  R.path = (g, n) => {
+    if (!g._p) { g.textContent = ''; g._p = E('path', null, g); }
+    setA(g._p, 'd', n.d); setA(g._p, 'class', n.cls || 'pth');
+    const P = pal();
+    setA(g._p, 'stroke', n.stroke ? color(n.stroke) : (n.cls && n.cls.includes('arr') ? '' : P.ink2));
+    if (n.sw != null) setA(g._p, 'stroke-width', n.sw);
+    if (n.fillc) setA(g._p, 'fill', color(n.fillc));
+    setA(g._p, 'stroke-dasharray', n.dash ? '5 5' : 'none');
+    setA(g._p, 'marker-end', n.mk ? `url(#mk-${n.mk})` : 'none');
+    setA(g._p, 'stroke-linecap', 'round');
+  };
+
+  function scene(list) {
+    const seen = new Set();
+    for (const n of list) {
+      if (!n) continue;
+      seen.add(n.k);
+      let g = map.get(n.k), fresh = false;
+      if (!g) {
+        fresh = true; g = E('g', {class: 'nd'}, root); g._type = n.t; map.set(n.k, g);
+      } else if (g._dying) { clearTimeout(g._dying); g._dying = 0; }
+      if (g._type !== n.t) { g.textContent = ''; g._type = n.t; g._sig = g._e = g._r = g._p = null; }
+      R[n.t](g, n);
+      if (n.t !== 'box') setA(g, 'class', 'nd' + (n.click ? ' clk' : ''));
+      g.onclick = n.click || null;
+      const x = n.x || 0, y = n.y || 0, o = n.o == null ? 1 : n.o;
+      if (fresh) {
+        const f = n.from || [x, y];
+        g.style.transition = 'none'; setT(g, f[0], f[1], n.s0); setO(g, 0);
+        g.getBoundingClientRect(); g.style.transition = '';
+      }
+      setT(g, x, y, n.sc); setO(g, o);
+    }
+    for (const [k, g] of map) if (!seen.has(k) && !g._dying) {
+      setO(g, 0);
+      g._dying = setTimeout(() => { g.remove(); map.delete(k); }, 480);
+    }
+  }
+
+  const reduced = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const ICON = {
+    prev: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    next: '<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    play: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>',
+    pause: '<svg viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/><rect x="13.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/></svg>',
+    redo: '<svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.1-5M19 4v4h-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+  };
+
+  function player(cfg) {
+    const $ = id => document.getElementById(id);
+    const fig = $('fig'), sv = $('svg'), ro = $('ro'), rng = $('rng'), cnt = $('cnt');
+    const bPrev = $('prev'), bPlay = $('play'), bNext = $('next'), list = $('steps');
+    mount(sv, $('tip'));
+    const steps = cfg.steps, N = steps.length;
+    let W = 0, L = null, i = 0, t = 1, playing = false, moved = 0, hold = 0, last = 0, raf = 0;
+    const state = cfg.state || {};
+    bPrev.innerHTML = ICON.prev; bNext.innerHTML = ICON.next;
+    rng.max = N - 1;
+    list.innerHTML = steps.map((s, k) => `<li><button type="button" data-k="${k}">${s.title}</button></li>`).join('');
+    list.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { stop(); go(+b.dataset.k); } });
+    function caption() {
+      const s = steps[i];
+      $('sn').textContent = `第 ${i + 1} 步 · 共 ${N} 步`;
+      $('st').innerHTML = s.title; $('sb').innerHTML = s.body || '';
+      $('sf').innerHTML = s.f || '';
+      $('ss').innerHTML = (s.shapes || []).map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
+      $('sc').innerHTML = s.code || '';
+      rng.value = i; rng.style.setProperty('--p', (N > 1 ? i / (N - 1) * 100 : 0) + '%');
+      cnt.textContent = `${i + 1} / ${N}`;
+      bPrev.disabled = i === 0;
+      list.querySelectorAll('button').forEach((b, k) => { if (k === i) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current'); });
+    }
+    function setPlay() { bPlay.innerHTML = playing ? ICON.pause : (i === N - 1 && t >= 1 ? ICON.redo : ICON.play); bPlay.setAttribute('aria-label', playing ? '暂停' : '播放'); }
+    function render() {
+      if (!L) return;
+      paintDefs();
+      const out = steps[i].draw(L, t, state) || [];
+      scene(Array.isArray(out) ? out : out.nodes);
+      const r = Array.isArray(out) ? (steps[i].ro || '') : (out.ro || '');
+      if (ro._h !== r) { ro._h = r; ro.innerHTML = r; }
+    }
+    function resize() {
+      const w = fig.clientWidth || 360; if (w === W && L) return; W = w;
+      L = cfg.layout(W); fig.style.height = L.H + 'px'; sv.setAttribute('viewBox', `0 0 ${W} ${L.H}`);
+      render();
+    }
+    function go(k) {
+      i = Math.max(0, Math.min(N - 1, k)); t = reduced() || !steps[i].dur ? 1 : 0;
+      moved = performance.now(); hold = 0; tip(''); caption(); render(); setPlay(); kick();
+    }
+    function stop() { playing = false; setPlay(); }
+    function loop(now) {
+      raf = 0; const dt = Math.min(64, now - (last || now)); last = now;
+      let more = false;
+      if (t < 1) {
+        more = true;
+        if (now - moved > 600) { t = Math.min(1, t + dt / steps[i].dur); render(); if (t >= 1) setPlay(); }
+      } else if (playing) {
+        more = true; hold += dt;
+        if (hold > (steps[i].hold || 2600)) { if (i < N - 1) go(i + 1); else stop(); }
+      }
+      if (more) kick();
+    }
+    function kick() { if (!raf) { last = 0; raf = requestAnimationFrame(loop); } }
+    bPrev.onclick = () => { stop(); go(i - 1); };
+    bNext.onclick = () => { stop(); if (i < N - 1) go(i + 1); };
+    bPlay.onclick = () => {
+      if (playing) { stop(); return; }
+      playing = true;
+      if (i === N - 1 && t >= 1) go(0); else { hold = t >= 1 ? 1e9 : 0; setPlay(); kick(); }
+    };
+    rng.oninput = () => { stop(); go(+rng.value); };
+    document.addEventListener('keydown', e => {
+      if (e.target.closest && e.target.closest('input,textarea,select')) return;
+      if (e.key === 'ArrowRight') { stop(); if (i < N - 1) go(i + 1); }
+      else if (e.key === 'ArrowLeft') { stop(); go(i - 1); }
+      else if (e.key === ' ' && !(e.target.closest && e.target.closest('button'))) { e.preventDefault(); bPlay.click(); }
+    });
+    const roObs = new ResizeObserver(() => resize()); roObs.observe(fig);
+    const thObs = new MutationObserver(() => render()); thObs.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+    if (window.matchMedia) { const mq = matchMedia('(prefers-color-scheme: dark)'); mq.addEventListener && mq.addEventListener('change', () => render()); }
+    resize(); go(0);
+    const api = {go, render, seek(k, tt) { i = k; t = tt; caption(); render(); }, get i() { return i; }, get t() { return t; }, state, steps, _L: () => L};
+    window.__vz = api; return api;
+  }
+  return {player, heat, fmt, pal, color, rich};
+})();
+/* helpers shared by pages */
+const RNG = seed => { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>> 0; let z = s; z = Math.imul(z ^ (z >>> 15), z | 1); z ^= z + Math.imul(z ^ (z >>> 7), z | 61); return ((z ^ (z >>> 14)) >>> 0) / 4294967296; }; };
+const gauss = r => { const u = Math.max(1e-9, r()), v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+const randM = (r, n, m, sd, dec = 2) => Array.from({length: n}, () => Array.from({length: m}, () => +(gauss(r) * sd).toFixed(dec)));
+const matmul = (A, B) => A.map(row => B[0].map((_, j) => row.reduce((s, a, k) => s + a * B[k][j], 0)));
+const T = A => A[0].map((_, j) => A.map(r => r[j]));
+const sub = (A, c0, c1) => A.map(r => r.slice(c0, c1));
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+const clamp01 = t => Math.max(0, Math.min(1, t));
+const seg = (t, a, b) => clamp01((t - a) / (b - a));
+const F = VZ.fmt;
+
+/* ---------- data: d_k = d_v = 4，所有数都由固定种子算出 ---------- */
+const DK = 4;
+const rnd = RNG(20251030);
+const unit = a => { const n = Math.hypot(...a); return a.map(x => x / n); };
+const rv = (n, sd) => Array.from({length: n}, () => gauss(rnd) * sd);
+const outer = (a, b) => a.map(x => b.map(y => x * y));
+const addM = (A, B) => A.map((r, i) => r.map((v, j) => v + B[i][j]));
+const scaleM = (A, s) => A.map(r => r.map(v => v * s));
+const rowScale = (A, a) => A.map((r, i) => r.map(v => v * a[i]));
+const vecM = (v, M) => M[0].map((_, j) => v.reduce((s, x, i) => s + x * M[i][j], 0));   /* v<sup>T</sup> M（= M<sup>T</sup> v） */
+const vsub = (a, b) => a.map((x, i) => x - b[i]);
+const vadd = (a, b) => a.map((x, i) => x + b[i]);
+const Z4 = () => Array.from({length: DK}, () => Array(DK).fill(0));
+const col = v => v.map(x => [x]), row = v => [v];
+const lerpM = (A, B, t) => A.map((r, i) => r.map((v, j) => lerp(v, B[i][j], t)));
+
+/* 线性注意力：3 个 token 依次写入 */
+const KL = [0, 1, 2].map(() => unit(rv(DK, 1))), VL = [0, 1, 2].map(() => rv(DK, 0.6));
+const S1 = outer(KL[0], VL[0]), S2 = addM(S1, outer(KL[1], VL[1]));
+const OUT3 = outer(KL[2], VL[2]), S3 = addM(S2, OUT3);
+const QL = unit(rv(DK, 1)), OL = vecM(QL, S3);
+/* 同一个 key 写两次：k_a → v1，k_b → v_m，k_a → v2 */
+const KA = unit(rv(DK, 1)), KB = unit(rv(DK, 1));
+const V1 = rv(DK, 0.6), VM = rv(DK, 0.6), V2 = rv(DK, 0.6);
+const SLIN = addM(addM(outer(KA, V1), outer(KB, VM)), outer(KA, V2));
+const RLIN = vecM(KA, SLIN);
+/* delta rule（β = 1）*/
+const dstep = (S, k, v, b) => addM(S, outer(k, vsub(v, vecM(k, S)).map(x => x * b)));
+const SD = dstep(dstep(Z4(), KA, V1, 1), KB, VM, 1);          /* 写完 (k_a,v1)、(k_b,v_m) 后的状态 */
+const VOLD = vecM(KA, SD), ERR = vsub(V2, VOLD), DOUT = outer(KA, ERR);
+const SNEW = addM(SD, DOUT), RNEW = vecM(KA, SNEW);
+/* 门控 */
+const AG = 0.6, SG = scaleM(SNEW, AG);
+const AK = [0.95, 0.4, 0.8, 0.15], SKD = rowScale(SNEW, AK);
+/* 完整一步 KDA：新 token (q, k, v)，β = 0.7 */
+const KN = unit(rv(DK, 1)), VN = rv(DK, 0.6), QN = unit(rv(DK, 1)), BN = 0.7, AN = [0.9, 0.5, 0.97, 0.3];
+const F1 = rowScale(SNEW, AN), FOLD = vecM(KN, F1), FERR = vsub(VN, FOLD), FW = outer(KN, FERR.map(x => x * BN));
+const F2 = addM(F1, FW), FO = vecM(QN, F2);
+/* Kimi Linear 真实配置（HF config.json）*/
+const FULL = [4, 8, 12, 16, 20, 24, 27], NL = 27;
+const MLA_TOK = 512 + 64, KDA_ST = 32 * 128 * 128 + 3 * 4096 * 3;
+const cacheFull = T => NL * MLA_TOK * T * 2, cacheHyb = T => (7 * MLA_TOK * T + 20 * KDA_ST) * 2;
+const VMX = 1.1;
+const vec = (v, d = 2) => '[' + v.map(x => F(x, d)).join(', ') + ']';
+const fmtB = b => b >= 2 ** 30 ? (b / 2 ** 30).toFixed(2) + ' GiB' : (b / 2 ** 20).toFixed(1) + ' MiB';
+
+/* ---------- layout ---------- */
+function layout(W) {
+  const nar = W < 640;
+  const H = nar ? Math.round(Math.max(600, Math.min(690, W * 1.75))) : Math.round(Math.max(470, Math.min(560, W * 0.6)));
+  return {W, H, nar, padX: nar ? 10 : 24};
+}
+const OPW = 30, LT = 36, LB = 30;   /* 运算符宽度、矩阵上方标签空间、下方形状空间 */
+/* lines: [[item | {op}]]；item = {k, data, kind, label, shape, ...}；自动定 cs 并居中 */
+function eqn(L, lines, o = {}) {
+  const avW = L.W - 2 * L.padX, csMax = o.csMax || (L.nar ? 40 : 50);
+  let cs = csMax;
+  for (const ln of lines) {
+    const cols = ln.reduce((s, it) => s + (it.op != null ? 0 : it.data[0].length), 0), ops = ln.filter(it => it.op != null).length;
+    cs = Math.min(cs, (avW - ops * OPW - (o.extraW || 0)) / cols);
+  }
+  const rowsOf = ln => Math.max(...ln.filter(it => it.op == null).map(it => it.data.length));
+  const avH = L.H - (o.top || 20) - (o.bot || 20);
+  const hNeed = cs0 => lines.reduce((s, ln) => s + rowsOf(ln) * cs0 + LT + LB, 0);
+  if (hNeed(cs) > avH) cs = Math.min(cs, (avH - lines.length * (LT + LB)) / lines.reduce((s, ln) => s + rowsOf(ln), 0));
+  const nodes = [], pos = {};
+  let y = (o.top || 20) + Math.max(0, (avH - hNeed(cs)) / 2) + LT;
+  const dec = cs < 37 ? 1 : 2;
+  for (const ln of lines) {
+    const R = rowsOf(ln), w = ln.reduce((s, it) => s + (it.op != null ? OPW : it.data[0].length * cs), 0);
+    let x = (L.W - w) / 2;
+    for (const it of ln) {
+      if (it.op != null) {
+        nodes.push({t: 'text', k: it.k, x: x + OPW / 2, y: y + R * cs / 2 + 7, s: it.op, cls: 't-big t-c', o: it.o});
+        x += OPW; continue;
+      }
+      const yy = y + (R - it.data.length) * cs / 2;
+      nodes.push(Object.assign({t: 'mat', x, y: yy, cs, num: true, dec, vmax: VMX, shape: ''}, it));
+      pos[it.k] = {x, y: yy, w: it.data[0].length * cs, h: it.data.length * cs};
+      x += it.data[0].length * cs;
+    }
+    y += R * cs + LT + LB;
+  }
+  return {nodes, cs, pos};
+}
+const svgL = s => s.replace(/<sup>(.*?)<\/sup>/g, '^{$1}').replace(/<sub>(.*?)<\/sub>/g, '_{$1}');
+const M = (k, data, kind, label, extra) => { const l = svgL(label); return Object.assign({k, data, kind, label: l, name: l.replace(/[_{}^]/g, '')}, extra || {}); };
+const OP = (k, s, o) => ({k, op: s, o});
+
+/* ---------- steps ---------- */
+const steps = [
+{title: 'softmax 注意力：KV cache 一列列变长', dur: 5200, hold: 2400,
+ body: '<p>softmax 注意力的归一化把所有 <span class="q">q</span>·<span class="k">k</span> 绑在一起，解码第 t 步时必须拿新的 q 和<b>全部</b>历史 k、v 计算，所以 K、V 都得存下来。</p><p>下图每来一个 token，<span class="k">K</span> 和 <span class="v">V</span> cache 各多一列：要存的数随长度线性增长，每步的计算和读显存也是 O(t)。浅色的 4×4 矩阵是后面要讲的线性注意力：不管来多少 token，只存一个 4×4 的状态 S。</p>',
+ f: 'cache = 2 · t · d <span class="n">个数 / 头</span>',
+ shapes: [['K<sup>T</sup>, V<sup>T</sup> cache', '[4, t]，t = 1 … 8'], ['线性注意力的 S', '[4, 4]，固定']],
+ code: '<span class="c"># softmax：每个 token 都要进 cache</span>\nk_cache = torch.cat([k_cache, k_t], dim=-2)\nv_cache = torch.cat([v_cache, v_t], dim=-2)\n<span class="c"># 线性注意力：只更新一个固定大小的状态</span>\nS = S + k_t[:, None] * v_t[None, :]',
+ draw(L, t) {
+  const n = t >= 1 ? 8 : Math.max(1, Math.ceil(t * 8 - 1e-9));
+  const KT = Array.from({length: DK}, (_, i) => Array.from({length: 8}, (_, j) => j < 3 ? KL[j][i] : [KA, KB, KN, QL, QN][j - 3][i]));
+  const VT = Array.from({length: DK}, (_, i) => Array.from({length: 8}, (_, j) => j < 3 ? VL[j][i] : [V1, VM, V2, VN, V1][j - 3][i]));
+  const cl = Array.from({length: 8}, (_, j) => `t_{${j + 1}}`);
+  const vis = (i, j) => j < n;
+  const kM = M('Kc', KT, 'k', 'K cache（转置）', {cl, vis}), vM = M('Vc', VT, 'v', 'V cache（转置）', {vis});
+  const sM = M('S', S3, 's', '线性注意力：S（4×4）', {o: 0.55});
+  const lines = L.nar ? [[kM], [vM], [sM]] : [[kM, OP('g1', ''), sM], [vM]];
+  const e = eqn(L, lines, {csMax: L.nar ? 38 : 46, extraW: L.nar ? 0 : 40});
+  return {nodes: e.nodes, ro: `已生成 <b>${n}</b> 个 token：K、V cache 共存 2 × 4 × ${n} = <b>${8 * n}</b> 个数；线性注意力的状态始终是 <b>16</b> 个数。`};
+ }},
+{title: '线性注意力：写入 = 加一个外积', dur: 3600, hold: 2600,
+ body: '<p>去掉 softmax 后，o<sub>t</sub> = Σ<sub>i≤t</sub>(q<sub>t</sub>·k<sub>i</sub>) v<sub>i</sub> = (Σ k<sub>i</sub>v<sub>i</sub><sup>T</sup>)<sup>T</sup> q<sub>t</sub>。括号里的和可以一步步累加，这就是一个 RNN。</p><p>每来一个 token，把<span class="k">列向量 k</span> 乘<span class="v">行向量 v<sup>T</sup></span>，得到 4×4 的外积，加到状态 <span class="s">S</span> 上。图里是第 3 个 token 的写入：S 已经存了前两个 token。</p>',
+ f: 'S<sub>t</sub> = S<sub>t−1</sub> + k<sub>t</sub> v<sub>t</sub><sup>T</sup>',
+ shapes: [['k_t', '[4, 1]（L2 归一化）'], ['v_t<sup>T</sup>', '[1, 4]'], ['S', '[d_k, d_v] = [4, 4]']],
+ code: 'S = S + k[:, :, t, :, None] * v[:, :, t, None, :]   <span class="c"># 外积</span>',
+ draw(L, t) {
+  const e1 = seg(t, 0, .45), e2 = seg(t, .5, 1);
+  const kM = M('k', col(KL[2]), 'k', 'k_{3}'), vM = M('v', row(VL[2]), 'v', 'v_{3}');
+  const oM = M('kv', OUT3, 's', '外积', {reveal: Math.floor(e1 * 16.99)});
+  const sPrev = M('Sp', S2, 's', 'S_{2}'), sNew = M('S', S3, 's', 'S_{3}', {reveal: Math.floor(e2 * 16.99)});
+  const lines = L.nar ? [[kM, OP('x1', '×'), vM, OP('e1', '='), oM], [sPrev, OP('p1', '+'), M('kv2', OUT3, 's', '外积', {o: e2 > 0 ? 1 : 0.3})], [OP('e2', '='), sNew]]
+    : [[kM, OP('x1', '×'), vM, OP('e1', '='), oM], [sPrev, OP('p1', '+'), M('kv2', OUT3, 's', '外积', {o: e2 > 0 ? 1 : 0.3}), OP('e2', '='), sNew]];
+  const ex = eqn(L, lines);
+  const i = Math.min(3, Math.floor(e1 * 4)), j = Math.min(3, Math.floor((e1 * 16) % 4));
+  return {nodes: ex.nodes, ro: e2 <= 0 ? `外积第 ${i + 1} 行第 ${j + 1} 列 = k[${i + 1}] × v[${j + 1}] = ${F(KL[2][i])} × ${F(VL[2][j])} = <b>${F(OUT3[i][j])}</b>` : `S<sub>3</sub> = S<sub>2</sub> + k<sub>3</sub>v<sub>3</sub><sup>T</sup>：状态还是 4×4，大小不随 token 数变化。`};
+ }},
+{title: '读出：o = S<sup>T</sup>q', dur: 2400, hold: 2600,
+ body: '<p>读出时用 query 去「查」这张键→值关联表：o = S<sup>T</sup>q，写成行向量就是 q<sup>T</sup>S。</p><p>展开看：q<sup>T</sup>S = Σ<sub>i</sub>(q·k<sub>i</sub>) v<sub>i</sub><sup>T</sup>，和不带 softmax 的注意力加权求和完全一样，只是先把 k、v 压进了 S。每步计算 O(d<sub>k</sub>d<sub>v</sub>)，和序列长度无关。</p>',
+ f: 'o<sub>t</sub> = S<sub>t</sub><sup>T</sup> q<sub>t</sub> = Σ<sub>i≤t</sub> (q<sub>t</sub><sup>T</sup>k<sub>i</sub>) v<sub>i</sub>',
+ shapes: [['q', '[1, 4]'], ['S', '[4, 4]'], ['o<sup>T</sup>', '[1, 4]']],
+ code: 'o_t = torch.einsum("bhk,bhkv->bhv", q[:, :, t], S)   <span class="c"># S^T q</span>',
+ draw(L, t) {
+  const rev = t >= 1 ? 4 : Math.floor(seg(t, .2, 1) * 4.99), j = Math.min(3, rev);
+  const qM = M('q', row(QL), 'q', 'q'), sM = M('S', S3, 's', 'S_{3}', {boxes: [t < 1 && t > .2 ? {r: 0, c: j, h: 4, w: 1, a: true} : null]});
+  const oM = M('o', row(OL), 'o', '读出 o', {reveal: rev});
+  const lines = L.nar ? [[qM, OP('x1', '·'), sM], [OP('e1', '='), oM]] : [[qM, OP('x1', '·'), sM, OP('e1', '='), oM]];
+  const ex = eqn(L, lines);
+  const S = S3, jj = Math.min(3, j);
+  return {nodes: ex.nodes, ro: `o[${jj + 1}] = q · S 的第 ${jj + 1} 列 = ${QL.map((q, i) => `${F(q)}×${F(S[i][jj])}`).join(' + ')} = <b>${F(OL[jj])}</b>`};
+ }},
+{title: '同一个 key 写两次：值被混在一起', dur: 2600, hold: 3000,
+ body: '<p>线性注意力只会<b>加</b>。同一个 <span class="k">k<sub>a</sub></span> 先存 v<sub>1</sub>，中间写一个别的 k<sub>b</sub>，再存 v<sub>2</sub>。用 k<sub>a</sub> 查询，得到的不是新值 v<sub>2</sub>，而是 v<sub>1</sub> + v<sub>2</sub> 再加上 k<sub>b</sub> 带来的串扰。</p><p>这就是纯累加的两个问题：<b>无法覆写</b>，以及 key 不正交时的<b>互相干扰</b>。状态只有 d<sub>k</sub> 个方向，写得越多越乱。</p>',
+ f: 'k<sub>a</sub><sup>T</sup>S = v<sub>1</sub><sup>T</sup> + (k<sub>a</sub>·k<sub>b</sub>) v<sub>m</sub><sup>T</sup> + v<sub>2</sub><sup>T</sup>',
+ shapes: [['S', 'k_a v₁<sup>T</sup> + k_b v_m<sup>T</sup> + k_a v₂<sup>T</sup>'], ['k_a·k_b', F(KA.reduce((s, x, i) => s + x * KB[i], 0), 3)]],
+ code: '<span class="c"># 教程 5.4 节：用 k 查询</span>\nS_lin[0, 0].T @ k1   <span class="c"># ≈ v1 + v2</span>',
+ draw(L, t) {
+  const e = seg(t, .3, 1);
+  const kM = M('ka', row(KA), 'k', 'k_{a}'), sM = M('S', SLIN, 's', 'S（写了 3 次）');
+  const rM = M('o', row(RLIN), 'o', '读出', {reveal: Math.floor(e * 4.99)});
+  const v1 = M('v1', row(V1), 'v', '旧值 v_{1}', {o: .9}), v2 = M('v2', row(V2), 'v', '新值 v_{2}', {o: .9});
+  const lines = L.nar ? [[kM, OP('x1', '·'), sM], [OP('e1', '='), rM], [v1], [v2]] : [[kM, OP('x1', '·'), sM, OP('e1', '='), rM], [v1, OP('g', ''), v2]];
+  const ex = eqn(L, lines);
+  return {nodes: ex.nodes, ro: `读出 ${vec(RLIN)}，而 v<sub>1</sub> + v<sub>2</sub> = ${vec(vadd(V1, V2))}：<b>不是</b>新值 v<sub>2</sub> = ${vec(V2)}。`};
+ }},
+{title: 'Delta rule ①：先读出旧值（预测）', dur: 2400, hold: 2800,
+ body: '<p>DeltaNet 换一种写法：写入前<b>先用 k 读一下</b>状态里现在存的是什么，得到预测 <span class="o">v<sub>old</sub> = S<sup>T</sup>k</span>。</p><p>这里的状态 S 已经用 delta rule 写过 (k<sub>a</sub>, v<sub>1</sub>) 和 (k<sub>b</sub>, v<sub>m</sub>)，β = 1。因为 k<sub>a</sub>、k<sub>b</sub> 不正交，v<sub>old</sub> 不完全等于 v<sub>1</sub>，但很接近。</p><p>把 S 当成一个线性回归的权重，v<sub>old</sub> 就是它对 k<sub>a</sub> 的「预测」。</p>',
+ f: 'v<sub>old</sub><sub>t</sub> = S<sub>t−1</sub><sup>T</sup> k<sub>t</sub>',
+ shapes: [['k_a<sup>T</sup>', '[1, 4]'], ['S_{t-1}', '[4, 4]'], ['v<sub>old</sub><sup>T</sup>', '[1, 4]']],
+ code: 'v_old = torch.einsum("bhk,bhkv->bhv", kt, S)   <span class="c"># 1) 读旧值 S^T k</span>',
+ draw(L, t) {
+  const e = seg(t, .2, 1);
+  const kM = M('ka', row(KA), 'k', 'k_{a}'), sM = M('S', SD, 's', 'S_{t-1}');
+  const rM = M('vold', row(VOLD), 'o', '预测 v_{old}', {reveal: Math.floor(e * 4.99)});
+  const v1 = M('v1', row(V1), 'v', '之前存的 v_{1}', {o: .9});
+  const lines = L.nar ? [[kM, OP('x1', '·'), sM], [OP('e1', '='), rM], [v1]] : [[kM, OP('x1', '·'), sM, OP('e1', '='), rM], [v1]];
+  return {nodes: eqn(L, lines).nodes, ro: `v<sub>old</sub> = ${vec(VOLD)}，之前存的 v<sub>1</sub> = ${vec(V1)}（差别来自 k<sub>b</sub> 的写入）。`};
+ }},
+{title: 'Delta rule ②：误差 = 新值 − 预测', dur: 2000, hold: 2600,
+ body: '<p>我们想让 k<sub>a</sub> 以后读出新值 <span class="v">v<sub>2</sub></span>。现在读出的是 v<sub>old</sub>，差了多少就补多少：误差 e = v<sub>2</sub> − v<sub>old</sub>。</p><p>这正是损失 ½‖S<sup>T</sup>k − v‖² 对 S 的梯度里那一项：∇<sub>S</sub> = k (S<sup>T</sup>k − v)<sup>T</sup> = −k e<sup>T</sup>。</p>',
+ f: 'e<sub>t</sub> = v<sub>t</sub> − S<sub>t−1</sub><sup>T</sup>k<sub>t</sub>',
+ shapes: [['v₂<sup>T</sup>, v<sub>old</sub><sup>T</sup>, e<sup>T</sup>', '[1, 4]']],
+ code: 'err = vt - v_old',
+ draw(L, t) {
+  const e = seg(t, .2, 1);
+  const a = M('v2', row(V2), 'v', '新值 v_{2}'), b = M('vold', row(VOLD), 'o', '预测 v_{old}');
+  const c = M('err', row(ERR), 'v', '误差 e', {reveal: Math.floor(e * 4.99)});
+  const lines = L.nar ? [[a], [OP('m1', '−'), b], [OP('e1', '='), c]] : [[a, OP('m1', '−'), b, OP('e1', '='), c]];
+  return {nodes: eqn(L, lines, {csMax: L.nar ? 44 : 50}).nodes, ro: `e = ${vec(V2)} − ${vec(VOLD)} = <b>${vec(ERR)}</b>`};
+ }},
+{title: 'Delta rule ③：按 β 写回误差的外积', dur: 3600, hold: 2600,
+ body: '<p>把误差沿 k<sub>a</sub> 方向写回：S ← S + β k e<sup>T</sup>。这是学习率为 β 的一步 SGD，等价于 S ← (I − βkk<sup>T</sup>) S + βkv<sup>T</sup>：先擦掉 k 方向上的旧内容，再写新的。</p><p>这里 β = 1、‖k‖ = 1，I − kk<sup>T</sup> 是投影矩阵，k 方向被<b>精确</b>擦掉，和 k 正交的方向一点不动。训练时 β = sigmoid(W<sub>β</sub>x) ∈ (0, 1)，每头一个。</p>',
+ f: 'S<sub>t</sub> = S<sub>t−1</sub> + β<sub>t</sub> k<sub>t</sub> e<sub>t</sub><sup>T</sup> = (I − β<sub>t</sub>k<sub>t</sub>k<sub>t</sub><sup>T</sup>)S<sub>t−1</sub> + β<sub>t</sub>k<sub>t</sub>v<sub>t</sub><sup>T</sup>',
+ shapes: [['β', '1（演示），一般 ∈ (0, 1)'], ['k e<sup>T</sup>', '[4, 4]']],
+ code: 'S = S + kt[..., None] * (bt * (vt - v_old))[..., None, :]   <span class="c"># 去旧 + 写新</span>',
+ draw(L, t) {
+  const e1 = seg(t, 0, .45), e2 = seg(t, .5, 1);
+  const kM = M('k', col(KA), 'k', 'β k_{a}'), eM = M('err', row(ERR), 'v', 'e'), oM = M('kv', DOUT, 's', '误差外积（β = 1）', {reveal: Math.floor(e1 * 16.99)});
+  const sP = M('S', SD, 's', 'S_{t-1}'), sN = M('Snew', SNEW, 's', 'S_{t}', {reveal: Math.floor(e2 * 16.99)});
+  const kv2 = M('kv2', DOUT, 's', '误差外积（β = 1）', {o: e2 > 0 ? 1 : .3});
+  const lines = L.nar ? [[kM, OP('x1', '×'), eM, OP('e1', '='), oM], [sP, OP('p1', '+'), kv2], [OP('e2', '='), sN]]
+    : [[kM, OP('x1', '×'), eM, OP('e1', '='), oM], [sP, OP('p1', '+'), kv2, OP('e2', '='), sN]];
+  return {nodes: eqn(L, lines).nodes, ro: e2 <= 0 ? `外积 β k<sub>a</sub>e<sup>T</sup>：第 i 行 = k<sub>a</sub>[i] × e，β = 1。` : `更新后的 S<sub>t</sub>：只在 k<sub>a</sub> 方向上被修改了。`};
+ }},
+{title: '再读一次：得到新值', dur: 2400, hold: 3000,
+ body: '<p>用 k<sub>a</sub> 再查询一次更新后的状态：读出<b>恰好是 v<sub>2</sub></b>。旧值 v<sub>1</sub> 被替换掉了，而不是像线性注意力那样被加在一起。</p><p>原因：k<sub>a</sub><sup>T</sup>(S + k<sub>a</sub>e<sup>T</sup>) = v<sub>old</sub><sup>T</sup> + ‖k<sub>a</sub>‖²e<sup>T</sup> = v<sub>old</sub><sup>T</sup> + (v<sub>2</sub> − v<sub>old</sub>)<sup>T</sup> = v<sub>2</sub><sup>T</sup>。这就是 DeltaNet 在联想回忆任务上远强于线性注意力的原因。</p>',
+ f: 'k<sub>a</sub><sup>T</sup>S<sub>t</sub> = v<sub>2</sub><sup>T</sup> <span class="n">（β = 1，‖k‖ = 1）</span>',
+ shapes: [['k_a<sup>T</sup> S_t', '[1, 4]']],
+ code: '<span class="c"># 教程 5.4 节：用 k 查询，delta rule → 只剩 v2</span>\nS_del[0, 0].T @ k1',
+ draw(L, t) {
+  const e = seg(t, .2, 1);
+  const kM = M('ka', row(KA), 'k', 'k_{a}'), sM = M('Snew', SNEW, 's', 'S_{t}');
+  const rM = M('o', row(RNEW), 'o', '读出', {reveal: Math.floor(e * 4.99)});
+  const v2 = M('v2', row(V2), 'v', '新值 v_{2}', {o: .9}), lin = M('rl', row(RLIN), 'o', '对照：线性注意力的读出', {o: .55});
+  const lines = L.nar ? [[kM, OP('x1', '·'), sM], [OP('e1', '='), rM], [v2], [lin]] : [[kM, OP('x1', '·'), sM, OP('e1', '='), rM], [v2, OP('g', ''), lin]];
+  return {nodes: eqn(L, lines).nodes, ro: `delta rule 读出 ${vec(RNEW)} = v<sub>2</sub> = ${vec(V2)} ✓；线性注意力读出 ${vec(RLIN)} ✗`};
+ }},
+{title: 'Gated DeltaNet：整张 S 乘一个标量 α', dur: 3000, hold: 2600,
+ body: '<p>delta rule 只能沿当前 k 的方向擦写，清不掉和 k 无关的旧内容。Gated DeltaNet 在每步先把整个状态乘一个<b>每头一个的标量</b> α<sub>t</sub> ∈ [0, 1]：α → 0 时一步清空，α → 1 时退回 DeltaNet。</p><p>下图 α = 0.6：所有 16 个格子<b>一起</b>按同一比例变淡。GDN 论文的话：门控负责快速清除，delta rule 负责精准改写。</p>',
+ f: 'S<sub>t</sub> = α<sub>t</sub>(I − β<sub>t</sub>k<sub>t</sub>k<sub>t</sub><sup>T</sup>)S<sub>t−1</sub> + β<sub>t</sub>k<sub>t</sub>v<sub>t</sub><sup>T</sup>',
+ shapes: [['α_t', '标量，每头一个'], ['S', '[4, 4]']],
+ code: '<span class="c"># GDN：d_k 个通道用同一个 log 衰减</span>\ng = log_alpha[..., None].expand(B, H, T, dk)\nS = g[:, :, t].exp()[..., None] * S',
+ draw(L, t) {
+  const e = ease(seg(t, .15, .85)), a = lerp(1, AG, e);
+  const aM = M('al', [[a]], 'x', 'α', {vmax: 1}), sM = M('Snew', scaleM(SNEW, a), 's', 'α · S', {vmax: VMX});
+  const lines = [[aM, OP('x1', '×'), sM]];
+  return {nodes: eqn(L, lines, {csMax: L.nar ? 52 : 62}).nodes, ro: `α = <b>${a.toFixed(2)}</b>：每个格子都乘 ${a.toFixed(2)}，例如 S[1,1] = ${F(SNEW[0][0])} → ${F(SNEW[0][0] * a)}。`};
+ }},
+{title: 'KDA：Diag(α) 让每一行衰减得不一样', dur: 3000, hold: 3000,
+ body: '<p>KDA 把标量 α 换成一个 <b>d<sub>k</sub> 维向量</b>：Diag(α<sub>t</sub>)S 的效果是<b>第 i 行乘 α<sub>t</sub>[i]</b>。状态的每一行对应一个 key 通道，于是每个通道有自己的遗忘速度。</p><p>下图 α = [0.95, 0.40, 0.80, 0.15]：第 1 行几乎不变（长期记忆），第 4 行很快消失（短期记忆）。标量门控只能让所有记忆以同一个速度遗忘。</p>',
+ f: 'Diag(α<sub>t</sub>) S<sub>t−1</sub>, &nbsp; α<sub>t</sub> ∈ [0, 1]<sup>d<sub>k</sub></sup>',
+ shapes: [['α_t', '[d_k] = [4]，逐通道'], ['Diag(α) S', '第 i 行 × α[i]']],
+ code: 'S = g[:, :, t].exp()[..., None] * S   <span class="c"># 1) 衰减：第 i 行乘 α_t[i]</span>',
+ draw(L, t) {
+  const e = ease(seg(t, .15, .85)), a = AK.map(x => lerp(1, x, e));
+  const aM = M('al', col(a), 'x', 'α', {vmax: 1}), sM = M('Snew', rowScale(SNEW, a), 's', 'Diag(α) S', {vmax: VMX, rl: L.nar ? null : ['通道 1', '通道 2', '通道 3', '通道 4'].map(() => '')});
+  const lines = [[aM, OP('x1', '⊙'), sM]];
+  return {nodes: eqn(L, lines, {csMax: L.nar ? 52 : 62}).nodes, ro: `每行的衰减：${a.map((x, i) => `第 ${i + 1} 行 × ${x.toFixed(2)}`).join('，')}`};
+ }},
+{title: '完整一步 KDA：衰减 → 去旧 → 写新 → 读出', dur: 8000, hold: 3200,
+ body: '<p>把前面几步按 KDA 的顺序拼起来（Kimi Linear 论文式 1）：</p><p>① <b>衰减</b>：S ← Diag(α)S；② <b>读旧值</b>：v<sub>old</sub> = S<sup>T</sup>k（在衰减之后读）；③ <b>去旧写新</b>：S ← S + βk(v − v<sub>old</sub>)<sup>T</sup>；④ <b>读出</b>：o = S<sup>T</sup>q。</p><p>这里 β = 0.7、α = [0.90, 0.50, 0.97, 0.30]，新 token 的 q、k、v 是另外随机生成的。α 全相同时就是 GDN，α ≡ 1 时就是 DeltaNet。</p>',
+ f: 'S<sub>t</sub> = (I − β<sub>t</sub>k<sub>t</sub>k<sub>t</sub><sup>T</sup>) Diag(α<sub>t</sub>) S<sub>t−1</sub> + β<sub>t</sub>k<sub>t</sub>v<sub>t</sub><sup>T</sup>, &nbsp; o<sub>t</sub> = S<sub>t</sub><sup>T</sup>q<sub>t</sub>',
+ shapes: [['α_t', '[4]'], ['β_t', '0.7'], ['q, k, v', '[4]']],
+ code: 'S = g[:, :, t].exp()[..., None] * S                          <span class="c"># ① 衰减</span>\nv_old = torch.einsum("bhk,bhkv->bhv", kt, S)                 <span class="c"># ② 读旧值</span>\nS = S + kt[..., None] * (bt * (vt - v_old))[..., None, :]    <span class="c"># ③ 去旧 + 写新</span>\no_t = torch.einsum("bhk,bhkv->bhv", q[:, :, t], S)           <span class="c"># ④ 读出</span>',
+ draw(L, t) {
+  const ph = t >= 1 ? 4 : Math.floor(t * 4), u = t >= 1 ? 1 : t * 4 - ph;
+  let S = SNEW, lab = 'S_{t-1}';
+  if (ph === 0) { S = lerpM(SNEW, F1, ease(seg(u, .2, .9))); lab = '① Diag(α) S'; }
+  else if (ph === 1) { S = F1; lab = 'Diag(α) S'; }
+  else if (ph === 2) { S = lerpM(F1, F2, ease(seg(u, .2, .9))); lab = '③ 去旧写新后'; }
+  else { S = F2; lab = 'S_{t}'; }
+  const aM = M('al', col(AN), 'x', 'α', {vmax: 1, o: ph === 0 ? 1 : .45});
+  const kc = M('kc', col(KN), 'k', 'k', {o: ph === 1 || ph === 2 ? 1 : .35});
+  const sM = M('Snew', S, 's', lab);
+  const vh = M('vold', row(FOLD), 'o', '② 预测 v_{old}', {o: ph >= 1 ? 1 : .15, reveal: ph >= 1 ? 4 : 0});
+  const vv = M('vn', row(VN), 'v', 'v', {o: ph >= 1 ? 1 : .35});
+  const oo = M('o', row(FO), 'o', '④ 读出 o', {o: ph >= 3 ? 1 : .15, reveal: ph >= 3 ? Math.floor(seg(u, .1, .9) * 4.99) + (t >= 1 ? 4 : 0) : 0});
+  const qq = M('qn', row(QN), 'q', 'q', {o: ph >= 3 ? 1 : .35});
+  const lines = L.nar ? [[aM, OP('x1', '⊙'), sM, OP('g1', ''), kc], [vv, OP('g2', ''), vh], [qq, OP('g3', ''), oo]]
+    : [[aM, OP('x1', '⊙'), sM, OP('g1', ''), kc], [vv, OP('g2', ''), vh], [qq, OP('g3', ''), oo]];
+  const ro = ['① 衰减：第 i 行乘 α[i] = ' + vec(AN), `② 读旧值 v<sub>old</sub> = ${vec(FOLD)}；误差 v − v<sub>old</sub> = ${vec(FERR)}`, `③ 写入 β k (v − v<sub>old</sub>)<sup>T</sup>，β = ${BN}`, `④ 读出 o = <b>${vec(FO)}</b>`][Math.min(3, ph)];
+  return {nodes: eqn(L, lines, {csMax: L.nar ? 34 : 44}).nodes, ro};
+ }},
+{title: 'Kimi Linear：20 层 KDA + 7 层全局 MLA', dur: 2600, hold: 3200,
+ body: '<p>固定大小的状态容量有限，长上下文里的精确检索还是要靠全局注意力。Kimi Linear 按 <b>3 层 KDA : 1 层 MLA</b> 逐层交错（论文第 4 节）。HF config：27 层，全注意力在第 4、8、12、16、20、24、27 层，其余 20 层是 KDA。</p><p>27 层里 7 层 MLA，比例是 20:7，<b>严格说不是精确的 3:1</b>（第 27 层也是 MLA）。MLA 层用 NoPE（不加位置编码），位置信息交给 KDA；FFN 是 MoE（256 专家选 8 + 1 共享）。</p>',
+ f: 'KDA : MLA = 20 : 7 <span class="n">（≈ 3 : 1）</span>',
+ shapes: [['KDA 层', '32 头 × d_k = d_v = 128'], ['MLA 层', 'kv_lora_rank 512 + rope 64，NoPE']],
+ code: '<span class="c"># config.json → linear_attn_config</span>\n"full_attn_layers": [4, 8, 12, 16, 20, 24, 27],\n"kda_layers": [1, 2, 3, 5, …, 25, 26],   <span class="c"># 20 层</span>\n"num_heads": 32, "head_dim": 128, "short_conv_kernel_size": 4,\n"mla_use_nope": true',
+ draw(L, t) {
+  const nodes = [], perRow = L.nar ? 9 : 27, rows = Math.ceil(NL / perRow);
+  const gap = L.nar ? 5 : 4, bw = Math.min(L.nar ? 34 : 30, (L.W - 2 * L.padX - (perRow - 1) * gap) / perRow), bh = L.nar ? 56 : 120;
+  const x0 = (L.W - (perRow * bw + (perRow - 1) * gap)) / 2, y0 = L.nar ? 70 : Math.max(60, (L.H - bh - 140) / 2);
+  const shown = t >= 1 ? NL : Math.floor(seg(t, 0, .85) * NL + 1e-9);
+  for (let l = 1; l <= NL; l++) {
+    const r = Math.floor((l - 1) / perRow), c = (l - 1) % perRow, mla = FULL.includes(l);
+    const x = x0 + c * (bw + gap), y = y0 + r * (bh + 44);
+    nodes.push({t: 'box', k: 'ly' + l, x, y, w: bw, h: bh, rx: 5, label: mla ? 'M' : 'K', lcls: 't-mid', fill: mla ? 'k' : 'v', tint: mla ? .55 : .25, stroke: mla ? 'k' : 'v', sw: 1.2, o: l <= shown ? 1 : .12});
+    nodes.push({t: 'text', k: 'ln' + l, x: x + bw / 2, y: y + bh + 18, s: String(l), cls: 't-sm t-c', o: l <= shown ? 1 : .2});
+  }
+  const yb = y0 + rows * (bh + 44) + 16;
+  nodes.push({t: 'box', k: 'lgK', x: L.W / 2 - (L.nar ? 175 : 230), y: yb, w: L.nar ? 168 : 220, h: 40, label: 'K：KDA（固定状态）', lcls: 't-sm', fill: 'v', tint: .25, stroke: 'v', sw: 1.2});
+  nodes.push({t: 'box', k: 'lgM', x: L.W / 2 + (L.nar ? 7 : 10), y: yb, w: L.nar ? 168 : 220, h: 40, label: 'M：MLA（随 T 增长）', lcls: 't-sm', fill: 'k', tint: .55, stroke: 'k', sw: 1.2});
+  const nK = Array.from({length: shown}, (_, i) => i + 1).filter(l => !FULL.includes(l)).length;
+  return {nodes, ro: `已显示 ${shown} 层：KDA <b>${nK}</b> 层，MLA <b>${shown - nK}</b> 层。`};
+ }},
+{title: '缓存量：KDA 固定，MLA 随长度增长', dur: 9000, hold: 3600,
+ body: '<p>每层 KDA 的缓存是固定的：32 个头的状态 32×128×128 = 524,288 个数，加上 3 个短卷积缓存 3×4096×3 = 36,864 个数。每层 MLA 每个 token 缓存 512 + 64 = 576 个数（压缩 latent + RoPE 部分）。</p><p>T 越长，KDA 的固定项越可以忽略，混合架构的缓存趋于全 MLA 的 7/27，减少约 <b>74%</b>；论文摘要报告「KV cache 最多减少 75%」（按 3:1 计）。短上下文时固定项不小：一层 KDA 的状态约等于一层 MLA 存 974 个 token。</p>',
+ f: '缓存 = 7 · 576 · T + 20 · 561,152 <span class="n">vs</span> 27 · 576 · T',
+ shapes: [['bf16', '2 字节 / 数，batch = 1'], ['T', '1K → 1M（对数刻度）']],
+ code: 'full = n_layers * mla_tok * T * bytes_per\nhyb  = (n_mla * mla_tok * T + n_kda * kda_state) * bytes_per',
+ draw(L, t) {
+  const nodes = [], lg = lerp(10, 20, ease(t)), T0 = Math.round(Math.pow(2, lg));
+  const cf = cacheFull(T0), ch = cacheHyb(T0), kdaPart = 20 * KDA_ST * 2, maxB = cacheFull(2 ** 20);
+  const x0 = L.padX + (L.nar ? 0 : 40), bwMax = L.W - L.padX - x0 - (L.nar ? 0 : 120);
+  const y0 = L.nar ? 120 : 120, bh = L.nar ? 34 : 40, gapY = L.nar ? 96 : 92;
+  const sc = b => Math.max(2, bwMax * Math.sqrt(b / maxB));      /* 用平方根刻度，短上下文时也看得见 */
+  nodes.push({t: 'text', k: 'tT', x: L.W / 2, y: y0 - 60, s: `上下文长度 T = ${T0.toLocaleString('en-US')} token`, cls: 't-ttl t-c'});
+  const rowsDef = [['全 MLA（27 层）', cf, null], ['Kimi Linear（7 MLA + 20 KDA）', ch, kdaPart]];
+  rowsDef.forEach(([nm, b, kp], i) => {
+    const y = y0 + i * gapY;
+    nodes.push({t: 'text', k: 'nm' + i, x: x0, y: y - 10, s: nm, cls: 't-sm'});
+    const w = sc(b);
+    if (kp == null) nodes.push({t: 'box', k: 'b' + i, x: x0, y, w, h: bh, rx: 4, label: '', fill: 'k', tint: .6, stroke: 'k', sw: 1});
+    else {
+      const wk = Math.min(w, sc(b) * (kp / b));
+      nodes.push({t: 'box', k: 'b' + i, x: x0, y, w, h: bh, rx: 4, label: '', fill: 'k', tint: .6, stroke: 'k', sw: 1});
+      nodes.push({t: 'box', k: 'bk' + i, x: x0, y, w: Math.max(2, wk), h: bh, rx: 4, label: '', fill: 'v', tint: .5, stroke: 'v', sw: 1});
+    }
+    nodes.push({t: 'text', k: 'vv' + i, x: L.nar ? L.W - L.padX : x0 + w + 8, y: L.nar ? y - 10 : y + bh / 2 + 5, s: fmtB(b), cls: L.nar ? 't-mid t-e' : 't-mid'});
+  });
+  const yl = y0 + 2 * gapY + 10;
+  nodes.push({t: 'box', k: 'lgv', x: L.W / 2 - (L.nar ? 170 : 200), y: yl, w: 18, h: 18, rx: 3, label: '', fill: 'v', tint: .5, stroke: 'v', sw: 1});
+  nodes.push({t: 'text', k: 'lgvt', x: L.W / 2 - (L.nar ? 146 : 176), y: yl + 14, s: 'KDA 固定状态', cls: 't-sm'});
+  nodes.push({t: 'box', k: 'lgk', x: L.W / 2 + (L.nar ? 4 : 20), y: yl, w: 18, h: 18, rx: 3, label: '', fill: 'k', tint: .6, stroke: 'k', sw: 1});
+  nodes.push({t: 'text', k: 'lgkt', x: L.W / 2 + (L.nar ? 28 : 44), y: yl + 14, s: 'MLA cache（∝ T）', cls: 't-sm'});
+  nodes.push({t: 'text', k: 'red', x: L.W / 2, y: yl + 70, s: `减少 ${((1 - ch / cf) * 100).toFixed(1)}%`, cls: 't-ttl t-c', fill: 'accent'});
+  nodes.push({t: 'text', k: 'nt', x: L.W / 2, y: yl + 98, s: '条长按平方根刻度画；极限 1 − 7/27 ≈ 74.1%', cls: 't-sm t-c'});
+  return {nodes, ro: `T = ${T0.toLocaleString('en-US')}：全 MLA ${fmtB(cf)}，Kimi Linear ${fmtB(ch)}（其中 KDA 固定部分 ${fmtB(kdaPart)}），减少 <b>${((1 - ch / cf) * 100).toFixed(1)}%</b>。`};
+ }}
+];
+VZ.player({steps, layout, state: {}});
+
+}
+</script>
+</body>
+</html>

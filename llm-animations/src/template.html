@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700&family=Spectral:ital,wght@1,500;1,600&display=swap" rel="stylesheet">
+<style>
+{{CSS}}
+{{PAGECSS}}
+</style>
+</head>
+<body>
+<header class="hd"><div class="wrap">
+<div class="top">{{BACK}}<span>{{KICKER}}</span></div>
+<h1>{{H1}}</h1>
+<p>{{LEDE}}</p>
+<div class="legend">{{LEGEND}}</div>
+</div></header>
+<main class="wrap grid">
+<section class="stagecol" aria-label="动画">
+<div class="fig" id="fig"><svg id="svg" role="img" aria-label="{{H1}} 分步动画"></svg><div class="tip" id="tip"></div></div>
+<div class="readout" id="ro" aria-live="polite"></div>
+<div class="ctrl">
+<button type="button" id="prev" aria-label="上一步"></button>
+<button type="button" id="play" class="play" aria-label="播放"></button>
+<button type="button" id="next" aria-label="下一步"></button>
+<input type="range" id="rng" min="0" max="1" step="1" value="0" aria-label="跳到第几步">
+<span class="cnt" id="cnt"></span>
+</div>
+</section>
+<aside class="panel" aria-live="polite">
+<div class="sn" id="sn"></div>
+<h2 id="st"></h2>
+<div class="sb" id="sb"></div>
+<div class="formula" id="sf"></div>
+<dl class="shapes" id="ss"></dl>
+<pre class="code" id="sc"></pre>
+<ol class="steps" id="steps"></ol>
+</aside>
+</main>
+<footer class="wrap ft">{{FOOT}}</footer>
+<script>
+{
+{{CORE}}
+{{PAGEJS}}
+}
+</script>
+</body>
+</html>

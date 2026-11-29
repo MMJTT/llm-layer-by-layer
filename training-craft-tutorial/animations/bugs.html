@@ -1,0 +1,883 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数据与实现 bug 巡检动画</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700&family=Spectral:ital,wght@1,500;1,600&display=swap" rel="stylesheet">
+<style>
+/* VOICE   everyday learning: a careful textbook figure, calm and exact
+   IDEA    the figure plate of a good ML textbook, made to move: real matrices, real numbers, one step at a time
+   PICTURE the computation itself, drawn large; tensors as coloured grids whose cells carry the numbers
+   COLOUR  white (night #0d0e18), ink, ultramarine accent; Q blue, K vermilion, V green, scores berry, output amber
+   TYPE    Noto Serif SC 700 for titles, Inter + Noto Sans SC for text, Spectral italic for maths, JetBrains Mono for code
+   LAYOUT  laptop: stage left, lesson panel right; phone: title, stage, sticky controls, lesson */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf3);--ink2:light-dark(#5d5a66,#a3a2b6);
+--line:light-dark(#e2e3ea,#262940);--panel:light-dark(#f5f6fa,#131526);--accent:light-dark(#1d2bd8,#8b96ff);
+--q:light-dark(#1d2bd8,#8b96ff);--k:light-dark(#d9480f,#ff8157);--v:light-dark(#0b8a64,#3fd3a0);
+--s:light-dark(#b5257f,#f07cc4);--o:light-dark(#b7791f,#f2b84b);--x:light-dark(#3b3f4a,#c3c6d4);
+--chip:light-dark(#ffffff,#1a1c2e);--codebg:light-dark(#0f1226,#080914);--codeink:#dfe3ff}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 Inter,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;overflow-x:clip;-webkit-text-size-adjust:100%}
+a{color:var(--accent)}
+.wrap{max-width:1400px;margin:0 auto;padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+.hd{padding-top:clamp(18px,3vw,40px);padding-bottom:clamp(14px,2vw,24px);border-bottom:1px solid var(--line)}
+.hd .top{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:14px;color:var(--ink2);margin-bottom:10px}
+.hd .top a{text-decoration:none;font-weight:500}
+.hd h1{font:700 clamp(28px,4.2vw,46px)/1.1 "Noto Serif SC",serif;letter-spacing:-.01em;margin:0 0 10px;text-wrap:balance}
+.hd p{margin:0;max-width:68ch;color:var(--ink2);font-size:16px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:12px;font-size:14px;color:var(--ink2)}
+.legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.legend i{width:12px;height:12px;border-radius:3px;display:inline-block}
+.grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
+@media(min-width:1000px){.grid{grid-template-columns:minmax(0,1fr) 380px}.panel{border-left:1px solid var(--line);position:sticky;top:0;max-height:100svh;overflow:auto}}
+.stagecol{padding-top:16px}
+.fig{position:relative;min-height:300px;touch-action:manipulation}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font:500 13px/1.3 Inter,sans-serif;padding:5px 8px;border-radius:6px;opacity:0;transition:opacity .15s;white-space:nowrap;z-index:2}
+.readout{min-height:3.4em;margin:6px 0 0;padding:10px 14px;border-radius:10px;background:var(--panel);font-size:15px;line-height:1.55;color:var(--ink);overflow-wrap:anywhere}
+.readout:empty{background:transparent}
+.readout b{font-weight:600}
+.readout .m{font-family:Spectral,"Noto Serif SC",serif;font-style:italic;font-size:17px}
+.ctrl{display:flex;align-items:center;gap:8px;padding:12px 0;background:var(--bg);z-index:3}
+@media(max-width:999px){.ctrl{position:sticky;bottom:0;border-top:1px solid var(--line);padding-bottom:max(12px,env(safe-area-inset-bottom,0px))}}
+.ctrl button{flex:none;width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--chip);color:var(--ink);display:grid;place-items:center;cursor:pointer}
+.ctrl button:hover{border-color:var(--accent)}
+.ctrl button:focus-visible,.steps button:focus-visible,.ctrl input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ctrl button.play{width:52px;height:52px;background:var(--accent);border-color:var(--accent);color:#fff}
+:root[data-theme=dark] .ctrl button.play{color:#0d0e18}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .ctrl button.play{color:#0d0e18}}
+.ctrl button:disabled{opacity:.35;cursor:default}
+.ctrl svg{width:20px;height:20px}
+.ctrl input[type=range]{flex:1;appearance:none;-webkit-appearance:none;height:44px;background:transparent;cursor:pointer}
+.ctrl input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--line) var(--p,0%))}
+.ctrl input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--line) var(--p,0%))}
+.ctrl input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:var(--bg);border:3px solid var(--accent);margin-top:-8px}
+.ctrl input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:var(--bg);border:3px solid var(--accent)}
+.cnt{flex:none;font:500 14px Inter,sans-serif;color:var(--ink2);font-variant-numeric:tabular-nums;white-space:nowrap;min-width:3.6em;text-align:right}
+.panel{padding:18px 0 32px}
+@media(min-width:1000px){.panel{padding:22px 0 32px 26px}}
+.sn{font-size:14px;color:var(--accent);font-weight:600}
+.panel h2{font:700 24px/1.25 "Noto Serif SC",serif;margin:4px 0 10px;text-wrap:balance}
+.sb{font-size:16px;line-height:1.7}
+.sb p{margin:0 0 10px}
+.sb b{font-weight:600}
+.sb .q{color:var(--q);font-weight:600}.sb .k{color:var(--k);font-weight:600}.sb .v{color:var(--v);font-weight:600}.sb .s{color:var(--s);font-weight:600}.sb .o{color:var(--o);font-weight:600}
+.formula{font:italic 500 20px/1.5 Spectral,"Noto Serif SC",serif;margin:12px 0;padding:10px 14px;border-left:3px solid var(--accent);background:var(--panel);border-radius:0 8px 8px 0;overflow-x:auto;white-space:nowrap}
+.formula:empty{display:none}
+.formula .n{font-style:normal;font-family:Inter,sans-serif;font-size:16px}
+.shapes{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;margin:12px 0;font-size:15px}
+.shapes:empty{display:none}
+.shapes dt{font-family:Spectral,serif;font-style:italic;font-size:17px;white-space:nowrap}
+.shapes dd{margin:0;font-family:"JetBrains Mono",monospace;font-size:14px;color:var(--ink2);overflow-wrap:anywhere}
+.code{margin:12px 0;padding:12px 14px;border-radius:10px;background:var(--codebg);color:var(--codeink);font:13px/1.6 "JetBrains Mono",ui-monospace,monospace;overflow-x:auto;white-space:pre}
+.code:empty{display:none}
+.code .c{color:#8f97c7}
+.steps{list-style:none;margin:20px 0 0;padding:16px 0 0;border-top:1px solid var(--line);display:grid;gap:2px;counter-reset:s}
+.steps button{width:100%;text-align:left;display:flex;gap:10px;align-items:baseline;background:none;border:0;color:var(--ink2);font:15px/1.4 Inter,"Noto Sans SC",sans-serif;padding:8px 10px;border-radius:8px;cursor:pointer;min-height:40px}
+.steps button::before{counter-increment:s;content:counter(s);flex:none;width:1.6em;font-variant-numeric:tabular-nums;color:var(--ink2);text-align:right}
+.steps button:hover{background:var(--panel);color:var(--ink)}
+.steps button[aria-current=step]{background:var(--panel);color:var(--ink);font-weight:600}
+.steps button[aria-current=step]::before{color:var(--accent)}
+.ft{border-top:1px solid var(--line);padding-top:18px;padding-bottom:32px;font-size:14px;color:var(--ink2)}
+.ft p{margin:0 0 6px;max-width:80ch}
+/* svg */
+svg text{font-family:Inter,"Noto Sans SC",sans-serif;fill:var(--ink)}
+svg .nd{transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .45s}
+svg .cell{transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .35s}
+svg .cell rect{transition:fill .25s}
+svg .cell text{font:500 13px Inter,sans-serif;text-anchor:middle;pointer-events:none;transition:opacity .25s}
+svg .ml{font:600 16px Spectral,"Noto Serif SC",serif;font-style:italic;text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1)}
+svg .ms{font:13px "JetBrains Mono",monospace;fill:var(--ink2);text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1)}
+svg .rl{font:500 14px Inter,"Noto Sans SC",sans-serif;text-anchor:end;transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .3s}
+svg .cl{font:13px Inter,"Noto Sans SC",sans-serif;fill:var(--ink2);text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .3s}
+svg .hb{fill:none;stroke:var(--ink);stroke-width:2.5;transition:transform .22s ease-out,opacity .2s}
+svg .hb.a{stroke:var(--accent)}
+svg .t-big{font:italic 600 22px Spectral,"Noto Serif SC",serif}
+svg .t-mid{font:500 15px Inter,"Noto Sans SC",sans-serif}
+svg .t-sm{font:13px Inter,"Noto Sans SC",sans-serif;fill:var(--ink2)}
+svg .t-ttl{font:700 16px "Noto Serif SC",serif}
+svg .t-c{text-anchor:middle}
+svg .t-e{text-anchor:end}
+svg .bx rect{transition:fill .3s,stroke .3s}
+svg .bx text{text-anchor:middle;pointer-events:none}
+svg .clk{cursor:pointer}
+svg .clk:hover rect{stroke:var(--accent);stroke-width:2.5}
+svg .arr{fill:none;stroke:var(--ink2);stroke-width:1.6}
+svg .arr.a{stroke:var(--accent)}
+svg .pth{fill:none;transition:stroke-width .3s,opacity .3s,stroke .3s}
+@media(prefers-reduced-motion:reduce){svg .nd,svg .cell,svg .ml,svg .ms,svg .rl,svg .cl,svg .hb{transition:none}}
+svg .t-big.sm{font-size:18px}
+
+
+</style>
+</head>
+<body>
+<header class="hd"><div class="wrap">
+<div class="top"><span>训练基本功动画 · 10 / Bug 排查清单</span></div>
+<h1>一条 SFT 样本上的 bug 巡检：shift、mask、因果性与 zero_grad</h1>
+<p>拿 notebook 里真实的一条 SFT 样本（「请计算2加7」→「2+7=9」），把 input_ids、labels、logits 的对齐关系一格一格摆出来：正确的 shift 是什么样，没 shift、shift 两次、mask 错位、pad 进 loss 各自错在哪一格；再看注意力的因果三角，以及 mask 全 1 时「改掉未来、过去也跟着变」的因果性检查；最后看 zero_grad 放错位置让梯度越积越大，以及 overfit 一个 batch 能抓住哪些 bug、漏掉哪些。表里的 loss 数字来自 notebook 的真实实验，注意力和 SGD 部分在页面里用固定种子真实算出。</p>
+<div class="legend"><span><i style="background:var(--accent)"></i>特殊 token / pad</span><span><i style="background:var(--x)"></i>输入 / 残差流</span><span><i style="background:var(--v)"></i>助手回答</span><span><i style="background:var(--o)"></i>计 loss 的 label</span><span><i style="background:var(--k)"></i>bug / 泄漏</span><span><i style="background:var(--s)"></i>概率 / 注意力权重</span></div>
+</div></header>
+<main class="wrap grid">
+<section class="stagecol" aria-label="动画">
+<div class="fig" id="fig"><svg id="svg" role="img" aria-label="一条 SFT 样本上的 bug 巡检：shift、mask、因果性与 zero_grad 分步动画"></svg><div class="tip" id="tip"></div></div>
+<div class="readout" id="ro" aria-live="polite"></div>
+<div class="ctrl">
+<button type="button" id="prev" aria-label="上一步"></button>
+<button type="button" id="play" class="play" aria-label="播放"></button>
+<button type="button" id="next" aria-label="下一步"></button>
+<input type="range" id="rng" min="0" max="1" step="1" value="0" aria-label="跳到第几步">
+<span class="cnt" id="cnt"></span>
+</div>
+</section>
+<aside class="panel" aria-live="polite">
+<div class="sn" id="sn"></div>
+<h2 id="st"></h2>
+<div class="sb" id="sb"></div>
+<div class="formula" id="sf"></div>
+<dl class="shapes" id="ss"></dl>
+<pre class="code" id="sc"></pre>
+<ol class="steps" id="steps"></ol>
+</aside>
+</main>
+<footer class="wrap ft"><p>对应教程：<b>training-craft-tutorial / 10_数据与实现bug_显存_DDP排查清单.ipynb</b> 的 10.2.4 节（动画格所在处）。第 1–2 步对应 10.2.2–10.2.3 节（token 角色与 labels 审计），第 3–7 步对应 10.1.2 与 10.2.1 节（shift、mask、pad 四种 bug），第 8–10 步对应 10.3.1 节（因果性检查），第 11 步对应 10.5.1 节（zero_grad），第 12 步对应 10.1.2 节的 overfit 结果表，第 13 步对应 10.9 节的清单。</p><p>玩具规模：loss 曲线和结果表来自 notebook 里 0.53M 参数的 TINY MiniMind（hidden 64、2 层）在 6 条样本上 overfit 200 步（AdamW lr 3e-3）；注意力是页面里 8 个 token、d = 6、固定种子的单头注意力；zero_grad 一步用 4 维线性回归、SGD lr 0.15 跑 12 步。数字只说明机制，不是真实规模模型的数值。方向键 ← → 翻页，空格播放。</p></footer>
+<script>
+{
+/* VZ: tiny keyed SVG scene renderer + step player shared by every page */
+const VZ = (() => {
+  const NS = 'http://www.w3.org/2000/svg', BASE = 40;
+  const PAL = {
+    light: {bg:'#ffffff',base:'#eef0f5',ink:'#14110f',ink2:'#5d5a66',line:'#d9dbe3',accent:'#1d2bd8',
+      q:'#1d2bd8',k:'#d9480f',v:'#0b8a64',s:'#b5257f',p:'#b5257f',o:'#b7791f',x:'#3b4a6b',neg:'#8f877d',negx:'#c08a3e',
+      dk:'#14110f',lt:'#ffffff'},
+    dark: {bg:'#0d0e18',base:'#1c1f31',ink:'#ecebf3',ink2:'#a3a2b6',line:'#2b2e45',accent:'#8b96ff',
+      q:'#8b96ff',k:'#ff8157',v:'#3fd3a0',s:'#f07cc4',p:'#f07cc4',o:'#f2b84b',x:'#b8c4e0',neg:'#8d8374',negx:'#d9a85c',
+      dk:'#0d0e18',lt:'#ecebf3'}
+  };
+  const isDark = () => {
+    const a = document.documentElement.dataset.theme;
+    if (a === 'dark') return true; if (a === 'light') return false;
+    return !!(window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+  };
+  const pal = () => PAL[isDark() ? 'dark' : 'light'];
+  const hx = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const mixA = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  const rgb = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+  const lum = c => (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255;
+  function heat(kind, v, vmax) {
+    const P = pal(), base = hx(P.base);
+    if (v == null || Number.isNaN(v)) return {f: P.base, tc: P.ink2};
+    let col = hx(P[kind] || P.x), a = Math.min(1, Math.abs(v) / (vmax || 1));
+    if (kind === 'p') a = Math.pow(Math.max(0, v), 0.75);
+    else if (v < 0) col = hx(kind === 'x' ? P.negx : P.neg);
+    a = 0.08 + 0.92 * a;
+    const c = mixA(base, col, a);
+    return {f: rgb(c), tc: lum(c) > 0.55 ? P.dk : P.lt};
+  }
+  const color = k => pal()[k] || k;
+  const fmt = (v, d = 2) => v == null ? '' : (v < 0 ? '−' : '') + Math.abs(v).toFixed(d);
+
+  function E(tag, attrs, par) {
+    const e = document.createElementNS(NS, tag);
+    if (attrs) for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (par) par.appendChild(e);
+    return e;
+  }
+  function setT(e, x, y, s) {
+    const v = `translate(${(+x).toFixed(1)}px,${(+y).toFixed(1)}px)` + (s != null && Math.abs(s - 1) > 1e-3 ? ` scale(${s.toFixed(4)})` : '');
+    if (e._tr !== v) { e._tr = v; e.style.transform = v; }
+  }
+  function setA(e, k, v) { if (e['_a' + k] !== v) { e['_a' + k] = v; e.setAttribute(k, v); } }
+  function setO(e, o) { const v = String(+o.toFixed(3)); if (e._op !== v) { e._op = v; e.style.opacity = v; } }
+  function rich(e, s) {
+    s = s == null ? '' : String(s);
+    if (e._rs === s) return; e._rs = s; e.textContent = '';
+    const re = /([_^])\{([^}]*)\}/g; let last = 0, m, shift = 0;
+    const add = (txt, dy, small) => {
+      const t = E('tspan', null, e); t.textContent = txt;
+      if (dy) t.setAttribute('dy', dy + 'em');
+      if (small) t.setAttribute('font-size', '0.72em');
+    };
+    while ((m = re.exec(s))) {
+      if (m.index > last) { add(s.slice(last, m.index), shift ? -shift : 0); shift = 0; }
+      const d = m[1] === '_' ? 0.32 : -0.42; add(m[2], d - shift, true); shift = d; last = re.lastIndex;
+    }
+    if (last < s.length) add(s.slice(last), shift ? -shift : 0);
+  }
+
+  let svg, root, tipEl, figEl;
+  const map = new Map();
+  function mount(s, tip) {
+    svg = s; tipEl = tip; figEl = s.parentNode;
+    svg.innerHTML = '';
+    const defs = E('defs', null, svg);
+    defs.innerHTML = `<pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="7" height="7" class="hatchbg"/><line x1="0" y1="0" x2="0" y2="7" class="hatchln" stroke-width="3"/></pattern>`
+      + ['ink2', 'accent', 'q', 'k', 'v', 's', 'o'].map(c => `<marker id="mk-${c}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mkf-${c}"/></marker>`).join('');
+    root = E('g', null, svg);
+    map.clear();
+  }
+  function paintDefs() {
+    const P = pal();
+    svg.querySelectorAll('.hatchbg').forEach(e => e.setAttribute('fill', P.base));
+    svg.querySelectorAll('.hatchln').forEach(e => e.setAttribute('stroke', isDark() ? '#3a3e58' : '#cfd2dc'));
+    ['ink2', 'accent', 'q', 'k', 'v', 's', 'o'].forEach(c => svg.querySelectorAll('.mkf-' + c).forEach(e => e.setAttribute('fill', P[c])));
+  }
+  function tip(txt, x, y) {
+    if (!tipEl) return;
+    if (!txt) { tipEl.style.opacity = 0; return; }
+    tipEl.textContent = txt; tipEl.style.opacity = 1;
+    const W = figEl.clientWidth, w = tipEl.offsetWidth || 120;
+    tipEl.style.left = Math.max(4, Math.min(W - w - 4, x - w / 2)) + 'px';
+    tipEl.style.top = Math.max(0, y - 34) + 'px';
+  }
+
+  const R = {};
+  R.mat = (g, n) => {
+    const data = n.data, rows = data.length, cols = data[0].length;
+    const sig = `${rows}x${cols}|${n.rl ? n.rl.length : 0}|${n.cl ? n.cl.length : 0}|${(n.boxes || []).length}`;
+    if (g._sig !== sig) {
+      g._sig = sig; g.textContent = '';
+      g._cells = []; g._rl = []; g._cl = []; g._bx = [];
+      const cg = E('g', null, g);
+      for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+        const c = E('g', {class: 'cell'}, cg);
+        c._r = E('rect', {x: 1.5, y: 1.5, width: BASE - 3, height: BASE - 3, rx: 5}, c);
+        c._t = E('text', {x: BASE / 2, y: BASE / 2 + 4.6}, c);
+        const show = ev => { if (!c._info) return; const b = figEl.getBoundingClientRect(), r = c.getBoundingClientRect(); tip(c._info, r.left - b.left + r.width / 2, r.top - b.top); };
+        c.addEventListener('pointerenter', show); c.addEventListener('click', show);
+        c.addEventListener('pointerleave', () => tip(''));
+        g._cells.push(c);
+      }
+      (n.rl || []).forEach(() => g._rl.push(E('text', {class: 'rl'}, g)));
+      (n.cl || []).forEach(() => g._cl.push(E('text', {class: 'cl'}, g)));
+      g._lab = E('text', {class: 'ml'}, g); g._shp = E('text', {class: 'ms'}, g);
+      (n.boxes || []).forEach(() => g._bx.push(E('rect', {class: 'hb', rx: 6}, g)));
+    }
+    const cs = n.cs, s = cs / BASE, dec = n.dec == null ? 2 : n.dec;
+    const num = n.num != null ? n.num : cs >= 37;
+    const vmax = n.vmax || Math.max(1e-6, ...data.flat().filter(v => v != null).map(Math.abs));
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+      const c = g._cells[i * cols + j];
+      const p = n.pos ? n.pos(i, j) : [j, i];
+      const op = n.op ? n.op(i, j) : 1;
+      if (c._live !== !!n.live) { c._live = !!n.live; c.style.transition = n.live ? 'opacity .35s' : ''; }
+      setT(c, p[0] * cs, p[1] * cs, s); setO(c, op);
+      if (op > 0.05) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0] + 1); y1 = Math.max(y1, p[1] + 1); }
+      const shown = n.vis ? n.vis(i, j) : (n.reveal == null || i * cols + j < n.reveal);
+      const masked = n.mask && n.mask(i, j);
+      const v = data[i][j];
+      let f, tc, txt = '';
+      if (masked) { f = 'url(#hatch)'; tc = pal().ink2; txt = '−∞'; }
+      else if (!shown || v == null) { f = pal().base; tc = pal().ink2; txt = ''; }
+      else { const h = heat(n.kind || 'x', v, vmax); f = h.f; tc = h.tc; txt = fmt(v, dec); }
+      setA(c._r, 'fill', f);
+      setA(c._r, 'stroke', !shown && !masked ? pal().line : 'none');
+      setA(c._r, 'stroke-dasharray', !shown && !masked ? '3 3' : 'none');
+      c._t.textContent !== txt && (c._t.textContent = txt);
+      setA(c._t, 'fill', tc); setO(c._t, num || masked ? 1 : 0);
+      c._info = masked ? `${n.name || ''}[${i},${j}] = −∞（被遮住）` : (shown && v != null ? `${n.name || ''}[${i},${j}] = ${fmt(v, 3)}` : '');
+    }
+    if (x0 > x1) { x0 = 0; y0 = 0; x1 = cols; y1 = rows; }
+    const cx = (x0 + x1) / 2 * cs;
+    rich(g._lab, n.label || ''); rich(g._shp, n.shape || '');
+    const lb = n.lpos === 'bottom';
+    setT(g._lab, n.lx != null ? n.lx : cx, lb ? y1 * cs + 22 : y0 * cs - (n.cl ? 30 : 12));
+    setT(g._shp, n.lx != null ? n.lx : cx, lb ? y1 * cs + 42 : y1 * cs + 20);
+    (n.rl || []).forEach((t, i) => { const e = g._rl[i]; rich(e, t); setT(e, x0 * cs - 10, (y0 + i + 0.5) * cs + 5); setO(e, n.rlop ? n.rlop(i) : 1); });
+    (n.cl || []).forEach((t, j) => { const e = g._cl[j]; rich(e, t); setT(e, (x0 + j + 0.5) * cs, y0 * cs - 9); });
+    (n.boxes || []).forEach((b, k) => {
+      const e = g._bx[k]; if (!b) { setO(e, 0); return; }
+      setO(e, b.op == null ? 1 : b.op); setT(e, b.c * cs - 1, b.r * cs - 1);
+      setA(e, 'width', b.w * cs + 2); setA(e, 'height', b.h * cs + 2);
+      setA(e, 'class', 'hb' + (b.a ? ' a' : ''));
+    });
+  };
+  R.text = (g, n) => {
+    if (!g._e) { g.textContent = ''; g._e = E('text', null, g); }
+    setA(g._e, 'class', n.cls || 't-mid'); rich(g._e, n.s);
+    if (n.fill) setA(g._e, 'style', 'fill:' + color(n.fill)); else setA(g._e, 'style', '');
+  };
+  R.box = (g, n) => {
+    if (!g._r) {
+      g.textContent = ''; g._r = E('rect', null, g); g._l = E('text', null, g); g._s = E('text', null, g);
+    }
+    setA(g, 'class', 'nd bx' + (n.click ? ' clk' : ''));
+    setA(g._r, 'width', n.w); setA(g._r, 'height', n.h); setA(g._r, 'rx', n.rx == null ? 10 : n.rx);
+    const P = pal(), fc = n.fill ? color(n.fill) : P.bg;
+    const fill = n.tint != null ? rgb(mixA(hx(P.bg), hx(fc), n.tint)) : fc;
+    setA(g._r, 'fill', fill);
+    setA(g._r, 'stroke', n.stroke ? color(n.stroke) : P.line); setA(g._r, 'stroke-width', n.sw || 1.5);
+    setA(g._r, 'stroke-dasharray', n.dash ? '5 4' : 'none');
+    const tc = n.tc ? color(n.tc) : (n.tint == null && n.fill ? (lum(hx(fc)) > 0.55 ? P.dk : P.lt) : P.ink);
+    setA(g._l, 'class', n.lcls || 't-mid'); rich(g._l, n.label || '');
+    setA(g._l, 'x', n.w / 2); setA(g._l, 'y', n.sub ? n.h / 2 - 3 : n.h / 2 + 5); setA(g._l, 'style', 'fill:' + tc);
+    setA(g._s, 'class', 't-sm'); rich(g._s, n.sub || '');
+    setA(g._s, 'x', n.w / 2); setA(g._s, 'y', n.h / 2 + 15);
+    setA(g._s, 'style', 'fill:' + (n.tint == null && n.fill ? tc : P.ink2));
+  };
+  R.path = (g, n) => {
+    if (!g._p) { g.textContent = ''; g._p = E('path', null, g); }
+    setA(g._p, 'd', n.d); setA(g._p, 'class', n.cls || 'pth');
+    const P = pal();
+    setA(g._p, 'stroke', n.stroke ? color(n.stroke) : (n.cls && n.cls.includes('arr') ? '' : P.ink2));
+    if (n.sw != null) setA(g._p, 'stroke-width', n.sw);
+    if (n.fillc) setA(g._p, 'fill', color(n.fillc));
+    setA(g._p, 'stroke-dasharray', n.dash ? '5 5' : 'none');
+    setA(g._p, 'marker-end', n.mk ? `url(#mk-${n.mk})` : 'none');
+    setA(g._p, 'stroke-linecap', 'round');
+  };
+
+  function scene(list) {
+    const seen = new Set();
+    for (const n of list) {
+      if (!n) continue;
+      seen.add(n.k);
+      let g = map.get(n.k), fresh = false;
+      if (!g) {
+        fresh = true; g = E('g', {class: 'nd'}, root); g._type = n.t; map.set(n.k, g);
+      } else if (g._dying) { clearTimeout(g._dying); g._dying = 0; }
+      if (g._type !== n.t) { g.textContent = ''; g._type = n.t; g._sig = g._e = g._r = g._p = null; }
+      R[n.t](g, n);
+      if (n.t !== 'box') setA(g, 'class', 'nd' + (n.click ? ' clk' : ''));
+      g.onclick = n.click || null;
+      const x = n.x || 0, y = n.y || 0, o = n.o == null ? 1 : n.o;
+      if (fresh) {
+        const f = n.from || [x, y];
+        g.style.transition = 'none'; setT(g, f[0], f[1], n.s0); setO(g, 0);
+        g.getBoundingClientRect(); g.style.transition = '';
+      }
+      setT(g, x, y, n.sc); setO(g, o);
+    }
+    for (const [k, g] of map) if (!seen.has(k) && !g._dying) {
+      setO(g, 0);
+      g._dying = setTimeout(() => { g.remove(); map.delete(k); }, 480);
+    }
+  }
+
+  const reduced = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const ICON = {
+    prev: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    next: '<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    play: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>',
+    pause: '<svg viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/><rect x="13.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/></svg>',
+    redo: '<svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.1-5M19 4v4h-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+  };
+
+  function player(cfg) {
+    const $ = id => document.getElementById(id);
+    const fig = $('fig'), sv = $('svg'), ro = $('ro'), rng = $('rng'), cnt = $('cnt');
+    const bPrev = $('prev'), bPlay = $('play'), bNext = $('next'), list = $('steps');
+    mount(sv, $('tip'));
+    const steps = cfg.steps, N = steps.length;
+    let W = 0, L = null, i = 0, t = 1, playing = false, moved = 0, hold = 0, last = 0, raf = 0;
+    const state = cfg.state || {};
+    bPrev.innerHTML = ICON.prev; bNext.innerHTML = ICON.next;
+    rng.max = N - 1;
+    list.innerHTML = steps.map((s, k) => `<li><button type="button" data-k="${k}">${s.title}</button></li>`).join('');
+    list.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { stop(); go(+b.dataset.k); } });
+    function caption() {
+      const s = steps[i];
+      $('sn').textContent = `第 ${i + 1} 步 · 共 ${N} 步`;
+      $('st').innerHTML = s.title; $('sb').innerHTML = s.body || '';
+      $('sf').innerHTML = s.f || '';
+      $('ss').innerHTML = (s.shapes || []).map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
+      $('sc').innerHTML = s.code || '';
+      rng.value = i; rng.style.setProperty('--p', (N > 1 ? i / (N - 1) * 100 : 0) + '%');
+      cnt.textContent = `${i + 1} / ${N}`;
+      bPrev.disabled = i === 0;
+      list.querySelectorAll('button').forEach((b, k) => { if (k === i) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current'); });
+    }
+    function setPlay() { bPlay.innerHTML = playing ? ICON.pause : (i === N - 1 && t >= 1 ? ICON.redo : ICON.play); bPlay.setAttribute('aria-label', playing ? '暂停' : '播放'); }
+    function render() {
+      if (!L) return;
+      paintDefs();
+      const out = steps[i].draw(L, t, state) || [];
+      scene(Array.isArray(out) ? out : out.nodes);
+      const r = Array.isArray(out) ? (steps[i].ro || '') : (out.ro || '');
+      if (ro._h !== r) { ro._h = r; ro.innerHTML = r; }
+    }
+    function resize() {
+      const w = fig.clientWidth || 360; if (w === W && L) return; W = w;
+      L = cfg.layout(W); fig.style.height = L.H + 'px'; sv.setAttribute('viewBox', `0 0 ${W} ${L.H}`);
+      render();
+    }
+    function go(k) {
+      i = Math.max(0, Math.min(N - 1, k)); t = reduced() || !steps[i].dur ? 1 : 0;
+      moved = performance.now(); hold = 0; tip(''); caption(); render(); setPlay(); kick();
+    }
+    function stop() { playing = false; setPlay(); }
+    function loop(now) {
+      raf = 0; const dt = Math.min(64, now - (last || now)); last = now;
+      let more = false;
+      if (t < 1) {
+        more = true;
+        if (now - moved > 600) { t = Math.min(1, t + dt / steps[i].dur); render(); if (t >= 1) setPlay(); }
+      } else if (playing) {
+        more = true; hold += dt;
+        if (hold > (steps[i].hold || 2600)) { if (i < N - 1) go(i + 1); else stop(); }
+      }
+      if (more) kick();
+    }
+    function kick() { if (!raf) { last = 0; raf = requestAnimationFrame(loop); } }
+    bPrev.onclick = () => { stop(); go(i - 1); };
+    bNext.onclick = () => { stop(); if (i < N - 1) go(i + 1); };
+    bPlay.onclick = () => {
+      if (playing) { stop(); return; }
+      playing = true;
+      if (i === N - 1 && t >= 1) go(0); else { hold = t >= 1 ? 1e9 : 0; setPlay(); kick(); }
+    };
+    rng.oninput = () => { stop(); go(+rng.value); };
+    document.addEventListener('keydown', e => {
+      if (e.target.closest && e.target.closest('input,textarea,select')) return;
+      if (e.key === 'ArrowRight') { stop(); if (i < N - 1) go(i + 1); }
+      else if (e.key === 'ArrowLeft') { stop(); go(i - 1); }
+      else if (e.key === ' ' && !(e.target.closest && e.target.closest('button'))) { e.preventDefault(); bPlay.click(); }
+    });
+    const roObs = new ResizeObserver(() => resize()); roObs.observe(fig);
+    const thObs = new MutationObserver(() => render()); thObs.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+    if (window.matchMedia) { const mq = matchMedia('(prefers-color-scheme: dark)'); mq.addEventListener && mq.addEventListener('change', () => render()); }
+    resize(); go(0);
+    const api = {go, render, seek(k, tt) { i = k; t = tt; caption(); render(); }, get i() { return i; }, get t() { return t; }, state, steps, _L: () => L};
+    window.__vz = api; return api;
+  }
+  return {player, heat, fmt, pal, color, rich};
+})();
+/* helpers shared by pages */
+const RNG = seed => { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>> 0; let z = s; z = Math.imul(z ^ (z >>> 15), z | 1); z ^= z + Math.imul(z ^ (z >>> 7), z | 61); return ((z ^ (z >>> 14)) >>> 0) / 4294967296; }; };
+const gauss = r => { const u = Math.max(1e-9, r()), v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+const randM = (r, n, m, sd, dec = 2) => Array.from({length: n}, () => Array.from({length: m}, () => +(gauss(r) * sd).toFixed(dec)));
+const matmul = (A, B) => A.map(row => B[0].map((_, j) => row.reduce((s, a, k) => s + a * B[k][j], 0)));
+const T = A => A[0].map((_, j) => A.map(r => r[j]));
+const sub = (A, c0, c1) => A.map(r => r.slice(c0, c1));
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+const clamp01 = t => Math.max(0, Math.min(1, t));
+const seg = (t, a, b) => clamp01((t - a) / (b - a));
+const F = VZ.fmt;
+
+/* ---------- data: the real SFT sample used in 10_数据与实现bug_显存_DDP排查清单.ipynb (X1[0], max_len 26) ---------- */
+/* token ids come from the tutorial tokenizer: 「请计算2加7」 → 「2+7=9」, right-padded to 26 */
+const FULL = [['im_s', 1, 'sp'], ['us', 832, 'tpl'], ['er', 311, 'tpl'], ['\\n', 234, 'tpl'], ['请', 960, 'usr'], ['计算', 895, 'usr'], ['2', 53, 'usr'], ['加', 595, 'usr'], ['7', 58, 'usr'], ['im_e', 2, 'sp'], ['\\n', 234, 'tpl'],
+  ['im_s', 1, 'sp'], ['ass', 1388, 'tpl'], ['ist', 570, 'tpl'], ['ant', 811, 'tpl'], ['\\n', 234, 'tpl'], ['2', 53, 'ans'], ['+', 46, 'ans'], ['7', 58, 'ans'], ['=', 64, 'ans'], ['9', 60, 'ans'], ['im_e', 2, 'sp'], ['\\n', 234, 'tpl'],
+  ['pad', 0, 'pad'], ['pad', 0, 'pad'], ['pad', 0, 'pad']];
+const LAB = FULL.map((t, i) => i >= 16 && i <= 22 ? t[1] : -100);          /* generate_labels: reply + <|im_end|>\n */
+const W0 = 11, NW = 14;                                                    /* zoom window: positions 11..24 */
+const WIN = FULL.slice(W0, W0 + NW);
+const lab = (i, bug) => {                                                  /* label at absolute position i under each bug */
+  if (bug === 'mask_off') return (i >= 17 && i <= 23) ? FULL[i][1] : -100;
+  if (bug === 'pad') return FULL[i][2] === 'pad' ? 0 : LAB[i];
+  return LAB[i];
+};
+/* §10.1 overfit curves (loss every 5 steps + step 200) and greedy generations, copied from this notebook run */
+const CUR = {
+  ok: [8.8023, 6.8606, 5.2242, 3.624, 2.4363, 1.7252, 1.2525, 0.9106],
+  no_shift: [7.7816, 6.5323, 5.2297, 3.7571, 2.2444, 1.0303, 0.3998, 0.1657]
+};
+const TAB = [   /* name, step-0 loss, step-200 loss, greedy generations correct (of 6), caught by overfit */
+  ['正确实现', 8.802, 0.0065, 6, null], ['① 没 shift', 7.782, 0.0054, 0, false], ['② shift 两次', 8.752, 0.0059, 0, false],
+  ['③ mask 错位一格', 8.792, 0.0064, 0, false], ['④ pad 进了 loss', 8.589, 0.0061, 6, false], ['⑤ 因果 mask 关掉', 8.795, 0.0067, 5, false],
+  ['⑥ 忘了 zero_grad', 8.802, 4.8767, 0, true], ['⑦ 优化器缺参数', 8.802, 7.4963, 6, true], ['⑧ scheduler 每 epoch', 8.802, 6.7553, 4, true],
+  ['⑨ 忘了 opt.step()', 8.802, 8.8023, 0, true], ['⑩ 输入标签错配', 8.639, 0.0062, 0, false]];
+const GEN = {ok: '2+7=9⟨im_e⟩', no_shift: '\\n\\n\\n\\n\\n\\n\\n\\n…', double: '+=⟨im_e⟩', mask_off: 'pad pad pad pad …'};
+const LNV = Math.log(6400);
+const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/* ---------- a real single-head attention on the 8 reply tokens (positions 15..22), fixed seed ---------- */
+const ATOK = [15, 16, 17, 18, 19, 20, 21, 22].map(i => FULL[i]);
+const VOC = [234, 53, 46, 58, 64, 60, 2, 61];               /* \n 2 + 7 = 9 im_e and '8' (id 61) for the perturbation */
+const VNAME = ['\\n', '2', '+', '7', '=', '9', 'im_e', '8'];
+const rA = RNG(2026), DM = 6;
+const EMB = randM(rA, VOC.length, DM, 1.0, 3);
+const WQ = randM(rA, DM, DM, 0.6, 3), WK = randM(rA, DM, DM, 0.6, 3), WV = randM(rA, DM, DM, 0.6, 3), WO = randM(rA, DM, VOC.length, 0.6, 3);
+const posE = n => Array.from({length: n}, (_, p) => Array.from({length: DM}, (_, d) => d % 2 ? Math.cos(p / Math.pow(10, d / DM)) : Math.sin(p / Math.pow(10, (d - 0) / DM))));
+function attnFwd(ids, causal) {
+  const n = ids.length, PE = posE(n);
+  const X = ids.map((id, p) => EMB[VOC.indexOf(id)].map((v, d) => v + 0.5 * PE[p][d]));
+  const Q = matmul(X, WQ), K = matmul(X, WK), Vv = matmul(X, WV);
+  const S = matmul(Q, T(K)).map(r => r.map(v => v / Math.sqrt(DM)));
+  const P = S.map((r, i) => { const rr = r.map((v, j) => causal && j > i ? -Infinity : v), m = Math.max(...rr), e = rr.map(v => Math.exp(v - m)), z = e.reduce((a, b) => a + b, 0); return e.map(v => v / z); });
+  const O = matmul(matmul(P, Vv), WO);
+  return {S, P, O};
+}
+const IDS = ATOK.map(t => t[1]), IDS2 = IDS.slice(); IDS2[5] = 61;          /* change「9」(position 20) to「8」 */
+const AC = attnFwd(IDS, true), AL = attnFwd(IDS, false);
+const AC2 = attnFwd(IDS2, true), AL2 = attnFwd(IDS2, false);
+const dmax = (A, B) => A.map((r, i) => Math.max(...r.map((v, j) => Math.abs(v - B[i][j]))));
+const DC = dmax(AC.O, AC2.O), DL = dmax(AL.O, AL2.O);
+const LEAK = AL.P.map((r, i) => r.reduce((s, v, j) => s + (j > i ? v : 0), 0));   /* probability mass on the future */
+
+/* ---------- zero_grad bug: real SGD on a tiny linear regression ---------- */
+const rZ = RNG(7), NZ = 32, DZ = 4;
+const XZ = randM(rZ, NZ, DZ, 1, 3), WT = [1.5, -2, 0.7, 1.1], YZ = XZ.map(r => r.reduce((s, v, j) => s + v * WT[j], 0) + 0.1 * gauss(rZ));
+function sgd(zero, steps = 12, lr = 0.15) {
+  let w = [0, 0, 0, 0], G = [0, 0, 0, 0]; const out = [];
+  for (let s = 0; s <= steps; s++) {
+    const res = XZ.map((r, n) => r.reduce((a, v, j) => a + v * w[j], 0) - YZ[n]);
+    const loss = res.reduce((a, v) => a + v * v, 0) / NZ;
+    const g = w.map((_, j) => 2 * res.reduce((a, v, n) => a + v * XZ[n][j], 0) / NZ);
+    G = zero ? g : G.map((v, j) => v + g[j]);                             /* .grad += new gradient when never zeroed */
+    out.push({loss, G: G.slice()});
+    w = w.map((v, j) => v - lr * G[j]);
+  }
+  return out;
+}
+const ZOK = sgd(true), ZBAD = sgd(false);
+
+/* ---------- layout ---------- */
+function layout(W) {
+  const nar = W < 640;
+  const H = nar ? 760 : Math.round(Math.max(500, Math.min(600, W * 0.6)));
+  return {W, H, nar, pad: nar ? 10 : 24};
+}
+/* chip style by token role (same palette as llm-animations/sft.js) */
+function chip(k, x, y, w, h, tok, o = {}) {
+  const st = {sp: ['accent', .12, 'accent'], tpl: ['x', .05, 'line'], usr: ['x', .16, 'x'], ans: ['v', .2, 'v'], pad: ['bg', 0, 'line']}[tok[2]];
+  const n = {t: 'box', k, x, y, w, h, rx: 7, label: tok[0], lcls: o.lcls || 't-mid', fill: st[0], tint: st[1], stroke: st[2], sw: 1.3, dash: tok[2] === 'pad', tc: tok[2] === 'pad' ? 'ink2' : 'ink'};
+  return Object.assign(n, o.ex || {});
+}
+/* label chip: −100 = dashed grey; valid = amber; bad = vermilion */
+function labChip(k, x, y, w, h, v, state, o = {}) {
+  const ign = v === -100, bad = state === 'bad';
+  const name = ign ? '−100' : (FULL.find(t => t[1] === v) || ['?'])[0];
+  return Object.assign({t: 'box', k, x, y, w, h, rx: 7, label: v === 0 ? 'pad' : name, lcls: 't-mid',
+    fill: ign ? 'bg' : (bad ? 'k' : 'o'), tint: ign ? 0 : (bad ? .22 : .25), stroke: ign ? 'line' : (bad ? 'k' : 'o'), sw: ign ? 1.2 : 2, dash: ign, tc: ign ? 'ink2' : 'ink'}, o.ex || {});
+}
+/* window geometry: slot −1 is the collapsed "user turn" chip; slots 0..13 are positions 11..24 */
+function geo(L, o) {
+  if (!L.nar) {
+    const RL = 92, CW = 74, gap = 10, p = Math.min(60, (L.W - 2 * L.pad - RL - CW - gap) / NW);
+    const x0 = (L.W - (RL + CW + gap + NW * p)) / 2 + RL + CW + gap;
+    const ch = o.ch || 38;
+    return {nar: false, p, cw: p - 6, ch, CW, at: (i, l) => i < 0 ? [x0 - gap - CW, o.ys[l]] : [x0 + i * p + 3, o.ys[l]],
+      wOf: i => i < 0 ? CW : p - 6, lab: l => [x0 - gap - CW - 12, o.ys[l] + ch / 2 + 5, 't-mid t-e'], ix: i => [x0 + i * p + p / 2, o.ys[0] - 10]};
+  }
+  const p = o.pN || 30, y0 = o.top, cw = o.cw || 76;
+  return {nar: true, p, cw, ch: p - 5, CW: cw, at: (i, l) => [o.xs[l], i < 0 ? y0 : y0 + (i + 1) * p + 6],
+    wOf: () => cw, lab: l => [o.xs[l] + cw / 2, y0 - 12, 't-sm t-c'], ix: i => [o.xs[0] - 8, y0 + (i + 1) * p + 6 + (p - 5) / 2 + 5]};
+}
+/* edge-to-edge arrow between lane a slot i and lane b slot j */
+function link(G, i, a, j, b) {
+  const p = G.at(i, a), q = G.at(j, b);
+  if (!G.nar) { const x1 = p[0] + G.wOf(i) / 2, x2 = q[0] + G.wOf(j) / 2; return `M${x1} ${p[1] + G.ch + 3}L${x2} ${q[1] - 5}`; }
+  return `M${p[0] + G.cw + 3} ${p[1] + G.ch / 2}L${q[0] - 5} ${q[1] + G.ch / 2}`;
+}
+const tx = (k, x, y, s, cls, fill, o) => ({t: 'text', k, x, y, s, cls: cls || 't-mid', fill, o});
+const line = (k, d, c, sw, o, dash) => ({t: 'path', k, d, cls: 'pth', stroke: c, sw, o, dash});
+function laneTitles(G, names) { return names.map((s, l) => { const a = G.lab(l); return tx('lt' + l, a[0], a[1], s, a[2]); }); }
+function idx(G) { return WIN.map((_, i) => { const a = G.ix(i); return tx('ix' + i, a[0], a[1], String(W0 + i), G.nar ? 't-sm t-e' : 't-sm t-c'); }); }
+/* the collapsed user-turn chip */
+const userChip = (G, l, txt) => { const a = G.at(-1, l); return {t: 'box', k: 'uc' + l, x: a[0], y: a[1], w: G.CW, h: G.ch, rx: 7, label: txt, lcls: 't-sm', fill: 'x', tint: .08, stroke: 'line', dash: true, tc: 'ink2'}; };
+/* small line chart */
+function chart(k, bx, series, o) {
+  const X = v => bx.x + v / o.xmax * bx.w, Y = v => bx.y + bx.h - (Math.log10(v) - o.ylo) / (o.yhi - o.ylo) * bx.h;
+  const n = [line(k + 'ax', `M${bx.x} ${bx.y + bx.h}H${bx.x + bx.w}`, 'ink2', 1.2), line(k + 'ay', `M${bx.x} ${bx.y + bx.h}V${bx.y - 4}`, 'ink2', 1.2)];
+  o.yt.forEach((v, i) => { n.push(line(k + 'yt' + i, `M${bx.x - 4} ${Y(v)}H${bx.x}`, 'ink2', 1)); n.push(tx(k + 'yl' + i, bx.x - 7, Y(v) + 4, String(v), 't-sm t-e')); });
+  o.xt.forEach((v, i) => n.push(tx(k + 'xl' + i, X(v), bx.y + bx.h + 17, String(v), 't-sm t-c')));
+  n.push(tx(k + 'xn', bx.x + bx.w + 8, bx.y + bx.h + 17, o.xn, 't-sm'));
+  n.push(tx(k + 'yn', bx.x + 6, bx.y - 8, o.yn, 't-sm'));
+  series.forEach((s, si) => {
+    const m = Math.max(2, Math.round(s.ys.length * o.prog));
+    n.push({t: 'path', k: k + 's' + si, d: s.ys.slice(0, m).map((v, i) => (i ? 'L' : 'M') + X(i * o.dx).toFixed(1) + ' ' + Y(v).toFixed(1)).join(''), cls: 'pth', stroke: s.c, sw: s.sw || 2.4, dash: s.dash});
+    const last = s.ys[m - 1];
+    n.push(tx(k + 'sl' + si, X((m - 1) * o.dx) + 6, Y(last) + (s.dy || 4), s.name, 't-sm', s.c));
+  });
+  return n;
+}
+const lanesY = (L, n) => { const top = L.nar ? 0 : 70, gap = 112; return Array.from({length: n}, (_, l) => top + l * gap); };
+
+/* ---------- steps ---------- */
+const steps = [
+{title: '一条真实的 SFT 样本', dur: 2400, hold: 2600,
+ body: '<p>notebook 10.1 节用来做实验的第 1 条样本：用户问「请计算2加7」，助手答「2+7=9」。套上 chat template（去掉空 think 块）、用 MiniMind 分词器切开，一共 <b>23 个 token</b>，右侧补 3 个 pad 到 max_len = 26。</p><p>颜色是 token 的角色：<span class="q">特殊 token</span>、模板、用户内容、<span class="v">助手回答</span>、虚线框的 pad。芯片下面是 token id。</p><p>后面每一步放大最后 14 个位置（11–24，assistant 轮和 pad），把本章的 bug 一个个植入进去。</p>',
+ f: 'chat 文本 → 23 个 token + 3 个 pad',
+ shapes: [['input_ids', '[26]'], ['im_s / im_e', '&lt;|im_start|&gt; = 1，&lt;|im_end|&gt; = 2'], ['pad', '&lt;|endoftext|&gt; = 0']],
+ code: 'ids = tok(chat_text(conv)).input_ids[:max_len]\nids = ids + [tok.pad_token_id] * (max_len - len(ids))',
+ draw(L, t) {
+  const per = L.nar ? 7 : 13, avail = L.W - 2 * L.pad, cw = Math.min(64, (avail - (per - 1) * 6) / per), ch = 36, pitch = ch + 30;
+  const rows = Math.ceil(26 / per), gw = per * cw + (per - 1) * 6, x0 = (L.W - gw) / 2, top = L.nar ? 60 : Math.max(40, (L.H - rows * pitch) / 2 - 20);
+  const k = t >= 1 ? 26 : Math.floor(t * 26.99), nodes = [];
+  FULL.forEach((tk, i) => {
+    const r = Math.floor(i / per), c = i % per, x = x0 + c * (cw + 6), y = top + r * pitch;
+    nodes.push(chip('c' + i, x, y, cw, ch, tk, {ex: {o: i < k ? 1 : 0}}));
+    nodes.push(tx('id' + i, x + cw / 2, y + ch + 16, String(tk[1]), 't-sm t-c', null, i < k ? 1 : 0));
+  });
+  const yb = top + rows * pitch + 10;
+  nodes.push(tx('cap', L.W / 2, yb + 14, '后面几步放大位置 11–24（assistant 轮 + pad）', 't-sm t-c', null, seg(t, .8, 1)));
+  return {nodes, ro: `input_ids = [${FULL.map(x => x[1]).join(', ')}]`};
+ }},
+{title: 'labels：只有回答和结尾计 loss', dur: 2600, hold: 2600,
+ body: '<p><code>generate_labels</code> 先把 labels 全设成 −100，再找 &lt;|im_start|&gt;assistant\\n，从它<b>后面</b>到 &lt;|im_end|&gt;\\n（含）为止，把 label 设成真实 token id。</p><p>注意 labels 和 input_ids <b>对齐、不错位</b>：有效位置上 label 就等于同位置的 input。26 个位置里只有 <b>7 个</b>有效（2 + 7 = 9 和结尾两个），user 轮的 11 个、模板、pad 都是 −100。</p>',
+ f: 'labels[j] = input_ids[j] &nbsp;<span class="n">仅当 j 在回复内（含结尾）</span>',
+ shapes: [['labels', '[26]，有效 7 个'], ['有效位置', '16 … 22']],
+ code: 'labels = [-100] * len(ids)\n<span class="c"># 找到 bos_id = &lt;|im_start|&gt;assistant\\n 之后 … 到 eos_id = &lt;|im_end|&gt;\\n（含）</span>\nfor j in range(start, min(end + len(EOS_ID), max_len)):\n    labels[j] = ids[j]',
+ draw(L, t) {
+  const G = geo(L, {ys: [L.H * .3, L.H * .3 + 96], top: 40, xs: [L.W / 2 - 100, L.W / 2 + 14], cw: 86});
+  const nodes = laneTitles(G, ['input_ids', 'labels']).concat(idx(G));
+  nodes.push(userChip(G, 0, '0–10 user'), userChip(G, 1, '−100 ×11'));
+  const k = t >= 1 ? NW : Math.floor(seg(t, .1, .9) * (NW + .99));
+  WIN.forEach((tk, i) => {
+    const a = G.at(i, 0), b = G.at(i, 1), v = lab(W0 + i);
+    nodes.push(chip('a' + i, a[0], a[1], G.cw, G.ch, tk));
+    nodes.push(labChip('b' + i, b[0], b[1], G.cw, G.ch, v, 'ok', {ex: {o: i < k ? 1 : 0}}));
+  });
+  const done = WIN.slice(0, k).filter((_, i) => lab(W0 + i) !== -100).length;
+  return {nodes, ro: `有效 label：<b>${done}</b> / 7。labels[16..22] = [${LAB.slice(16, 23).join(', ')}]，其余全是 −100。`};
+ }},
+{title: '正确的 shift：z<sub>t</sub> 对准 label<sub>t+1</sub>', dur: 3600, hold: 2600,
+ body: '<p>移位发生在 MiniMind 的 forward 里：去掉最后一个 logits、去掉第一个 label，剩下的一一对应。<b>位置 t 的输出 z<sub>t</sub> 要预测的是 token t+1</b>。</p><p>看动画：label 这一排整体左移一格。位置 15（assistant 后面的 \\n）的输出对准「2」，位置 20（「9」）的输出对准 &lt;|im_end|&gt;。虚线箭头是 −100，被 cross_entropy 跳过。</p><p>所以 Dataset 里<b>绝对不要</b>再自己 shift。</p>',
+ f: 'loss = CE(logits[:, :−1], labels[:, 1:], ignore_index = −100)',
+ shapes: [['logits', '[B, 26, 6400] → [B, 25, 6400]'], ['labels', '[B, 26] → [B, 25]']],
+ code: '<span class="c"># mm_lite.MiniMindForCausalLM.forward（与官方一致）</span>\nx, y = logits[..., :-1, :], labels[..., 1:]\nloss = F.cross_entropy(x.reshape(-1, V), y.reshape(-1),\n                       ignore_index=-100)',
+ draw(L, t) {
+  const G = geo(L, {ys: [L.H * .16, L.H * .16 + 100, L.H * .16 + 214], top: 40, xs: [L.pad + 30, L.pad + 30 + 104, L.pad + 30 + 208], cw: 88});
+  const e = ease(seg(t, .25, .65)), ar = seg(t, .7, 1), nodes = laneTitles(G, ['input', 'logits z', 'labels']).concat(idx(G));
+  WIN.forEach((tk, i) => {
+    const a = G.at(i, 0), z = G.at(i, 1);
+    nodes.push(chip('a' + i, a[0], a[1], G.cw, G.ch, tk));
+    nodes.push({t: 'box', k: 'z' + i, x: z[0], y: z[1], w: G.cw, h: G.ch, rx: 7, fill: 's', tint: i === NW - 1 ? .04 : .2, stroke: i === NW - 1 ? 'line' : 's', dash: i === NW - 1, label: `z_{${W0 + i}}`, lcls: G.nar ? 't-sm' : 't-sm', tc: 'ink'});
+    const b0 = G.at(0, 2), slot = i - e, bx = G.nar ? b0[0] : b0[0] + slot * G.p, by = G.nar ? b0[1] + slot * G.p : b0[1];
+    nodes.push(labChip('b' + i, bx, by, G.cw, G.ch, lab(W0 + i), 'ok', {ex: {o: i === 0 ? 1 - e : 1}}));
+  });
+  for (let i = 0; i < NW - 1; i++) {
+    const v = lab(W0 + i + 1), ign = v === -100;
+    nodes.push({t: 'path', k: 'ln' + i, d: link(G, i, 1, i, 2), cls: 'pth', stroke: ign ? 'line' : 'o', sw: 2, mk: ign ? 'ink2' : 'o', dash: ign, o: ar});
+  }
+  return {nodes, ro: ar < 1 ? 'labels 左移一格，和 logits 对齐……' : 'z<sub>15</sub>（\\n）→「2」，z<sub>16</sub>（2）→「+」…… z<sub>21</sub>（im_e）→「\\n」：<b>7 对</b>有效，其余是 −100。'};
+ }},
+{title: 'bug ①：没 shift，目标就是自己', dur: 3600, hold: 3000,
+ body: '<p>如果在 forward 外面自己算 loss、忘了 shift：<code>CE(logits, labels)</code>。位置 t 的目标变成 token t <b>本身</b>，而它就在输入里，模型学会「复制当前 token」就行。</p><p>右边（手机上是下面）是 notebook 10.1 节的真实曲线（前 35 步）：红线的<b>初始 loss 是 7.78，低于 ln 6400 = 8.76</b>（lm_head 和 embedding 共享权重，「预测自己」天然占便宜），而且比正确实现降得更快。200 步后两者都到 0.005 左右，<b>只看 loss 分不出来</b>；在这 6 条训练样本上贪心生成，正确实现 6/6，它 0/6，只会输出一串 \\n。</p>',
+ f: 'ℓ<sub>t</sub> = −log p(x<sub>t</sub> | x<sub>≤t</sub>) &nbsp;<span class="n">← 答案就在条件里</span>',
+ shapes: [['初始 loss', '7.78（正确实现 8.80，ln V = 8.76）'], ['生成', `正确 ${esc(GEN.ok)}　① ${GEN.no_shift}`]],
+ code: 'logits = model(X).logits\nloss = F.cross_entropy(logits.reshape(-1, V),   <span class="c"># ✘ 没有 [:, :-1]</span>\n                       Y.reshape(-1), ignore_index=-100)',
+ draw(L, t) {
+  const sub = [3, 4, 5, 6, 7, 8, 9, 10], nodes = [];
+  const G = L.nar ? geo(L, {top: 40, xs: [L.pad + 30, L.pad + 30 + 104], cw: 88, pN: 26}) : geo(L, {ys: [44, 150]});
+  nodes.push(...laneTitles(G, ['logits z', 'labels']));
+  const e = ease(seg(t, .15, .5));
+  WIN.forEach((tk, i) => {
+    const z = G.at(i, 0), b = G.at(i, 1), v = lab(W0 + i);
+    nodes.push({t: 'box', k: 'z' + i, x: z[0], y: z[1], w: G.cw, h: G.ch, rx: 7, fill: 's', tint: .2, stroke: 's', label: `z_{${W0 + i}}`, lcls: 't-sm', tc: 'ink'});
+    nodes.push(labChip('b' + i, b[0], b[1], G.cw, G.ch, v, v === -100 ? 'ok' : 'bad'));
+    if (v !== -100) nodes.push({t: 'path', k: 'ln' + i, d: link(G, i, 0, i, 1), cls: 'pth', stroke: 'k', sw: 2.2, mk: 'k', o: e});
+  });
+  const bx = L.nar ? {x: L.pad + 44, y: 40 + 15 * 26 + 70, w: L.W - 2 * L.pad - 110, h: L.H - (40 + 15 * 26 + 70) - 60} : {x: L.W * .5 - 150, y: 300, w: 300, h: L.H - 370};
+  nodes.push(...chart('ch', bx, [{ys: CUR.ok, c: 'ink', name: '正确实现', dy: -6}, {ys: CUR.no_shift, c: 'k', name: '① 没 shift', dy: 12}],
+    {xmax: 35, dx: 5, ylo: -1, yhi: 1, yt: [0.1, 1, 10], xt: [0, 10, 20, 30], xn: '训练步', yn: 'loss（对数轴）', prog: seg(t, .45, 1)}));
+  return {nodes, ro: '箭头竖直向下：z<sub>t</sub> 对准的是 label<sub>t</sub>，也就是输入里已经有的那个 token。第 35 步：正确实现 0.91，没 shift 0.17。'};
+ }},
+{title: 'bug ②：shift 两次，预测 t+2', dur: 3400, hold: 3000,
+ body: '<p>另一个方向的错：Dataset 里已经返回了 <code>labels = ids[1:]</code>（很多自写 GPT 脚本的习惯），forward 里又 shift 一次。于是 <b>z<sub>t</sub> 对准的是 token t+2</b>。</p><p>模型照样能把 6 条样本背下来（10.1 表里 200 步 loss 0.0059），但它学的是「跳一个预测」，生成时只会吐出 <code>+=</code>。在训好的正确模型上换成 shift 两次的 labels 算 loss，是 6.6。</p><p>检测：<code>audit_sft_labels</code> 的第一条规则，有效 label 必须等于<b>同位置</b>的 input。</p>',
+ f: 'z<sub>t</sub> → x<sub>t+2</sub> &nbsp;<span class="n">（labels 在外面先左移了一格）</span>',
+ shapes: [['200 步 loss', '0.0059（正确 0.0065）'], ['生成', `${esc(GEN.double)}（正确 ${esc(GEN.ok)}）`]],
+ code: '<span class="c"># ✘ Dataset 里</span>\nreturn ids[:-1], ids[1:]\n<span class="c"># forward 里又一次</span>\nx, y = logits[..., :-1, :], labels[..., 1:]',
+ draw(L, t) {
+  const G = geo(L, {ys: [L.H * .22, L.H * .22 + 110, L.H * .22 + 220], top: 40, xs: [L.pad + 30, L.pad + 30 + 104, L.pad + 30 + 208], cw: 88});
+  const nodes = laneTitles(G, ['input', 'logits z', 'labels']).concat(idx(G)), e = ease(seg(t, .15, .6)), ar = seg(t, .65, 1);
+  WIN.forEach((tk, i) => {
+    const a = G.at(i, 0), z = G.at(i, 1);
+    nodes.push(chip('a' + i, a[0], a[1], G.cw, G.ch, tk));
+    nodes.push({t: 'box', k: 'z' + i, x: z[0], y: z[1], w: G.cw, h: G.ch, rx: 7, fill: 's', tint: .2, stroke: 's', label: `z_{${W0 + i}}`, lcls: 't-sm', tc: 'ink'});
+    const b0 = G.at(0, 2), slot = i - 2 * e, bx = G.nar ? b0[0] : b0[0] + slot * G.p, by = G.nar ? b0[1] + slot * G.p : b0[1];
+    const v = lab(W0 + i);
+    nodes.push(labChip('b' + i, bx, by, G.cw, G.ch, v, v === -100 ? 'ok' : 'bad', {ex: {o: i < 2 ? 1 - e : 1}}));
+  });
+  for (let i = 0; i < NW - 2; i++) {
+    const v = lab(W0 + i + 2), ign = v === -100;
+    nodes.push({t: 'path', k: 'ln' + i, d: link(G, i, 1, i, 2), cls: 'pth', stroke: ign ? 'line' : 'k', sw: 2, mk: ign ? 'ink2' : 'k', dash: ign, o: ar});
+  }
+  return {nodes, ro: 'z<sub>14</sub>（ant）对准的是「2」，z<sub>15</sub>（\\n）对准的是「+」：每个目标都跳过了一个 token。'};
+ }},
+{title: 'bug ③：mask 错位一格', dur: 3000, hold: 3000,
+ body: '<p><code>generate_labels</code> 的 start 多加了 1：有效区间整体右移一格。上排是正确的 labels，下排是错位的。</p><p>两个后果：答案的<b>第一个 token「2」没有被学</b>（它的 label 变成了 −100），而结尾后面的一个 <b>pad 被当成了目标</b>。loss 照样到 0.0064；生成时第一个 token 没学过，模型直接输出 pad，6 条全错。</p><p>这种错没有任何「红色」：label 的值都对，只是位置错了。只有把 token 和 label 画出来对齐看才看得出来。</p>',
+ f: '有效区间 [16, 22] → [17, 23]',
+ shapes: [['正确有效位置', '16 … 22'], ['错位后', '17 … 23（含 1 个 pad）'], ['生成', esc(GEN.mask_off)]],
+ code: 'start = i + len(BOS_ID) + 1          <span class="c"># ✘ 多了 + 1</span>\nfor j in range(start, min(end + len(EOS_ID) + 1, max_len)):\n    labels[j] = ids[j]',
+ draw(L, t) {
+  const G = geo(L, {ys: [L.H * .2, L.H * .2 + 100, L.H * .2 + 200], top: 40, xs: [L.pad + 30, L.pad + 30 + 104, L.pad + 30 + 208], cw: 88});
+  const nodes = laneTitles(G, ['input', '正确 labels', '错位 labels']).concat(idx(G)), e = seg(t, .2, .8);
+  WIN.forEach((tk, i) => {
+    const a = G.at(i, 0), b = G.at(i, 1), c = G.at(i, 2), p = W0 + i, vb = lab(p, 'mask_off');
+    nodes.push(chip('a' + i, a[0], a[1], G.cw, G.ch, tk));
+    nodes.push(labChip('b' + i, b[0], b[1], G.cw, G.ch, lab(p), 'ok'));
+    const isPad = tk[2] === 'pad' && vb !== -100, miss = p === 16;
+    nodes.push(labChip('c' + i, c[0], c[1], G.cw, G.ch, vb, isPad ? 'bad' : 'ok', {ex: {o: e > (i / NW) ? 1 : 0.15}}));
+    if (miss) nodes.push({t: 'box', k: 'miss', x: c[0] - 3, y: c[1] - 3, w: G.cw + 6, h: G.ch + 6, rx: 9, fill: 'bg', tint: 0, stroke: 'k', sw: 2.4, dash: true, label: '', o: seg(t, .8, 1)});
+  });
+  const c16 = G.at(5, 2), cl = G.at(NW - 1, 2), note = G.nar ? [cl[0] + G.cw / 2 - 10, cl[1] + G.ch + 24, 't-sm t-c', '位置 16 的「2」没学到'] : [c16[0] + G.cw / 2, c16[1] + G.ch + 22, 't-sm t-c', '「2」没学到'];
+  nodes.push(tx('nt', note[0], note[1], note[3], note[2], 'k', seg(t, .8, 1)));
+  return {nodes, ro: '下排：位置 16 的「2」变成 −100（虚线红框），位置 23 的 pad 变成了目标（红色）。'};
+ }},
+{title: 'bug ④：pad 进了 loss', dur: 2600, hold: 2800,
+ body: '<p>pad 的 label 应该是 −100（cross_entropy 的默认 <code>ignore_index</code>），有人写成了 pad 的 id 0。于是「pad 后面接 pad」这种毫无信息的预测也进了 loss。</p><p>这条样本有效 label 从 7 个变成 10 个：<b>loss 的分母变大</b>，答案 token 的梯度被稀释。预训练里 pad 一多，模型甚至会学会「多输出 pad」。在 10.1 的 6 条样本上它的 loss 和生成都看不出问题（6/6），只有数据断言能抓到：<b>有效 label 里不能出现 pad</b>。</p>',
+ f: 'mean over 10 tokens（应为 7）',
+ shapes: [['pad 的 label', '0（应为 −100）'], ['有效 label', '7 → 10']],
+ code: 'labels = ids.clone()\nlabels[ids == pad_id] = 0       <span class="c"># ✘ 应为 -100</span>\nF.cross_entropy(..., ignore_index=-100)',
+ draw(L, t) {
+  const G = geo(L, {ys: [L.H * .3, L.H * .3 + 100], top: 40, xs: [L.W / 2 - 100, L.W / 2 + 14], cw: 86});
+  const nodes = laneTitles(G, ['input', 'labels']).concat(idx(G)), e = seg(t, .3, .7);
+  WIN.forEach((tk, i) => {
+    const a = G.at(i, 0), b = G.at(i, 1), p = W0 + i, pad = tk[2] === 'pad';
+    nodes.push(chip('a' + i, a[0], a[1], G.cw, G.ch, tk));
+    nodes.push(labChip('b' + i, b[0], b[1], G.cw, G.ch, pad && e > .5 ? 0 : lab(p), pad && e > .5 ? 'bad' : 'ok'));
+  });
+  const cnt = e > .5 ? 9 : 7;
+  const pos = L.nar ? [L.W / 2, L.H - 40] : [L.W / 2, L.H * .3 + 200];
+  nodes.push(tx('cnt', pos[0], pos[1], `窗口里计 loss 的 label：${cnt} 个${e > .5 ? '（整条序列 10 个）' : ''}`, 't-mid t-c', e > .5 ? 'k' : 'o'));
+  return {nodes, ro: e > .5 ? '最后 3 个位置的 label 是 0（红色）；位置 23、24 在窗口里，位置 25 在窗口外。' : '正确：pad 位置是 −100。'};
+ }},
+{title: '注意力 mask：因果三角', dur: 2600, hold: 2600,
+ body: '<p>换到模型内部。取回复区的 8 个 token（位置 15–22），用一个<b>真的单头注意力</b>（固定种子的随机权重，JS 里现算）算注意力概率。</p><p>因果 mask 把 <b>j &gt; i</b> 的分数设成 −∞（斜线格），softmax 之后这些位置的概率是 0：第 i 行（查询）只能看第 0…i 列（键）。每一行加起来是 1。</p>',
+ f: 'P = softmax(QK<sup>⊤</sup>/√d + M)，M<sub>ij</sub> = −∞ (j &gt; i)',
+ shapes: [['Q, K', '[8, 6]'], ['P', '[8, 8]，下三角']],
+ code: 'scores = (q @ k.transpose(-2, -1)) / math.sqrt(head_dim)\nscores += torch.full((T, T), float("-inf")).triu(1)\np = F.softmax(scores, dim=-1)',
+ draw(L, t) {
+  const cs = L.nar ? Math.min(40, (L.W - 2 * L.pad - 50) / 8) : 44, x = (L.W - 8 * cs) / 2 + (L.nar ? 20 : 0), y = L.nar ? 110 : 90;
+  const r = Math.floor(seg(t, .1, .9) * 8.99);
+  return {nodes: [{t: 'mat', k: 'P', x, y, data: AC.P, cs, kind: 'p', name: 'P', label: 'P（因果）', shape: '[8, 8]', dec: 2, rl: ATOK.map(a => a[0]), cl: ATOK.map(a => a[0]),
+    mask: (i, j) => j > i, vis: (i) => i < r || t >= 1, vmax: 1}],
+   ro: `第 4 行（查询 = 「7」）：${AC.P[3].slice(0, 4).map(v => F(v, 2)).join(' + ')} = 1，后 4 列被遮住。`};
+ }},
+{title: 'bug ⑤：mask 全 1，偷看未来', dur: 2600, hold: 3000,
+ body: '<p>如果 mask 写错（<code>is_causal=False</code>、上下三角弄反、自定义 mask 广播错），同一组 Q、K 算出来的概率矩阵<b>右上三角有了值</b>（红框）。</p><p>右边的柱子是每一行分给<b>未来</b>的概率：位置 15（\\n）的输出有一大半注意力放在它要预测的「2」以及更后面的 token 上。训练时这是作弊；推理时未来还不存在，模型从没练过只看过去。notebook 里这样训出来的模型：能看未来时 loss 0.0066，看不到未来时 0.14。</p>',
+ f: 'Σ<sub>j&gt;i</sub> P<sub>ij</sub> 应当 = 0',
+ shapes: [['P', '[8, 8]，满矩阵'], ['泄漏', '每行 Σ_{j&gt;i} P_ij']],
+ code: '<span class="c"># ✘ 等价于 mm_lite 里 attn.is_causal = False</span>\noutput = F.scaled_dot_product_attention(q, k, v, is_causal=False)',
+ draw(L, t) {
+  const cs = L.nar ? Math.min(38, (L.W - 2 * L.pad - 50) / 8) : 44, x = L.nar ? (L.W - 8 * cs) / 2 + 20 : L.W / 2 - 8 * cs + 20, y = L.nar ? 100 : 90;
+  const boxes = []; for (let i = 0; i < 8; i++) for (let j = i + 1; j < 8; j++) boxes.push({r: i, c: j, w: 1, h: 1, op: seg(t, .3, .6)});
+  const nodes = [{t: 'mat', k: 'P', x, y, data: AL.P, cs, kind: 'p', name: 'P', label: 'P（mask 全 1）', shape: '[8, 8]', dec: 2, rl: ATOK.map(a => a[0]), cl: ATOK.map(a => a[0]), vmax: 1, boxes}];
+  const bw = L.nar ? L.W - 2 * L.pad - 90 : Math.min(220, L.W - (x + 8 * cs) - 80), bx = L.nar ? L.pad + 70 : x + 8 * cs + 40, by = L.nar ? y + 8 * cs + 64 : y, rh = L.nar ? 26 : cs;
+  nodes.push(tx('bh', bx, by - 12, '分给未来的概率', 't-sm'));
+  LEAK.forEach((v, i) => {
+    const yy = by + i * rh, w = Math.max(2, bw * v * seg(t, .5, 1));
+    if (L.nar) nodes.push(tx('bl' + i, bx - 8, yy + rh / 2 + 4, ATOK[i][0], 't-sm t-e'));
+    nodes.push({t: 'box', k: 'bb' + i, x: bx, y: yy + rh * .2, w, h: rh * .6, rx: 4, fill: 'k', tint: .75, stroke: 'k', sw: 1});
+    nodes.push(tx('bv' + i, bx + w + 6, yy + rh / 2 + 4, F(v, 2), 't-sm', null, seg(t, .8, 1)));
+  });
+  return {nodes, ro: `位置 15 的输出把 ${F(LEAK[0] * 100, 0)}% 的注意力给了未来；只有最后一行（没有未来）是 0。`};
+ }},
+{title: '因果性检查：改掉未来，过去不许变', dur: 3200, hold: 3200,
+ body: '<p>怎么在不读代码的情况下发现 bug ⑤？把位置 20 的「9」换成「8」，<b>重新前向</b>，比较每个位置输出 logits 的最大变化。</p><p>正确的因果模型：位置 15–19 的变化是<b>精确的 0</b>，只有 20 及以后变了。mask 写错的模型：所有位置都变了。notebook 里的 <code>causality_check</code> / <code>causality_matrix</code> 就是这个思路，可以直接写进单元测试。</p>',
+ f: 'max |z<sub>t</sub>(x) − z<sub>t</sub>(x′)| = 0 &nbsp;<span class="n">∀ t &lt; s（x′ 只改了位置 s）</span>',
+ shapes: [['改动位置 s', '20（「9」→「8」）'], ['Δ', '每个位置 logits 的最大变化']],
+ code: 'x2 = x.clone(); x2[0, t + 1:] = torch.randint(3, V, ...)\ndelta = (model(x).logits[0, :t + 1]\n         - model(x2).logits[0, :t + 1]).abs().max()\nassert delta &lt; 1e-4',
+ draw(L, t) {
+  const nodes = [], cw = L.nar ? Math.min(40, (L.W - 2 * L.pad - 70) / 8) : 58, gap = 4, x0 = (L.W - 8 * (cw + gap)) / 2 + (L.nar ? 30 : 0), y0 = L.nar ? 50 : 56;
+  ATOK.forEach((tk, i) => {
+    const ch = i === 5 && t > .2;
+    nodes.push(chip('a' + i, x0 + i * (cw + gap), y0, cw, 34, ch ? ['8', 61, 'ans'] : tk, {ex: ch ? {stroke: 'k', sw: 2.6} : {}}));
+    nodes.push(tx('p' + i, x0 + i * (cw + gap) + cw / 2, y0 - 8, String(15 + i), 't-sm t-c'));
+  });
+  const mx = Math.max(...DL, ...DC), bh = L.nar ? 120 : Math.min(150, (L.H - 200) / 2 - 30);
+  [['正确的因果 mask', DC, 'v', y0 + 70], ['mask 全 1', DL, 'k', y0 + 70 + bh + 60]].forEach(([name, D, c, yb], r) => {
+    const base = yb + bh;
+    nodes.push(tx('h' + r, x0 - (L.nar ? 6 : 12), yb + 6, name, L.nar ? 't-sm' : 't-mid', null));
+    nodes.push(line('ax' + r, `M${x0 - 4} ${base}H${x0 + 8 * (cw + gap)}`, 'ink2', 1.2));
+    D.forEach((v, i) => {
+      const h = Math.max(1, (bh - 30) * v / mx * seg(t, .35 + .25 * r, .7 + .25 * r)), xx = x0 + i * (cw + gap) + cw * .15;
+      nodes.push({t: 'box', k: `b${r}${i}`, x: xx, y: base - h, w: cw * .7, h, rx: 3, fill: v < 1e-9 ? 'line' : c, tint: .8, stroke: v < 1e-9 ? 'line' : c, sw: 1});
+      nodes.push(tx(`v${r}${i}`, xx + cw * .35, base - h - 6, v < 1e-9 ? '0' : F(v, 2), 't-sm t-c', null, seg(t, .55 + .25 * r, .75 + .25 * r)));
+    });
+  });
+  const ar = x0 + 5 * (cw + gap) - gap / 2;
+  nodes.push(line('cut', `M${ar} ${y0 + 44}V${y0 + 70 + 2 * bh + 64}`, 'k', 1.4, seg(t, .2, .4), true));
+  return {nodes, ro: `正确模型：位置 15–19 的 Δ 全是 0；mask 全 1：位置 15–19 的 Δ 为 ${DL.slice(0, 5).map(v => F(v, 2)).join('、')}。`};
+ }},
+{title: 'bug ⑥：zero_grad 放错位置', dur: 4200, hold: 3000,
+ body: '<p>PyTorch 的 <code>backward()</code> 做的是 <b>grad += 新梯度</b>。忘了清零，<code>.grad</code> 就是从第一步到现在所有梯度的和：相当于一个越来越大的动量。</p><p>一个真的 4 维线性回归（32 个样本，SGD lr 0.15，JS 里现跑 12 步）：左边每步清零，梯度越来越小、loss 收敛；右边不清零，梯度柱越堆越高，loss 来回震荡。10.1 的 TINY MiniMind 上同样的 bug：.grad 范数从 3.8 涨到 128，loss 停在 4.9。</p>',
+ f: 'grad<sub>k</sub> = Σ<sub>s≤k</sub> ∇L(w<sub>s</sub>) &nbsp;<span class="n">（应为 ∇L(w<sub>k</sub>)）</span>',
+ shapes: [['w', '[4]'], ['X', '[32, 4]']],
+ code: 'for x, y in loader:\n    loss = model(x, labels=y).loss\n    loss.backward()\n    opt.step()\nopt.zero_grad()        <span class="c"># ✘ 写在了循环外</span>',
+ draw(L, t) {
+  const k = Math.min(12, Math.floor(t * 12.99)), nodes = [];
+  const pw = L.nar ? L.W - 2 * L.pad - 40 : (L.W - 2 * L.pad - 80) / 2, ph = L.nar ? 230 : L.H - 190;
+  const gmax = Math.max(...ZBAD.map(s => Math.max(...s.G.map(Math.abs))));
+  [['每步 zero_grad（正确）', ZOK, 'v'], ['忘了 zero_grad', ZBAD, 'k']].forEach(([name, S, c], r) => {
+    const px = L.nar ? L.pad + 30 : L.pad + 40 + r * (pw + 40), py = L.nar ? 60 + r * (ph + 80) : 70, base = py + ph - 40;
+    nodes.push(tx('h' + r, px + pw / 2, py - 18, name, 't-mid t-c'));
+    nodes.push(line('ax' + r, `M${px} ${base}H${px + pw}`, 'ink2', 1.2));
+    const s = S[k], bw = pw / 4;
+    s.G.forEach((g, j) => {
+      const h = Math.max(1.5, (ph - 70) * Math.abs(g) / gmax), x = px + j * bw + bw * .2;
+      nodes.push({t: 'box', k: `g${r}${j}`, x, y: base - h, w: bw * .6, h, rx: 4, fill: c, tint: .75, stroke: c, sw: 1});
+      nodes.push(tx(`gl${r}${j}`, x + bw * .3, base + 18, `grad_{${j}}`, 't-sm t-c'));
+      nodes.push(tx(`gv${r}${j}`, x + bw * .3, base - h - 6, F(g, 2), 't-sm t-c'));
+    });
+    nodes.push(tx('ls' + r, px + pw / 2, base + 44, `第 ${k} 步  loss = ${F(s.loss, 3)}`, 't-mid t-c', c));
+  });
+  return {nodes, ro: `第 ${k} 步：正确实现 |grad| 最大 ${F(Math.max(...ZOK[k].G.map(Math.abs)), 3)}，忘了清零 ${F(Math.max(...ZBAD[k].G.map(Math.abs)), 2)}。`};
+ }},
+{title: 'overfit 一个 batch：能抓什么，不能抓什么', dur: 3600, hold: 4000,
+ body: '<p>notebook 10.1 节的核心结果：同 6 条样本、TINY MiniMind 训 200 步，正确实现和 10 个植入 bug 各跑一遍。柱子是第 200 步的 loss（对数轴），虚线是 0.1。</p><p><b>红色</b>：loss 压不下去，overfit 抓到了，全是「学不动」类（⑥⑦⑧⑨）。<b>蓝色</b>：loss 和正确实现一样到 0.006，抓不到，全是「学错了」类。右边一列是在这 6 条训练样本上贪心生成对了几条：它把 ①②③⑩ 揪了出来；而 ⑦⑧ 的 loss 还有 6～7，生成却对了不少，说明两个信号要一起看。</p>',
+ f: 'overfit 抓「学不动」，生成 / 断言 / 因果检查抓「学错了」',
+ shapes: [['样本', '6 条，max_len 26'], ['模型', 'hidden 64、2 层，0.53M 参数'], ['优化', 'AdamW lr 3e-3，200 步']],
+ code: 'for bug in BUGS:\n    m, hist, _ = run_overfit(bug)          <span class="c"># 200 步</span>\n    ok, outs = batch_gen_check(m)          <span class="c"># 在训练样本上贪心生成</span>',
+ draw(L, t) {
+  const nodes = [], n = TAB.length, rh = L.nar ? 44 : Math.min(38, (L.H - 90) / n), y0 = L.nar ? 64 : 48;
+  const lw = L.nar ? 128 : 170, gw = L.nar ? 40 : 80, bw = L.W - 2 * L.pad - lw - gw - (L.nar ? 44 : 60), x0 = L.pad + lw;
+  const X = v => x0 + (Math.log10(v) + 3) / 4.2 * bw;
+  nodes.push(tx('hg', x0 + bw + gw / 2 + (L.nar ? 44 : 60), y0 - 14, '生成对', 't-sm t-c'));
+  nodes.push(tx('hl', x0, y0 - 14, '第 200 步 loss（对数轴）', 't-sm'));
+  [0.001, 0.01, 0.1, 1, 10].forEach((v, i) => nodes.push(tx('xt' + i, X(v), y0 + n * rh + 16, String(v), 't-sm t-c')));
+  nodes.push(line('thr', `M${X(0.1)} ${y0 - 4}V${y0 + n * rh}`, 'ink2', 1.2, 1, true));
+  TAB.forEach(([name, l0, lf, g, caught], i) => {
+    const y = y0 + i * rh, e = ease(seg(t, i * .05, i * .05 + .4)), c = caught === null ? 'ink' : (caught ? 'k' : 'q');
+    nodes.push(tx('n' + i, x0 - 10, y + rh / 2 + 5, name, L.nar ? 't-sm t-e' : 't-mid t-e'));
+    const w = Math.max(3, (X(lf) - x0) * e);
+    nodes.push({t: 'box', k: 'b' + i, x: x0, y: y + rh * .18, w, h: rh * .64, rx: 4, fill: c, tint: caught === null ? .55 : .7, stroke: c, sw: 1});
+    nodes.push(tx('v' + i, x0 + w + 6, y + rh / 2 + 5, lf < 0.1 ? F(lf, 4) : F(lf, 2), 't-sm', null, e > .7 ? 1 : 0));
+    nodes.push(tx('g' + i, x0 + bw + gw / 2 + (L.nar ? 44 : 60), y + rh / 2 + 5, `${g}/6`, 't-mid t-c', g === 6 ? 'v' : (g === 0 ? 'k' : 'o'), e > .7 ? 1 : 0));
+  });
+  return {nodes, ro: '10 个 bug 里 overfit 只抓到 4 个（红）。①②③④⑤⑩ 的 loss 都在 0.0054–0.0067，和正确实现的 0.0065 分不出来。'};
+ }},
+{title: 'debug checklist', dur: 4400, hold: 4000,
+ body: '<p>把整章压成一张清单，按「什么时候查」分四组，逐条亮起。每条都对应 notebook 里的一个工具或一节：</p><p><b>训练前</b>查数据和配置，<b>刚开始训练</b>查链路，<b>训练中</b>看异常信号，<b>训练后</b>先怀疑评测脚本。完整的表（含检查方法）在 notebook 10.9 节，第一次上 8 卡 H20 前的 5 个冒烟测试也在那里。</p>',
+ f: '先断言数据，再过拟合一个 batch，最后才上 8 卡',
+ shapes: [],
+ code: 'assert not audit_sft_labels(ids, labels)\nassert abs(first_loss - math.log(V)) &lt; 0.5\nassert causality_check(model, ids, t) &lt; 1e-4\nassert batch_generate(prompts) == [generate(p) for p in prompts]',
+ draw(L, t) {
+  const groups = [['训练前', [['labels 对齐', 'audit_sft_labels'], ['mask 只盖回复', '画 token / label'], ['模板一致', '推理是训练前缀'], ['数据体检', '重复 泄漏 截断']]],
+    ['刚开始训练', [['初始 loss ≈ ln V', '8.76'], ['过拟合 1 个 batch', 'loss + 生成'], ['因果性', '改未来看过去']]],
+    ['训练中', [['grad norm', '单调涨 = 没清零'], ['显存每步涨', '攥着计算图']]],
+    ['训练后', [['评测脚本', 'eval / 贪心 / skip']]]];
+  const nodes = []; let idx2 = 0; const total = 10;
+  if (!L.nar) {
+    const cw = (L.W - 2 * L.pad - 3 * 14) / 4, chh = 62;
+    groups.forEach(([g, items], c) => {
+      const x = L.pad + c * (cw + 14);
+      nodes.push(tx('g' + c, x + cw / 2, 60, g, 't-ttl t-c'));
+      items.forEach(([a, b], r) => {
+        const on = seg(t, idx2 / total * .9, idx2 / total * .9 + .1); idx2++;
+        nodes.push({t: 'box', k: `c${c}${r}`, x, y: 80 + r * (chh + 12), w: cw, h: chh, rx: 10, label: a, sub: b, lcls: 't-mid', fill: on > .5 ? 'v' : 'bg', tint: on > .5 ? .18 : 0, stroke: on > .5 ? 'v' : 'line', sw: on > .5 ? 2 : 1.2, o: .35 + .65 * on});
+      });
+    });
+  } else {
+    const cw = L.W - 2 * L.pad - 80, chh = 50; let y = 40;
+    groups.forEach(([g, items], c) => {
+      nodes.push(tx('g' + c, L.pad, y + 14, g, 't-sm'));
+      items.forEach(([a, b], r) => {
+        const on = seg(t, idx2 / total * .9, idx2 / total * .9 + .1); idx2++;
+        nodes.push({t: 'box', k: `c${c}${r}`, x: L.pad + 74, y, w: cw, h: chh, rx: 10, label: a, sub: b, lcls: 't-mid', fill: on > .5 ? 'v' : 'bg', tint: on > .5 ? .18 : 0, stroke: on > .5 ? 'v' : 'line', sw: on > .5 ? 2 : 1.2, o: .35 + .65 * on});
+        y += chh + 10;
+      });
+      y += 14;
+    });
+  }
+  return {nodes, ro: '训练前 4 条 → 刚开始训练 3 条 → 训练中 2 条 → 训练后 1 条。'};
+ }}
+];
+
+const P = VZ.player({steps, layout, state: {}});
+
+}
+</script>
+</body>
+</html>

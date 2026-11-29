@@ -1,0 +1,1272 @@
+##MD
+# 第 02 章：池化与序列聚合（Pooling & Sequence Aggregation）
+
+> 「基础件、调参与 Debug」教程第一段「深度学习基础件」的第 2 章。上一章讲归一化，这一章讲**把一堆向量压成更少（或一个）向量**的各种办法：CNN 里的 max / avg / global average pooling，以及 LLM / embedding 模型里「一串 token → 一个句向量」的 CLS、mean、max、last-token、attention pooling。
+
+**本章目标**
+
+1. 会算卷积 / 池化的输出尺寸和**感受野**，并和 `nn.Conv2d` / `nn.MaxPool2d` 实测对上。
+2. 手写 max / avg pooling 的前向和**反向**：max pool 的梯度只回到最大值的位置，avg pool 平均分摊；能用一张图讲清楚。
+3. 理解 **global average pooling（GAP）**为什么能代替全连接层：参数量、平移鲁棒性（用一个「训练时形状只在左半边、测试时在右半边」的小实验看 GAP vs FC 的差别），以及 CAM 可视化。
+4. 说清楚 **为什么 LLM 里基本没有池化**，以及「下采样」在 Transformer 里换成了什么（Funnel-Transformer 的序列池化、多模态里的视觉 token 压缩）。
+5. 重点：给定 `[B, T, D]` 隐状态和 `attention_mask`，正确写出 **masked mean / masked max / last-token（左右 padding 都对）/ attention pooling**；用 MiniMind 玩具模型亲眼看到不同聚合方式让句向量「编码了不同的东西」。
+6. 记住三个面试高频坑：mean pooling 忘了 mask、padding 方向和 last-token、句向量要不要 L2 归一化。
+
+**前置知识**
+
+- 会 PyTorch 的 `unfold`、`gather`、`masked_fill`、`softmax`。
+- 注意力的 QKV 计算：`handwritten-code-tutorial` 第 3 章（本章 5.5 节的 attention pooling 就是「只有一个可学习 query 的注意力」）。
+- MiniMind 的模型结构与 chat 模板：`minimind-tutorial/01_模型结构逐行精读.ipynb`、`03_SFT监督微调.ipynb`（本章用它训好的玩具 SFT 权重）。
+- 上一章（01 归一化）不是硬前置；`F.normalize` 做 L2 归一化在第 6 节会用到。
+
+| 节 | 内容 | 对照 / 验证 |
+|---|---|---|
+| 1 | 卷积一页回顾：滑窗、stride、padding、输出尺寸公式 | 公式 = `nn.Conv2d` / `nn.MaxPool2d`（261 种配置） |
+| 2 | Max / Avg pooling：前向、**反向**、**动画**、平移不变性、感受野 | 手写 = PyTorch；手推梯度 = autograd；手算感受野 = 梯度实测 |
+| 3 | Global average pooling 代替全连接；下采样方式 × 分类头 的小实验；CAM | 参数账；左半边训练 / 右半边测试 |
+| 4 | 为什么 Transformer / LLM 里基本没有池化；序列池化与视觉 token 压缩 | Funnel-Transformer、Qwen2-VL、BLIP-2 |
+| 5 | **序列聚合**：CLS / mean / max / last-token / attention pooling；MiniMind 句向量实验 | 左右 padding 下逐元素对上；PCA + 线性探针 |
+| 6 | 面试高频坑：忘 mask、padding 方向、L2 归一化 | 数值演示 |
+| 7 | 真实模型里怎么做；在 8 卡 H20 上怎么取句向量 | 只写核对过的 |
+| 8 | 练习 | 参考答案已验证 |
+| 9 | 本章要点、面试题、延伸阅读 | |
+
+**符号与形状约定**
+
+```text
+CNN 部分
+x        [N, C, H, W]     一个 batch 的特征图；N=batch，C=通道，H/W=高/宽
+k, s, p                   核大小 kernel_size、步长 stride、填充 padding（本章默认正方形核）
+H_out                     输出高度 = floor((H + 2p − k) / s) + 1
+r_l, j_l                  第 l 层的感受野边长、相邻输出在输入上的间距（jump，累计步长）
+
+序列部分
+H        [B, T, D]        最后一层隐状态（MiniMind 的 model.model(...) 输出，已过最后的 RMSNorm）
+M        [B, T]           attention_mask：1 = 真实 token，0 = padding
+e        [B, D]           聚合后的句向量
+```
+
+##CODE
+import sys, os; sys.path.insert(0, ".")
+import math, time, types
+import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
+from tc_utils import setup_plot, check, exercise, show_anim
+setup_plot()
+torch.set_num_threads(1)               # 这台机器上同时跑着其他章节，只用 1 个线程
+torch.manual_seed(0); np.random.seed(0)
+T0 = time.time()                       # 记录整本 notebook 的运行时间
+print("torch", torch.__version__)
+
+##MD
+---
+## 1 卷积一页回顾（只够理解池化）
+
+### 1.1 滑窗、stride、padding
+
+卷积和池化是**同一种滑窗**：一个 $k\times k$ 的窗口在输入上滑，每停一次算出一个输出数。区别只在窗口里做什么：
+
+- 卷积：窗口内元素和一组**可学习权重**做加权求和（$C_{in}\cdot k^2$ 个权重 + 1 个 bias，每个输出通道一组）；
+- max pooling：取窗口里的**最大值**；avg pooling：取**平均值**。二者都**没有参数**，而且按通道各算各的（不跨通道）。
+
+两个旋钮控制窗口怎么滑：
+
+- **stride $s$**：每次挪几格。$s=2$ 时输出边长约减半，这就是「下采样」。
+- **padding $p$**：在四周补 $p$ 圈（卷积补 0；max pool 相当于补 $-\infty$，avg pool 默认补 0 且把补的 0 算进分母，见 2.1 节）。
+
+输出边长（PyTorch 文档 `Conv2d` / `MaxPool2d` 的 Shape 一节；dilation $d$ 默认 1）：
+
+$$H_{out}=\left\lfloor\frac{H_{in}+2p-d\,(k-1)-1}{s}\right\rfloor+1 \;\overset{d=1}{=}\; \left\lfloor\frac{H_{in}+2p-k}{s}\right\rfloor+1$$
+
+`ceil_mode=True` 时把 floor 换成 ceil，但多一条规则：最后一个窗口必须从输入（或左侧 padding）里开始，否则扔掉这个窗口。下面在 261 种配置上和 PyTorch 实测对上。
+
+##CODE
+def out_size(n, k, s=1, p=0, d=1, ceil=False):
+    """卷积 / 池化输出边长。n=输入边长，k=核，s=步长，p=单侧填充，d=空洞。"""
+    v = (n + 2 * p - d * (k - 1) - 1) / s + 1
+    o = math.ceil(v) if ceil else math.floor(v)
+    if ceil and (o - 1) * s >= n + p:      # ceil_mode 的附加规则：最后一个窗口不能完全落在右侧 padding 里
+        o -= 1
+    return o
+
+bad = tot = 0
+for n in range(3, 14):
+    for k in range(1, 5):
+        for s in range(1, 4):
+            for p in range(0, k // 2 + 1):              # PyTorch 要求池化的 padding ≤ k/2
+                if n + 2 * p < k: continue
+                x = torch.zeros(1, 1, n, n)
+                got = [nn.Conv2d(1, 1, k, s, p)(x).shape[-1], nn.MaxPool2d(k, s, p)(x).shape[-1],
+                       nn.MaxPool2d(k, s, p, ceil_mode=True)(x).shape[-1]]
+                ref = [out_size(n, k, s, p), out_size(n, k, s, p), out_size(n, k, s, p, ceil=True)]
+                tot += 1; bad += sum(g != r for g, r in zip(got, ref))
+print(f"{tot} 种 (n, k, s, p) 配置 × 3 种算子，公式与 PyTorch 不一致的次数：{bad}")
+print("例：ResNet 第一层 224→", out_size(224, 7, 2, 3), "；接 3×3/2 max pool（p=1）→", out_size(out_size(224, 7, 2, 3), 3, 2, 1))
+
+##MD
+**怎么读：** 不一致次数是 0，公式可以放心用。最后一行顺手算了 ResNet 开头的两次下采样：$7\times7$ 卷积 stride 2、padding 3 把 224 变成 112，再接一个 $3\times3$ stride 2 的 max pool 变成 56（ResNet 论文 arXiv 1512.03385 表 1：conv1 输出 112×112、conv2_x 开头「3×3 max pool, stride 2」、输出 56×56）。
+
+下面这张图把滑窗画出来：左边 $k=3,s=1,p=0$，右边 $k=3,s=2,p=1$（灰色是补的 padding）。注意右边相邻两个窗口**重叠了一列**（$k>s$），这叫 overlapping pooling；而 $k=s$ 时窗口互不重叠（最常见的 `MaxPool2d(2)`）。
+
+##CODE
+def draw_windows(ax, n, k, s, p, title, n_show=4):
+    N = n + 2 * p
+    for i in range(N):
+        for j in range(N):
+            pad = i < p or j < p or i >= n + p or j >= n + p
+            ax.add_patch(Rectangle((j, N - 1 - i), 1, 1, fc="#e5e7eb" if pad else "#f8fafc", ec="#94a3b8", lw=0.8))
+    cols = ["#1d2bd8", "#d9480f", "#0b8a64", "#b5257f"]
+    o = out_size(n, k, s, p)
+    for t in range(n_show):                         # 画第一行的前几个窗口
+        c0 = t * s
+        ax.add_patch(Rectangle((c0 + 0.08 * t, N - k - 0.08 * t), k, k, fill=False, ec=cols[t], lw=2.4))
+        ax.text(c0 + k / 2, N + 0.25 + 0.45 * t, f"窗口{t + 1}", color=cols[t], ha="center", fontsize=9)
+    ax.set_xlim(-0.3, N + 0.3); ax.set_ylim(-1.2, N + 2.2); ax.set_aspect("equal"); ax.axis("off")
+    ax.set_title(f"{title}\n输入 {n}×{n} → 输出 {o}×{o}", fontsize=11)
+    ax.text(N / 2, -0.8, f"floor(({n}+2·{p}−{k})/{s})+1 = {o}", ha="center", fontsize=10)
+
+fig, ax = plt.subplots(1, 2, figsize=(9.5, 4.6))
+draw_windows(ax[0], 7, 3, 1, 0, "k=3, s=1, p=0（每次挪 1 格）", 3)
+draw_windows(ax[1], 7, 3, 2, 1, "k=3, s=2, p=1（每次挪 2 格，灰色 = padding）", 3)
+plt.tight_layout(); plt.show()
+
+##MD
+---
+## 2 Max pooling 与 Average pooling
+
+### 2.1 前向：手写两遍，和 PyTorch 对上
+
+对一个通道、一个窗口 $\mathcal{R}_{ij}$（输出位置 $(i,j)$ 覆盖的 $k\times k$ 输入区域）：
+
+$$y_{ij}^{\max}=\max_{(u,v)\in\mathcal{R}_{ij}} x_{uv},\qquad y_{ij}^{\mathrm{avg}}=\frac{1}{|\mathcal{R}_{ij}|}\sum_{(u,v)\in\mathcal{R}_{ij}} x_{uv}$$
+
+写两版：**循环版**（一眼看懂）和 **unfold 版**（把每个窗口拉成一列，再在列上取 max / mean，向量化，和 im2col 卷积是同一个思路）。
+
+一个细节：avg pool 有 padding 时，PyTorch 默认 `count_include_pad=True`，分母恒为 $k^2$（补的 0 也算一个数）；设成 `False` 时分母只数真实像素。边角上两者不同，下面也对一下。
+
+##CODE
+def pool2d_loop(x, k, s=None, mode="max"):
+    """循环版：x [H, W] 单通道，无 padding。"""
+    s = s or k                                       # PyTorch 默认 stride = kernel_size
+    H, W = x.shape
+    Ho, Wo = (H - k) // s + 1, (W - k) // s + 1
+    y = torch.empty(Ho, Wo)
+    for i in range(Ho):
+        for j in range(Wo):
+            win = x[i * s:i * s + k, j * s:j * s + k]   # 第 (i, j) 个窗口
+            y[i, j] = win.max() if mode == "max" else win.mean()
+    return y
+
+def pool2d_unfold(x, k, s=None, p=0, mode="max", count_include_pad=True):
+    """unfold 版：x [N, C, H, W]。"""
+    s = s or k
+    N, C, H, W = x.shape
+    Ho, Wo = out_size(H, k, s, p), out_size(W, k, s, p)
+    fill = float("-inf") if mode == "max" else 0.0      # max pool 的 padding 永远不会被选中
+    xp = F.pad(x, (p, p, p, p), value=fill)
+    cols = F.unfold(xp, k, stride=s).view(N, C, k * k, Ho * Wo)   # 每列是一个窗口的 k*k 个数
+    if mode == "max":
+        y = cols.max(dim=2).values
+    elif count_include_pad:
+        y = cols.mean(dim=2)                             # 分母恒为 k*k
+    else:
+        ones = F.unfold(F.pad(torch.ones(1, 1, H, W), (p, p, p, p)), k, stride=s).view(1, 1, k * k, -1)
+        y = cols.sum(dim=2) / ones.sum(dim=2)            # 分母 = 窗口里真实像素的个数
+    return y.view(N, C, Ho, Wo)
+
+x = torch.randn(2, 3, 9, 9)
+check("循环版 max pool (k=2)", pool2d_loop(x[0, 0], 2), nn.MaxPool2d(2)(x)[0, 0])
+check("循环版 avg pool (k=3, s=2)", pool2d_loop(x[0, 0], 3, 2, "avg"), nn.AvgPool2d(3, 2)(x)[0, 0])
+check("unfold 版 max pool (k=3, s=2, p=1)", pool2d_unfold(x, 3, 2, 1), nn.MaxPool2d(3, 2, 1)(x))
+check("unfold 版 avg pool，count_include_pad=True", pool2d_unfold(x, 3, 2, 1, "avg"), nn.AvgPool2d(3, 2, 1)(x))
+check("unfold 版 avg pool，count_include_pad=False", pool2d_unfold(x, 3, 2, 1, "avg", False), nn.AvgPool2d(3, 2, 1, count_include_pad=False)(x))
+d = (nn.AvgPool2d(3, 2, 1)(x) - nn.AvgPool2d(3, 2, 1, count_include_pad=False)(x)).abs()
+print(f"两种 avg 的差：内部位置最大 {d[..., 1:-1, 1:-1].max():.1e}，左上角 {d[0, 0, 0, 0]:.3f}（角上的窗口 9 格里只有 4 格是真实像素）")
+
+##MD
+**怎么读：** 五个 check 全部通过。最后一行说明 `count_include_pad` 只影响碰到 padding 的边缘窗口：内部位置完全一样，角上的窗口一个除以 9、一个除以 4。面试时被问「AvgPool2d 的 padding 怎么算」，答「默认把补的 0 算进分母（`count_include_pad=True`），所以边缘的平均值会被拉向 0」。
+
+### 2.2 反向：max pool 的梯度只回到最大值的位置
+
+把池化看成一个函数，链式法则给出每个输入位置的梯度 $\partial L/\partial x_{uv}=\sum_{(i,j):\,(u,v)\in\mathcal{R}_{ij}} g_{ij}\,\partial y_{ij}/\partial x_{uv}$，其中 $g=\partial L/\partial y$ 是上游梯度：
+
+$$\frac{\partial y^{\max}_{ij}}{\partial x_{uv}}=\mathbb{1}\big[(u,v)=\arg\max_{\mathcal{R}_{ij}}x\big],\qquad \frac{\partial y^{\mathrm{avg}}_{ij}}{\partial x_{uv}}=\frac{1}{|\mathcal{R}_{ij}|}$$
+
+- **max pool**：每个窗口的梯度**整个**交给窗口里的最大值，其余 $k^2-1$ 个位置梯度为 0。所以前向要记住 argmax（`return_indices=True` 返回的就是它，`MaxUnpool2d` 也靠它）。
+- **avg pool**：每个窗口的梯度**平均分**给 $k^2$ 个位置。
+- 窗口重叠时（$k>s$），一个位置可能属于多个窗口，梯度要**累加**（公式里的求和）。
+- 窗口里有并列最大值时，PyTorch 只把梯度给其中一个（本机 CPU 实测是窗口里按行优先扫描的第一个）。
+
+下面用 autograd 算一遍，再用 argmax 手动「把梯度撒回去」，两者对上，然后画出来。
+
+##CODE
+torch.manual_seed(3)
+x6 = (torch.rand(1, 1, 6, 6) * 9).round(decimals=1).requires_grad_(True)   # 和动画里一样大小的 6×6 特征图
+g3 = torch.tensor([[[[1.0, -2.0, 0.5], [3.0, 1.5, -1.0], [-0.5, 2.0, 1.0]]]])   # 随便取的上游梯度 dL/dy
+
+y_max, idx = F.max_pool2d(x6, 2, return_indices=True)       # idx: 每个窗口最大值在 6×6 里的展平下标
+(y_max * g3).sum().backward()                                # L = Σ g·y，于是 dL/dy = g
+grad_max = x6.grad.clone(); x6.grad = None
+F.avg_pool2d(x6, 2).mul(g3).sum().backward()
+grad_avg = x6.grad.clone(); x6.grad = None
+
+man_max = torch.zeros(36).scatter_(0, idx.flatten(), g3.flatten()).view(1, 1, 6, 6)   # 梯度只撒到 argmax
+man_avg = (g3 / 4).repeat_interleave(2, dim=2).repeat_interleave(2, dim=3)          # 每个窗口均分给 4 格
+check("max pool 梯度：autograd = 只回 argmax", grad_max, man_max)
+check("avg pool 梯度：autograd = 平均分摊", grad_avg, man_avg)
+
+# 重叠窗口（k=3, s=1）：同一个位置可以是多个窗口的最大值，梯度累加
+xo = torch.tensor([[[[1., 5., 2.], [0., 3., 1.], [4., 2., 0.]]]], requires_grad=True)
+F.max_pool2d(xo, 2, stride=1).sum().backward()
+print("重叠窗口时的梯度（5 是左上、右上两个窗口的最大值，所以拿到 2）：\n", xo.grad[0, 0])
+xt = torch.ones(1, 1, 2, 2, requires_grad=True); F.max_pool2d(xt, 2).sum().backward()
+print("4 个数全相等时梯度给了谁：\n", xt.grad[0, 0])
+
+##CODE
+X6, GM, GA = x6.detach()[0, 0], grad_max[0, 0], grad_avg[0, 0]
+fig, ax = plt.subplots(1, 4, figsize=(14, 3.9))
+def grid(a, M, cmap, title, fmt="{:.1f}", vmax=None, mark=None):
+    vmax = vmax or M.abs().max().item()
+    a.imshow(M, cmap=cmap, vmin=-vmax if cmap == "RdBu_r" else 0, vmax=vmax)
+    for i in range(M.shape[0]):
+        for j in range(M.shape[1]):
+            v = M[i, j].item()
+            a.text(j, i, "·" if (cmap == "RdBu_r" and v == 0) else fmt.format(v), ha="center", va="center", fontsize=9,
+                   color="white" if abs(v) > 0.6 * vmax else "black", fontweight="bold" if mark is not None and mark[i, j] else None)
+    if M.shape[0] == 6:
+        for t in range(1, 3): a.axhline(2 * t - 0.5, c="k", lw=1.2); a.axvline(2 * t - 0.5, c="k", lw=1.2)
+    a.set_xticks([]); a.set_yticks([]); a.set_title(title, fontsize=11)
+is_max = (grad_max[0, 0] != 0) | torch.zeros(36).scatter_(0, idx.flatten(), 1.).view(6, 6).bool()
+grid(ax[0], X6, "Blues", "输入 x（6×6），粗体 = 每个 2×2 窗口的最大值", mark=is_max)
+grid(ax[1], y_max.detach()[0, 0], "Blues", "max pool 输出 y（3×3）", vmax=X6.max().item())
+grid(ax[2], GM, "RdBu_r", "max pool 反向：dL/dx\n上游梯度原样回到最大值位置，其余为 0", vmax=3)
+grid(ax[3], GA, "RdBu_r", "avg pool 反向：dL/dx\n上游梯度 ÷4 均分给窗口里 4 格", fmt="{:.2f}", vmax=3)
+fig.text(0.5, 0.01, "上游梯度 g = dL/dy = [[1, −2, 0.5], [3, 1.5, −1], [−0.5, 2, 1]]（「·」表示梯度为 0）", ha="center", fontsize=10)
+plt.tight_layout(rect=(0, 0.05, 1, 1)); plt.show()
+print(f"max pool：36 个输入里只有 {(GM != 0).sum().item()} 个拿到梯度；avg pool：{(GA != 0).sum().item()} 个都拿到")
+
+##MD
+**怎么读：**
+
+- 左边粗体的 9 个数是每个窗口的最大值；第三张图里**只有这 9 个位置**有梯度，数值就是上游梯度原样（比如右上窗口 $g=0.5$）。另外 27 个位置梯度为 0：这一步**它们学不到任何东西**。
+- avg pool 把每个 $g$ 除以 4 均匀地撒在整个 $2\times2$ 块上，36 个位置都有梯度。
+- 重叠窗口的例子里，5 同时是两个窗口的最大值，梯度累加成 2；全相等时梯度只给了左上角那个。
+
+**面试时怎么说：** 「max pool 是一个『路由』：前向记下 argmax，反向把上游梯度只送回 argmax，别的位置梯度为 0，所以它是稀疏的；avg pool 是线性的，梯度均分。所以 max pool 的网络里，没被选中的特征这一步得不到梯度，这也是它『只关心最强响应』的另一面。」
+
+### 2.3 动画：从 2D 池化到序列聚合
+
+下面的动画把这一章的核心原理串起来（14 步）：前半在一张 6×6 的特征图上看 max / avg pool 的滑窗、平移一格后输出变了多少、反向梯度怎么流回去、global average pooling 怎么把整张图压成一个数；后半切到 LLM：一个 batch 里两条长度不同的序列（灰色斜线格是 padding），错误的 mean（把 pad 也平均）vs 正确的 masked mean、masked max、右 padding 和左 padding 下 last-token 的指针在哪、attention pooling（一个可学习 query 打分，pad 位置 $-\infty$），最后用「同一句话单独跑 vs 放进 batch」给各种写法做单测。每个格子里的数都是动画 JS 里用固定种子真实算出来的。
+
+**操作**：点 ▶ 自动播放；← → 键或两侧按钮翻页；拖动进度条跳到任意一步；鼠标悬停在格子上可以看精确数值。后半的内容在第 5 节展开，可以看完第 5 节再回来看一遍。
+
+##CODE tags=anim:pool
+show_anim("pool", height=800)
+##MD
+### 2.4 平移不变性：池化到底「不变」了多少
+
+常听到的说法是「池化带来平移不变性」。更准确的说法是：
+
+- 卷积本身是**平移等变**（equivariant）的：输入平移，特征图跟着平移，但**每个位置上的数变了**；
+- 一个 $k\times k$ 的 max pool 只关心窗口里的最大值，最大值在窗口内部挪动时输出不变，所以对**小于窗口的平移有一定的容忍**；但平移跨过窗口边界时输出照样会变。Zhang 2019（*Making Convolutional Networks Shift-Invariant Again*，arXiv 1904.11486）指出 max pool、strided conv、avg pool 这些下采样都忽略了采样定理，现代 CNN 其实并不平移不变，并提出在下采样前先做低通滤波（anti-aliasing）；
+- 只有把空间维**全部**平均掉（global average pooling，第 3 节）才真正和位置无关（除了边界效应）。
+
+实验：合成一批 20×20 的形状图（第 3 节分类实验也用它），过一个随机初始化的「卷积 + ReLU」层，把图像向右平移 $\Delta$ 像素（左边补 0），比较平移前后在 4 个位置上的特征有多像（余弦相似度，按位置逐元素比较，不做对齐）：
+
+1. 卷积特征图本身；2. 再过一个 $2\times2$ max pool；3. 再过两轮「卷积 + $2\times2$ max pool」；4. 对卷积特征图做 GAP（每个通道一个数）。
+
+##CODE
+S_IMG = 20
+def make_shapes(n, seed, side=None, noise=0.25):
+    """合成 4 类形状图：0 圆环、1 方框、2 十字、3 X。side='L'/'R' 时形状中心只出现在左 / 右半边。"""
+    g = torch.Generator().manual_seed(seed)
+    X = torch.zeros(n, 1, S_IMG, S_IMG); y = torch.randint(0, 4, (n,), generator=g)
+    yy, xx = torch.meshgrid(torch.arange(S_IMG).float(), torch.arange(S_IMG).float(), indexing="ij")
+    for i in range(n):
+        r = int(torch.randint(3, 5, (1,), generator=g))
+        cy = int(torch.randint(r, S_IMG - r, (1,), generator=g))
+        lo, hi = {None: (r, S_IMG - r), "L": (r, S_IMG // 2), "R": (S_IMG // 2, S_IMG - r)}[side]
+        cx = int(torch.randint(lo, hi, (1,), generator=g))
+        dy, dx = yy - cy, xx - cx
+        c = y[i].item()
+        if c == 0: m = (dy ** 2 + dx ** 2 <= r * r) & (dy ** 2 + dx ** 2 >= (r - 1.2) ** 2)
+        elif c == 1: m = ((dy.abs() == r) & (dx.abs() <= r)) | ((dx.abs() == r) & (dy.abs() <= r))
+        elif c == 2: m = ((dy.abs() <= 0.5) & (dx.abs() <= r)) | ((dx.abs() <= 0.5) & (dy.abs() <= r))
+        else: m = (((dy - dx).abs() <= 0.5) | ((dy + dx).abs() <= 0.5)) & (dy.abs() <= r)
+        X[i, 0] = m.float()
+    return X + noise * torch.randn(X.shape, generator=g), y
+
+def shift_right(x, d):
+    return x if d == 0 else F.pad(x, (d, 0))[..., :-d]          # 右移 d 像素，左边补 0
+
+torch.manual_seed(0)
+conv1, conv2, conv3 = (nn.Conv2d(ci, co, 3, padding=1, bias=False) for ci, co in [(1, 8), (8, 16), (16, 16)])   # 无 bias：空白背景的特征为 0
+def feats(x):
+    h1 = F.relu(conv1(x))
+    p1 = F.max_pool2d(h1, 2)
+    p3 = F.max_pool2d(F.relu(conv3(F.max_pool2d(F.relu(conv2(p1)), 2))), 2)
+    return {"卷积特征图（20×20）": h1, "+ 2×2 max pool（10×10）": p1, "+ 再两轮 conv + max pool（2×2）": p3, "GAP（每通道 1 个数）": h1.mean((2, 3))}
+Xs, _ = make_shapes(300, seed=7, noise=0.0)       # 不加噪声，只看平移本身的影响
+shifts = list(range(0, 7))
+sims = {name: [] for name in feats(Xs)}
+with torch.no_grad():
+    base = feats(Xs)
+    for d in shifts:
+        cur = feats(shift_right(Xs, d))
+        for name in sims:
+            sims[name].append(F.cosine_similarity(base[name].flatten(1), cur[name].flatten(1)).mean().item())
+
+fig, ax = plt.subplots(1, 2, figsize=(12, 4.4), gridspec_kw={"width_ratios": [1.5, 1]})
+for (name, v), c in zip(sims.items(), ["#94a3b8", "#1d2bd8", "#d9480f", "#0b8a64"]):
+    ax[0].plot(shifts, v, "o-", c=c, label=name, lw=2)
+ax[0].set_xlabel("向右平移的像素数 Δ"); ax[0].set_ylabel("平移前后特征的余弦相似度（300 张图平均）")
+ax[0].set_title("平移后特征还剩多少「一样」：只有 GAP 几乎不受影响"); ax[0].legend(fontsize=9, loc="upper center", bbox_to_anchor=(0.5, -0.17), ncol=2); ax[0].grid(alpha=.3)
+ax[0].annotate("平移 1 像素：卷积图只剩一半相似，\n一次 2×2 max pool 后还有八成", xy=(1, sims["+ 2×2 max pool（10×10）"][1]), xytext=(2.2, 0.62),
+               arrowprops=dict(arrowstyle="->", color="#1d2bd8"), color="#1d2bd8", fontsize=9)
+img = Xs[2, 0]
+ax[1].imshow(torch.cat([img, 0.4 * torch.ones(S_IMG, 1), shift_right(Xs[2:3], 3)[0, 0]], 1), cmap="gray_r")
+ax[1].set_title("例：原图（左） vs 右移 3 像素（右）"); ax[1].axis("off")
+plt.tight_layout(); plt.show()
+for name, v in sims.items(): print(f"{name:24s}", " ".join(f"{s:.2f}" for s in v))
+
+##MD
+**怎么读：** 每行是 $\Delta=0,1,\dots,6$ 时的相似度。
+
+- 卷积特征图（灰线）平移 1 像素，相似度就从 1 掉到 0.49，6 像素后只剩 0.20：位置一错开，逐元素比较就对不上，这就是「等变而不是不变」（特征整体挪了位置，但每个格子里的数变了）。
+- 一次 $2\times2$ max pool（蓝线）在 $\Delta=1$ 时还有 0.81：一部分最大值仍落在同一个 $2\times2$ 窗口里，输出没变。但 $\Delta$ 一超过窗口，它也一路掉到 0.30。所以 max pool 给的只是**局部、小于窗口的**容忍。
+- 三轮下采样后只剩 $2\times2$（橙线），每个输出格覆盖的输入范围很大，$\Delta=6$ 时仍有 0.76，但仍随 $\Delta$ 下降，不是严格不变。
+- GAP（绿线）把位置信息完全平均掉，到小数点后两位都是 1.00（形状没被移出画面，也没碰到边界，所以边界效应很小）。
+
+**面试时怎么说：** 「卷积是平移等变的；池化让网络对小于窗口的平移有局部鲁棒性，叠几层后容忍范围变大；真正的平移不变来自最后的全局池化。而且严格说 CNN 并不平移不变：下采样有混叠（aliasing），Zhang 2019 的 anti-aliased CNN 就是在 pool 前加模糊来补。」
+
+### 2.5 感受野：池化让感受野长得更快
+
+**感受野**（receptive field）是一个输出单元能「看到」的输入区域。对一串层 $l=1,\dots,L$（核 $k_l$、步长 $s_l$），从输入开始递推：
+
+$$r_0=1,\ j_0=1;\qquad r_l=r_{l-1}+(k_l-1)\,j_{l-1},\qquad j_l=j_{l-1}\,s_l$$
+
+$j_l$ 是第 $l$ 层相邻两个输出在原始输入上隔了多远（累计步长）。直觉：每加一层 $k\times k$ 的核，感受野在每边多看 $\frac{k-1}{2}$ 个「上一层格子」，而上一层一个格子在输入上占 $j_{l-1}$ 个像素。**stride / 池化让 $j$ 翻倍**，之后每层卷积让感受野长得快一倍。
+
+算法写出来，再用梯度实测：把网络权重设成正数、去掉非线性，让中心输出单元对输入求梯度，非零梯度的区域边长就是感受野。
+
+##CODE
+def receptive_field(layers):
+    """layers: [(名字, k, s), ...]；返回每层之后的 (感受野 r, 累计步长 j)。"""
+    r, j, out = 1, 1, []
+    for _, k, s in layers:
+        r = r + (k - 1) * j
+        j = j * s
+        out.append((r, j))
+    return out
+
+def measured_rf(layers, n=64):
+    mods = [nn.Conv2d(1, 1, k, s) if name.startswith("conv") else nn.AvgPool2d(k, s) for name, k, s in layers]
+    for m in mods:
+        if isinstance(m, nn.Conv2d): nn.init.constant_(m.weight, 1.0); nn.init.zeros_(m.bias)
+    x = torch.zeros(1, 1, n, n, requires_grad=True)
+    y = nn.Sequential(*mods)(x)                      # 全线性、全正权重：梯度非零区域 = 感受野
+    y[0, 0, y.shape[2] // 2, y.shape[3] // 2].backward()
+    rows = (x.grad[0, 0].abs().sum(1) > 0).nonzero()
+    return (rows.max() - rows.min() + 1).item()
+
+VGGish = [("conv3", 3, 1), ("conv3", 3, 1), ("pool2", 2, 2), ("conv3", 3, 1), ("conv3", 3, 1), ("pool2", 2, 2), ("conv3", 3, 1), ("conv3", 3, 1)]
+NoPool = [("conv3", 3, 1)] * 8
+rf_a, rf_b = receptive_field(VGGish), receptive_field(NoPool)
+for name, net in [("带池化（VGG 式）", VGGish), ("不池化（8 层 3×3）", NoPool)]:
+    print(f"{name}：公式 {receptive_field(net)[-1][0]}，梯度实测 {measured_rf(net)}")
+print("ResNet-50 第一个 stage 之前（7×7/2 卷积 + 3×3/2 max pool）：", receptive_field([("conv7", 7, 2), ("pool3", 3, 2)]))
+
+fig, ax = plt.subplots(figsize=(8.5, 3.6))
+ax.plot(range(1, 9), [r for r, _ in rf_a], "o-", c="#d9480f", lw=2, label="带 2×2 池化（第 3、6 层是 pool）")
+ax.plot(range(1, 9), [r for r, _ in rf_b], "s-", c="#3b4a6b", lw=2, label="不池化，8 层 3×3 卷积")
+for l, (r, j) in enumerate(rf_a, 1):
+    ax.annotate(f"r={r}\nj={j}", (l, r), textcoords="offset points", xytext=(0, 8), ha="center", fontsize=8, color="#d9480f")
+ax.set_xlabel("层数 l"); ax.set_ylabel("感受野边长 r_l（像素）"); ax.set_title("池化把累计步长 j 翻倍，之后每层卷积让感受野多长 2j")
+ax.legend(); ax.grid(alpha=.3); ax.set_ylim(0, max(r for r, _ in rf_a) + 12)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 公式和梯度实测完全一致。同样 8 层，不池化的感受野只有 $1+8\times2=17$；带两次池化后每过一次池化 $j$ 翻倍，后面每层卷积的「增量」从 2 变 4 再变 8，最后是 32，几乎是不池化的两倍。图上标出了每层的 $r$ 和 $j$。ResNet 开头那两层就已经把 $j$ 变成 4、感受野变成 11（`receptive_field` 打印的最后一个元组）。
+
+**面试时怎么说：** 「感受野递推 $r_l=r_{l-1}+(k_l-1)j_{l-1}$，$j$ 是累计 stride。下采样（pool 或 stride 卷积）不增加多少感受野本身，但让后续每层的感受野增速翻倍，同时把计算量降到 1/4。理论感受野是上界，实际起作用的『有效感受野』集中在中心、比理论值小。」（最后半句是 Luo et al. 2016 有效感受野论文的结论，本章未核对原文细节。）
+
+---
+## 3 Global average pooling：用「平均」代替全连接
+
+### 3.1 动机与参数账
+
+早期 CNN（AlexNet、VGG）在最后一层卷积之后把特征图**展平**，接几层大的全连接（FC）层。问题：
+
+- **参数爆炸**：展平后的维度是 $C\times H\times W$，FC 层的权重和它成正比。
+- **容易过拟合**；而且 FC 对每个**位置**都有单独的权重，物体换个位置，用到的是另一组权重（见 3.2 的实验）。
+
+NIN（Network in Network，Lin et al.，arXiv 1312.4400，**§3.2 Global Average Pooling**）提出：让最后一层卷积直接输出「每类一张特征图」，对每张图取全局平均作为这一类的分数。论文给的理由：全连接层「容易过拟合」，而 GAP「没有要优化的参数」，可以避免这一层过拟合；它是一个结构上的正则，让特征图可以直接解释成各类别的「置信度图」；它把空间信息求和掉了，对输入的空间平移更鲁棒。
+
+$$\mathrm{GAP}(x)_c=\frac{1}{HW}\sum_{u=1}^{H}\sum_{v=1}^{W}x_{c,u,v},\qquad x\in\mathbb{R}^{C\times H\times W}\;\to\;\mathbb{R}^{C}$$
+
+后来的标准做法是「GAP + 一层小 FC」：ResNet（arXiv 1512.03385 §3.3 与表 1）「以一个 global average pooling 层和一个 1000 路带 softmax 的全连接层结束」，ResNet-50 的 conv5_x 输出是 $7\times7\times2048$。用这些数自己算一下参数账，顺便确认 `AdaptiveAvgPool2d(1)` 就是对空间维求均值：
+
+##CODE
+C5, H5 = 2048, 7                                     # ResNet-50 conv5_x 输出 7×7×2048（论文表 1）
+fc_flat = C5 * H5 * H5 * 1000 + 1000                 # 展平后直接接 1000 类 FC
+fc_gap = C5 * 1000 + 1000                            # GAP 之后接 1000 类 FC（ResNet 的做法）
+print(f"展平 + FC：{fc_flat / 1e6:.1f}M 参数；GAP + FC：{fc_gap / 1e6:.2f}M 参数（少了 {fc_flat / fc_gap:.0f} 倍 = H×W）")
+
+feat = torch.randn(4, C5, H5, H5)
+check("AdaptiveAvgPool2d(1) = 对 H、W 求均值", nn.AdaptiveAvgPool2d(1)(feat).flatten(1), feat.mean(dim=(2, 3)))
+check("AdaptiveAvgPool2d(1) = AvgPool2d(7)", nn.AdaptiveAvgPool2d(1)(feat), nn.AvgPool2d(7)(feat))
+# Adaptive 的好处：输入分辨率变了也照样输出固定大小
+for hw in [7, 10, 13]:
+    print(f"输入 {hw}×{hw} → AdaptiveAvgPool2d((2,2)) 输出", tuple(nn.AdaptiveAvgPool2d((2, 2))(torch.randn(1, 8, hw, hw)).shape[-2:]),
+          "；GAP 输出", tuple(nn.AdaptiveAvgPool2d(1)(torch.randn(1, 8, hw, hw)).shape[-2:]))
+
+##MD
+**怎么读：** 展平接 FC 需要约 100M 参数（比整个 ResNet-50 的其他部分还多），GAP 之后只要 2.05M，正好少了 $H\times W=49$ 倍。`AdaptiveAvgPool2d(output_size)` 自动算窗口大小，保证输出固定大小；`output_size=1` 时就是 GAP。它的另一个好处是**分辨率无关**：同一个网络可以吃不同大小的图。
+
+### 3.2 小实验：下采样方式 × 分类头
+
+一个能在 CPU 上几秒训完的小 CNN，在 2.4 节的 20×20 合成形状图上做 4 分类（圆环 / 方框 / 十字 / X，加了噪声）。两个维度：
+
+- **下采样方式**：stride-2 卷积 / $2\times2$ max pool / $2\times2$ avg pool（Springenberg et al. 2014，*Striving for Simplicity: The All Convolutional Net*，arXiv 1412.6806 的结论是 max pool 可以被「增大 stride 的卷积」替换而不掉精度；它的 All-CNN-C 最后也用全局平均）；
+- **分类头**：GAP + FC（每个位置共享同一组权重） vs 展平 + FC（每个位置一组权重）。
+
+为了测平移鲁棒性，**训练集和同分布测试集的形状只出现在图的左半边，另一个测试集的形状只出现在右半边**（训练时从没见过的位置）。每种组合 3 个随机种子，报告平均值。
+
+##CODE
+Xtr, ytr = make_shapes(2000, seed=1, side="L")
+Xte, yte = make_shapes(1000, seed=2, side="L")      # 同分布：形状也在左半边
+Xsh, ysh = make_shapes(1000, seed=3, side="R")      # 平移：形状只在右半边
+
+class SmallCNN(nn.Module):
+    def __init__(self, down="max", head="gap", C=16):
+        super().__init__()
+        def block(cin, cout):
+            if down == "stride":
+                return nn.Sequential(nn.Conv2d(cin, cout, 3, stride=2, padding=1), nn.ReLU())
+            return nn.Sequential(nn.Conv2d(cin, cout, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2) if down == "max" else nn.AvgPool2d(2))
+        self.features = nn.Sequential(block(1, C), block(C, 2 * C), nn.Conv2d(2 * C, 2 * C, 3, padding=1), nn.ReLU())  # 20→10→5
+        self.head = head
+        self.fc = nn.Linear(2 * C, 4) if head == "gap" else nn.Linear(2 * C * 5 * 5, 4)
+    def forward(self, x):
+        h = self.features(x)                                    # [N, 32, 5, 5]
+        return self.fc(h.mean(dim=(2, 3)) if self.head == "gap" else h.flatten(1))
+
+def train_cnn(down, head, seed, epochs=8):
+    torch.manual_seed(seed)
+    m = SmallCNN(down, head); opt = torch.optim.Adam(m.parameters(), 3e-3)
+    for _ in range(epochs):
+        perm = torch.randperm(len(Xtr))
+        for i in range(0, len(Xtr), 64):
+            b = perm[i:i + 64]
+            loss = F.cross_entropy(m(Xtr[b]), ytr[b]); opt.zero_grad(); loss.backward(); opt.step()
+    m.eval()
+    with torch.no_grad():
+        acc = lambda X, y: (m(X).argmax(1) == y).float().mean().item()
+        return m, acc(Xte, yte), acc(Xsh, ysh)
+
+t = time.time(); res, models = {}, {}
+for down in ["stride", "max", "avg"]:
+    for head in ["gap", "fc"]:
+        runs = [train_cnn(down, head, s) for s in range(3)]
+        models[(down, head)] = runs[0][0]
+        res[(down, head)] = (np.array([r[1] for r in runs]), np.array([r[2] for r in runs]))
+print(f"训练 18 个模型用了 {time.time() - t:.0f}s")
+print(f"{'下采样':8s}{'分类头':10s}{'参数量':>8s}{'同分布(左)':>14s}{'平移(右)':>14s}")
+for (down, head), (a, b) in res.items():
+    n_par = sum(p.numel() for p in models[(down, head)].parameters())
+    print(f"{down:8s}{head:10s}{n_par:>8d}   {a.mean():.3f}±{a.std():.3f}   {b.mean():.3f}±{b.std():.3f}")
+
+##CODE
+fig, ax = plt.subplots(figsize=(9.5, 4.6))
+labels = {"stride": "stride-2 卷积", "max": "2×2 max pool", "avg": "2×2 avg pool"}
+xs = np.arange(3); w = 0.2
+for k, (head, c, nm) in enumerate([("gap", "#0b8a64", "GAP 头"), ("fc", "#d9480f", "展平 + FC 头")]):
+    a = [res[(d, head)][0].mean() for d in labels]; b = [res[(d, head)][1].mean() for d in labels]
+    ax.bar(xs + (2 * k - 1.5) * w, a, w, color=c, alpha=.45, label=f"{nm}：同分布（左半边）")
+    ax.bar(xs + (2 * k - 0.5) * w, b, w, color=c, label=f"{nm}：平移后（右半边）")
+    for i, v in enumerate(b): ax.text(xs[i] + (2 * k - 0.5) * w, v + 0.01, f"{v:.2f}", ha="center", fontsize=8)
+ax.set_xticks(xs); ax.set_xticklabels(labels.values()); ax.set_ylim(0.4, 1.05); ax.axhline(0.25, c="gray", ls=":")
+ax.set_ylabel("测试准确率（3 个种子平均）"); ax.set_title("训练时形状只在左半边：FC 头换个位置就不认识了，GAP 头好得多")
+ax.legend(fontsize=8, ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.1)); plt.tight_layout(); plt.show()
+##MD
+**怎么读：**
+
+- **同分布（左半边）**：展平 + FC 头反而略高（0.985～0.999），因为它对每个位置有单独的权重、容量更大，而且测试图的形状也都在左半边。
+- **平移到右半边**：FC 头掉到 0.55～0.64（4 类，随机猜是 0.25），GAP 头保持在 0.78～0.90。原因很直接：FC 头右半边那些位置的权重在训练时几乎没被「激活」过（那里只有噪声），学不到东西；GAP 头对所有位置共享同一组权重，卷积在右边检测到同样的形状，平均后的特征就差不多。
+- **下采样方式**：在 GAP 头下 max pool 最好（同分布 0.979、平移后 0.899），stride 卷积和 avg pool 差一些，方差也更大（3 个种子 ± 0.02～0.09）。这是一个 20×20、4 类的玩具，差几个点不能推广到真实数据集；All-CNN 论文在 CIFAR 等数据上的结论是 stride 卷积可以不掉精度地替换 max pool。
+- 参数量：这个小网络里 FC 头只多了约 3K 参数（$32\times5\times5\times4$ vs $32\times4$），平移鲁棒性的差别不是因为参数多，而是因为**权重是否在位置间共享**。
+
+**面试时怎么说：** 「GAP 头 = 在每个位置用同一个线性分类器打分再平均，天然对位置不敏感；展平 + FC 给每个位置一组权重，物体出现在训练没见过的位置就失效。」
+
+### 3.3 CAM：GAP 前的特征图告诉你模型在看哪儿
+
+GAP 头的分类分数是 $z_k=\sum_c W_{k,c}\,\frac{1}{HW}\sum_{u,v}h_{c,u,v}+b_k=\frac{1}{HW}\sum_{u,v}\underbrace{\Big(\sum_c W_{k,c}\,h_{c,u,v}\Big)}_{\mathrm{CAM}_k(u,v)}+b_k$。
+
+也就是说，**先在每个位置上做 FC，再平均**，和先平均再 FC 是一回事。括号里那张图 $\mathrm{CAM}_k$ 就是「类别 $k$ 在每个位置的得分」，这正是 NIN 说的「特征图可以解释成类别置信度图」（后来的 Class Activation Mapping，Zhou et al. 2016，就是这么画的；该论文本章未核对）。下面用「max pool + GAP」模型，在**右半边**（训练时没见过的位置）的测试图上画出预测类的 CAM。
+
+##CODE
+m_cam = models[("max", "gap")]
+names = ["圆环", "方框", "十字", "X"]
+with torch.no_grad():
+    h = m_cam.features(Xsh[:6])                                     # [6, 32, 5, 5]
+    cam = torch.einsum("kc,ncuv->nkuv", m_cam.fc.weight, h)         # 每个位置先过 FC：[6, 4, 5, 5]
+    logits = m_cam(Xsh[:6])
+    check("CAM 的空间平均 + bias = GAP 头的 logits", cam.mean((2, 3)) + m_cam.fc.bias, logits)
+    pred = logits.argmax(1)
+fig, ax = plt.subplots(2, 6, figsize=(13, 4.6))
+for i in range(6):
+    ax[0, i].imshow(Xsh[i, 0], cmap="gray_r"); ax[0, i].set_title(f"真值：{names[ysh[i]]}", fontsize=10)
+    c = F.interpolate(cam[i:i + 1, pred[i]:pred[i] + 1], size=(S_IMG, S_IMG), mode="bilinear", align_corners=False)[0, 0]
+    ax[1, i].imshow(Xsh[i, 0], cmap="gray_r", alpha=.5); ax[1, i].imshow(c, cmap="jet", alpha=.5)
+    ax[1, i].set_title(f"预测：{names[pred[i]]} 的 CAM", fontsize=10)
+    for a in ax[:, i]: a.axis("off")
+fig.suptitle("GAP 之前的特征图 × FC 权重 = 类别激活图：亮的地方 = 对预测类贡献大的位置（测试图的形状都在右半边）", fontsize=11)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 第一行是测试图，第二行把 $5\times5$ 的 CAM 双线性放大到 $20\times20$ 叠上去。check 证明了「CAM 的平均 + bias 就是 logits」。亮区落在形状附近（右半边），说明 GAP 头确实是在**形状所在的位置**上「投票」，而不是记住了某些固定像素。$5\times5$ 的分辨率很粗，所以亮区是一大块。
+
+**面试时怎么说：** 「GAP + 线性层等价于在每个空间位置先做线性分类再平均，所以把 FC 权重乘回 GAP 之前的特征图就得到 CAM，可以看模型关注哪里；展平 + FC 就没有这种位置共享的结构。」
+
+---
+## 4 为什么 Transformer / LLM 里基本没有池化
+
+### 4.1 序列长度要留给每个位置做预测
+
+decoder-only LLM 的训练目标是**每个位置都预测下一个 token**：输入 $T$ 个 token，输出 $T$ 个分布，loss 是 $T$ 个交叉熵的平均（`minimind-tutorial` 第 2 章）。如果在中间层把长度从 $T$ 池化到 $T/2$，就没法给每个位置单独输出预测了；而且因果 mask 要求位置 $t$ 只能看 $\le t$ 的 token，把相邻 token 合并会把「未来」泄露给「过去」。
+
+CNN 里池化的两个作用在 Transformer 里也都有替代：
+
+| CNN 里池化的作用 | Transformer 里谁在做 |
+|---|---|
+| 扩大感受野 | 自注意力一层就能看到整条序列（全局感受野） |
+| 降低计算量 | KV cache、GQA/MLA、稀疏 / 线性注意力、FlashAttention 等（见 `distributed-inference-tutorial` 第 5、6 章与 `advanced-topics`） |
+| 得到全局表示 | 只在**最后**做一次序列聚合（第 5 节），或用 [CLS] |
+
+### 4.2 Transformer 里「下采样」的几个例子（都核对过原文）
+
+- **Funnel-Transformer**（Dai et al.，arXiv 2006.03236，§2.2）：encoder 分成若干 block，block 之间对序列做**步长 2、窗口 2 的 strided mean pooling**，长度逐级减半；只对 query 池化（pool-query-only，式 (4)），key/value 仍用池化前的完整序列；主模型 3 个 block（如 B6-6-6）。需要 token 级输出时（MLM 预训练、SQuAD），decoder 把压缩后的序列**重复上采样**回原长度，再加上第一个 block 的完整长度输出做残差（式 (5)），上面再叠 2 层 Transformer。论文消融里 max pool 和 mean pool 差不多（GLUE 平均 83.4 vs 83.5）。注意它是 encoder（双向）模型，不是 decoder-only LLM。
+- **多模态里的视觉 token 压缩**：ViT 把图切成 patch，一张图就是几百上千个 token，直接塞给 LLM 太贵。
+  - **Qwen2-VL**（arXiv 2409.12191 §2.1）：ViT 之后用一个简单的 MLP 把**相邻 2×2 个 token 压成 1 个**（就是一个可学习的 2×2、stride 2 的「池化」）。论文例子：224×224 的图、patch 14，压缩后进入 LLM 是 66 个 token（$16\times16=256\to64$，再加首尾两个特殊 token）。
+  - **BLIP-2**（arXiv 2301.12597 §3.1）：Q-Former 用 **32 个可学习 query**（每个 768 维）对冻结 ViT 的输出做 cross-attention，把 ViT-L/14 的 $257\times1024$ 图像特征压成 $32\times768$。这就是第 5.5 节的 **attention pooling**，只是 query 有 32 个。
+
+下面用形状演示这两种做法（权重随机，只看形状和 token 数）：
+
+##CODE
+# (a) Funnel 式序列池化：[B, T, D] → [B, T/2, D]，mask 也一起池化
+B_, T_, D_ = 2, 8, 16
+h = torch.randn(B_, T_, D_); m = torch.tensor([[1] * 8, [1] * 5 + [0] * 3]).float()
+h_pool = F.avg_pool1d(h.transpose(1, 2), kernel_size=2, stride=2).transpose(1, 2)     # 相邻两个 token 平均
+m_pool = F.max_pool1d(m.unsqueeze(1), kernel_size=2, stride=2).squeeze(1)              # 两个里只要有一个真 token 就保留
+print("Funnel 式池化：", tuple(h.shape), "→", tuple(h_pool.shape), "；mask", m[1].int().tolist(), "→", m_pool[1].int().tolist())
+up = h_pool.repeat_interleave(2, dim=1)                                                 # decoder 的「重复上采样」
+print("重复上采样回原长度：", tuple(up.shape))
+
+# (b) Qwen2-VL 式 2×2 patch merge：[h, w, D] → [h/2, w/2, 4D] → MLP → [h/2, w/2, D_llm]
+img, patch, D_vit, D_llm = 224, 14, 32, 48
+g = img // patch                                                                         # 16×16 个 patch
+tokens = torch.randn(g, g, D_vit)
+merged = tokens.view(g // 2, 2, g // 2, 2, D_vit).permute(0, 2, 1, 3, 4).reshape(g // 2, g // 2, 4 * D_vit)
+mlp = nn.Sequential(nn.Linear(4 * D_vit, D_llm), nn.GELU(), nn.Linear(D_llm, D_llm))
+out = mlp(merged).view(-1, D_llm)
+print(f"Qwen2-VL 式合并：{g}×{g} = {g * g} 个视觉 token → {out.shape[0]} 个，加 <|vision_start|>/<|vision_end|> 共 {out.shape[0] + 2} 个（论文：66）")
+check("2×2 merge 的第一个 token = 左上 4 个 patch 拼起来", merged[0, 0], torch.cat([tokens[0, 0], tokens[0, 1], tokens[1, 0], tokens[1, 1]]))
+
+##MD
+**怎么读：** Funnel 式池化把长度 8 变成 4，mask 用 max pool 合并（`[1,1,1,1,1,0,0,0]` → `[1,1,1,0]`）。Qwen2-VL 式合并本质上是「space-to-depth」：把 $2\times2$ 个相邻 patch 的向量**拼接**成 $4D$ 维，再用 MLP 投影；和 avg pool 相比它不丢信息（拼接而不是平均），由 MLP 自己学怎么压缩。256 个 patch 变成 64 个 token，加两个特殊 token 正好是论文说的 66。
+
+**面试时怎么说：** 「LLM 主干里不池化，因为每个位置都要做 next-token 预测，而且因果性不允许合并相邻 token。需要压缩长度的地方在两头：输入端压视觉 token（Qwen2-VL 的 2×2 MLP merge、BLIP-2 的 Q-Former 可学习 query），输出端做句向量时把整条序列聚合成一个向量。encoder 模型里 Funnel-Transformer 做过逐级序列池化。」
+
+---
+## 5 序列聚合：一串 token → 一个句向量
+
+做检索、聚类、分类、reward model、embedding 模型时，需要把 `[B, T, D]` 的隐状态变成 `[B, D]`。难点不在公式（都很简单），而在 **padding**：一个 batch 里长短不一的序列被补成同样长度，补的位置是假的，聚合时绝不能算进去。
+
+五种常见做法（$M_{bt}\in\{0,1\}$ 是 attention_mask）：
+
+| 名字 | 公式 | 谁在用（核对过） |
+|---|---|---|
+| [CLS] / 第一个 token | $e_b=H_{b,\,\mathrm{first}}$ | BERT：第一个 token 永远是 [CLS]，它的最终隐状态作为分类任务的整句表示（arXiv 1810.04805 §3） |
+| masked mean | $e_b=\frac{\sum_t M_{bt}H_{bt}}{\sum_t M_{bt}}$ | Sentence-BERT 的默认配置（arXiv 1908.10084 §3） |
+| masked max | $e_{b,d}=\max_{t:\,M_{bt}=1}H_{btd}$ | Sentence-BERT 的消融选项之一 |
+| last token | $e_b=H_{b,\,\mathrm{last\ real}}$ | E5-Mistral：在末尾追加 [EOS]，取最后一层 [EOS] 的向量（arXiv 2401.00368 §3.2） |
+| attention pooling | $e_b=\sum_t \mathrm{softmax}_t\big(q^\top k_{bt}/\sqrt{D}+\log M_{bt}\big)\,H_{bt}$ | Set Transformer 的 PMA（arXiv 1810.00825 §3.2 式 (11)）；NV-Embed 的 latent attention layer（arXiv 2405.17428） |
+
+（$\log M_{bt}$ 就是 pad 位置加 $-\infty$。）
+
+### 5.1 准备：MiniMind 玩具 SFT 模型 + 左 / 右 padding
+
+用 `TC/toy_ckpt/full_sft_toy.pth`（hidden 128、4 层的迷你 MiniMind，在一位数加法上做过 SFT）。一个工程小插曲：`mm_lite.MiniTokenizer` 依赖 HuggingFace 的 `tokenizers` 包，这台机器上没装，所以下面先用 70 来行纯 Python 实现同一个 byte-level BPE（ByteLevel 预分词 + 按 merges 的优先级合并，GPT-2 / Qwen 同款算法），塞给 `mm_lite`。装了 `tokenizers` 的环境会直接用官方实现。验证方式：用它跑 `eval_acc`，正确率和样例输出与 `minimind-tutorial` 第 3 章里官方 tokenizer 的结果一致（66%，`0+1` 答成 `0+0=0` 这个错也一样）。
+##CODE
+import json, unicodedata
+class _Enc:
+    def __init__(self, ids): self.ids = ids
+
+class PyByteBPE:
+    """tokenizer.json 的纯 Python 版（只实现本教程用到的接口）。"""
+    def __init__(self, path):
+        d = json.load(open(path, encoding="utf-8"))
+        self.vocab = dict(d["model"]["vocab"]); self.inv = {v: k for k, v in self.vocab.items()}
+        for a in d["added_tokens"]: self.vocab[a["content"]] = a["id"]; self.inv[a["id"]] = a["content"]
+        self.special = sorted([a["content"] for a in d["added_tokens"]], key=len, reverse=True)
+        self.rank = {tuple(m if isinstance(m, list) else m.split(" ")): i for i, m in enumerate(d["model"]["merges"])}
+        bs = list(range(33, 127)) + list(range(161, 173)) + list(range(174, 256)); cs = bs[:]; n = 0
+        for b in range(256):                      # GPT-2 的 bytes_to_unicode：每个字节映射到一个可见字符
+            if b not in bs: bs.append(b); cs.append(256 + n); n += 1
+        self.b2u = {b: chr(c) for b, c in zip(bs, cs)}; self.u2b = {v: k for k, v in self.b2u.items()}
+        self.cache = {}
+    @staticmethod
+    def _cls(ch):
+        if ch.isspace(): return "s"
+        c = unicodedata.category(ch)[0]
+        return "L" if c == "L" else ("N" if c == "N" else "P")
+    def _pretok(self, s):
+        """等价于 ByteLevel 的正则 ' ?\\p{L}+| ?\\p{N}+| ?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)|\\s+'（省略英文缩写分支）。"""
+        out, i, n = [], 0, len(s)
+        while i < n:
+            c = self._cls(s[i])
+            if c == "s":
+                if s[i] == " " and i + 1 < n and self._cls(s[i + 1]) != "s":      # 一个空格 + 后面的一串字母/数字/符号
+                    k = self._cls(s[i + 1]); j = i + 1
+                    while j < n and self._cls(s[j]) == k: j += 1
+                    out.append(s[i:j]); i = j; continue
+                j = i
+                while j < n and s[j].isspace(): j += 1
+                if j < n and j - i >= 2: j -= 1                                    # \s+(?!\S)：留最后一个空白给下一段
+                out.append(s[i:j]); i = j; continue
+            j = i
+            while j < n and self._cls(s[j]) == c: j += 1
+            out.append(s[i:j]); i = j
+        return out
+    def _bpe(self, w):
+        if w in self.cache: return self.cache[w]
+        p = list(w)
+        while len(p) > 1:                          # 每次合并 rank 最小（最早学到）的相邻对
+            r, k = min((self.rank.get((p[q], p[q + 1]), 1 << 30), q) for q in range(len(p) - 1))
+            if r == 1 << 30: break
+            a, b, q2, new = p[k], p[k + 1], 0, []
+            while q2 < len(p):
+                if q2 < len(p) - 1 and p[q2] == a and p[q2 + 1] == b: new.append(a + b); q2 += 2
+                else: new.append(p[q2]); q2 += 1
+            p = new
+        self.cache[w] = p; return p
+    def encode(self, text, add_special_tokens=False):
+        ids, i = [], 0
+        while i < len(text):
+            hit = next((t for t in self.special if text.startswith(t, i)), None)
+            if hit: ids.append(self.vocab[hit]); i += len(hit); continue
+            j = i
+            while j < len(text) and not any(text.startswith(t, j) for t in self.special): j += 1
+            for w in self._pretok(text[i:j]):
+                ids += [self.vocab[t] for t in self._bpe("".join(self.b2u[b] for b in w.encode("utf-8")))]
+            i = j
+        return _Enc(ids)
+    def decode(self, ids, skip_special_tokens=False):
+        out, buf = "", []
+        for t in (self.inv[i] for i in ids):
+            if t in self.special:
+                out += bytes(buf).decode("utf-8", "replace") + ("" if skip_special_tokens else t); buf = []
+            else: buf += [self.u2b[c] for c in t]
+        return out + bytes(buf).decode("utf-8", "replace")
+    def token_to_id(self, t): return self.vocab.get(t)
+    def id_to_token(self, i): return self.inv.get(i)
+    def get_vocab_size(self): return len(self.vocab)
+    @classmethod
+    def from_file(cls, path): return cls(path)
+
+try:
+    import tokenizers                                        # 装了官方包就用官方的
+except ImportError:
+    sys.modules["tokenizers"] = types.SimpleNamespace(Tokenizer=PyByteBPE)
+from mm_lite import MiniMindForCausalLM, MiniTokenizer, toy_config, load_toy, eval_acc
+tok = MiniTokenizer()
+lm = load_toy("full_sft"); lm.eval()
+t = time.time(); acc = eval_acc(lm, tok, n_print=3)
+print(f"玩具 SFT 模型的加法正确率：{acc:.0%}（{time.time() - t:.1f}s）")
+
+##MD
+构造句子：3 种 SFT 里见过的问法 × 100 对 $(a,b)$，共 300 句。每句是 chat 模板 + 问题 + **助手回答的前缀 `a+b=`**，也就是「模型下一步就该说出答案 $c=a+b$」的位置。标签有三个：$a$、$b$、$c$。
+
+三种问法 token 数不同（下面会打印），所以同一个 batch 里一定有 padding。我们分别做**右 padding**（真 token 在前、pad 在后，训练时常见）和**左 padding**（pad 在前，batch 生成时常见），并和「一条一条不补 pad 单独跑」的结果比较。
+
+##CODE
+TPLS = ["{a}+{b}等于多少？", "请计算{a}加{b}", "{a}+{b}=?"]
+texts, labels = [], []
+for a in range(10):
+    for b in range(10):
+        for tp in TPLS:
+            p = tok.apply_chat_template([{"role": "user", "content": tp.format(a=a, b=b)}], add_generation_prompt=True)
+            texts.append(p + f"{a}+{b}="); labels.append((a, b, a + b))
+labels = torch.tensor(labels)
+seqs = [tok(s).input_ids for s in texts]
+lens = torch.tensor([len(s) for s in seqs]); T_max = int(lens.max())
+print("三种问法的 token 数：", sorted(set(lens.tolist())), "；例：", tok.convert_ids_to_tokens(seqs[0])[-8:])
+
+def pad_batch(seqs, side="right", pad_id=tok.pad_token_id):
+    T = max(len(s) for s in seqs)
+    ids = torch.full((len(seqs), T), pad_id); mask = torch.zeros(len(seqs), T, dtype=torch.long)
+    for i, s in enumerate(seqs):
+        sl = slice(0, len(s)) if side == "right" else slice(T - len(s), T)
+        ids[i, sl] = torch.tensor(s); mask[i, sl] = 1
+    return ids, mask
+
+t = time.time()
+with torch.no_grad():
+    ids_r, M_r = pad_batch(seqs, "right"); H_r = lm.model(ids_r, attention_mask=M_r)[0]   # [300, T, 128]
+    ids_l, M_l = pad_batch(seqs, "left");  H_l = lm.model(ids_l, attention_mask=M_l)[0]
+    solo = [lm.model(torch.tensor([s]))[0][0] for s in seqs[:6]]                          # 不补 pad，单独跑
+print(f"两次 batch 前向：{time.time() - t:.1f}s；H 形状 {tuple(H_r.shape)}")
+print("右 padding 的 mask（前 3 句）：\n", M_r[:3].tolist())
+for i in range(3):
+    n = len(seqs[i])
+    check(f"第 {i} 句：右 padding 的真 token = 单独跑", H_r[i, :n], solo[i], atol=1e-4)
+    check(f"第 {i} 句：左 padding 的真 token = 单独跑", H_l[i, T_max - n:], solo[i], atol=1e-4)
+
+##MD
+**怎么读：** 三种问法分别是 26 或 27 个 token（「a+b=?」短一个），batch 里短句要补 1 个 pad。check 全部通过：只要把 `attention_mask` 传进去，**真 token 的隐状态和不补 pad 单独跑完全一样**（误差 $10^{-6}$ 量级）。
+
+- 右 padding 本来就安全：因果 mask 让真 token 根本看不到后面的 pad。
+- 左 padding 时 pad 在前面，要靠 `attention_mask` 把它们屏蔽掉（`mm_lite` 的 Attention 里 `scores += (1 − mask) · (−1e9)`）；而且真 token 的绝对位置整体后移了几格。这里结果仍然一致，是因为 RoPE 的注意力分数只依赖**相对位置**（`handwritten-code-tutorial` 第 4 章），整体平移不改变 $q^\top k$。用绝对位置编码的模型（如 BERT、GPT-2）左 padding 时就得自己传正确的 `position_ids`。
+- pad 位置上的隐状态是「垃圾」（它们只看到 pad），聚合时必须丢掉。
+
+### 5.2 五种聚合方式的实现
+
+下面的实现都**同时支持左、右 padding**，关键是 last-token：
+
+- 右 padding：最后一个真 token 在 `mask.sum(1) − 1`；
+- 左 padding：最后一个真 token 永远在 `T − 1`；
+- 一个对两种都对的写法：**最后一个 mask=1 的位置** = `T − 1 − argmax(mask.flip(1))`（翻转后第一个 1 的位置）。
+
+##CODE
+def first_pool(H, M):
+    """取第一个真 token（BERT 的 [CLS] 位置）。左 padding 时第一个真 token 不在位置 0！"""
+    first = M.argmax(dim=1)                                      # 第一个 1 的位置
+    return H[torch.arange(H.size(0)), first]
+
+def mean_pool(H, M):
+    """masked mean：pad 不进分子也不进分母。"""
+    m = M.unsqueeze(-1).to(H.dtype)                              # [B, T, 1]
+    return (H * m).sum(dim=1) / m.sum(dim=1).clamp(min=1e-9)     # clamp 防全 pad 行除零
+
+def max_pool(H, M):
+    """masked max：pad 位置先填 −∞ 再取 max（填 0 是错的：真实值可能全是负数）。"""
+    return H.masked_fill(M.unsqueeze(-1) == 0, float("-inf")).max(dim=1).values
+
+def last_pool(H, M):
+    """最后一个真 token，左 / 右 / 混合 padding 都对。"""
+    T = M.size(1)
+    last = T - 1 - M.flip(dims=[1]).argmax(dim=1)                # 翻转后第一个 1 = 原来最后一个 1
+    return H[torch.arange(H.size(0)), last]
+
+class AttnPool(nn.Module):
+    """一个可学习 query 对所有 token 做注意力：Set Transformer 的 PMA（k=1、单头）的最简版。"""
+    def __init__(self, d):
+        super().__init__()
+        self.q = nn.Parameter(torch.zeros(d))                    # 可学习 query；初始化为 0 ⇒ 一开始等于 masked mean
+        self.k = nn.Linear(d, d, bias=False)
+    def forward(self, H, M):
+        s = self.k(H) @ self.q / H.size(-1) ** 0.5               # [B, T] 打分
+        s = s.masked_fill(M == 0, float("-inf"))                 # pad 位置 −∞ ⇒ softmax 后权重为 0
+        w = s.softmax(dim=-1)
+        return (w.unsqueeze(-1) * H).sum(dim=1), w               # 加权求和 [B, D]，以及权重 [B, T]
+
+POOLS = {"first（CLS 位置）": first_pool, "mean": mean_pool, "max": max_pool, "last-token": last_pool}
+n6 = [len(s) for s in seqs[:6]]
+for name, fn in POOLS.items():
+    ref = torch.stack([{"first（CLS 位置）": lambda h: h[0], "mean": lambda h: h.mean(0),
+                        "max": lambda h: h.max(0).values, "last-token": lambda h: h[-1]}[name](s) for s in solo])
+    check(f"{name:12s} 右 padding = 单独跑", fn(H_r[:6], M_r[:6]), ref, atol=1e-4)
+    check(f"{name:12s} 左 padding = 单独跑", fn(H_l[:6], M_l[:6]), ref, atol=1e-4)
+ap = AttnPool(128)
+check("attention pooling（q=0）= masked mean", ap(H_r, M_r)[0], mean_pool(H_r, M_r))
+
+##MD
+**怎么读：** 四种聚合在左、右 padding 下都和「单独跑、不补 pad」逐元素一致；attention pooling 在 $q=0$ 时所有打分相等，softmax 后是真 token 上的均匀分布，正好等于 masked mean（这也是把 $q$ 初始化为 0 的好处：从 mean pooling 出发再学）。
+
+### 5.3 错误写法的数值代价
+
+最常见的两个 bug：
+
+1. **mean pooling 忘了 mask**：`H.mean(dim=1)`，pad 位置的垃圾隐状态也被平均进去，分母也变大；
+2. **右 padding 时用 `H[:, -1]` 当 last token**：短句取到的是 pad 位置。
+
+更糟的是第 1 个 bug 让**同一句话的句向量依赖于 batch 里别的句子有多长**：同一句话和一条长句放在一起，pad 变多，向量就变了。下面把第 0 句和长度不同的「陪跑」句子拼成 batch，看它的句向量和单独跑时的余弦相似度。
+
+##CODE
+base_seq = seqs[0]
+ref_mean, ref_last = solo[0].mean(0), solo[0][-1]
+pad_extra = list(range(0, 41, 4))
+cos_wrong, cos_right, cos_last_wrong, cos_last_right = [], [], [], []
+with torch.no_grad():
+    for extra in pad_extra:
+        mate = base_seq + [tok.encode("1")[0]] * extra                # 一条比它长 extra 个 token 的陪跑句
+        ids, M = pad_batch([base_seq, mate], "right")
+        H = lm.model(ids, attention_mask=M)[0]
+        cos_wrong.append(F.cosine_similarity(H[0].mean(0), ref_mean, dim=0).item())
+        cos_right.append(F.cosine_similarity(mean_pool(H, M)[0], ref_mean, dim=0).item())
+        cos_last_wrong.append(F.cosine_similarity(H[0, -1], ref_last, dim=0).item())
+        cos_last_right.append(F.cosine_similarity(last_pool(H, M)[0], ref_last, dim=0).item())
+
+fig, ax = plt.subplots(1, 2, figsize=(12, 3.8))
+ax[0].plot(pad_extra, cos_right, "o-", c="#0b8a64", lw=2, label="masked mean（正确）")
+ax[0].plot(pad_extra, cos_wrong, "s-", c="#d9480f", lw=2, label="H.mean(1)（忘了 mask）")
+ax[0].set_xlabel("同 batch 里陪跑句比它长多少 token（= 它被补的 pad 数）"); ax[0].set_ylabel("与单独跑时句向量的余弦相似度")
+ax[0].set_title("忘了 mask：同一句话的向量随 batch 里别人的长度漂移"); ax[0].legend(); ax[0].grid(alpha=.3)
+ax[1].plot(pad_extra, cos_last_right, "o-", c="#0b8a64", lw=2, label="last_pool（按 mask 找最后一个真 token）")
+ax[1].plot(pad_extra, cos_last_wrong, "s-", c="#d9480f", lw=2, label="H[:, -1]（右 padding 时取到 pad）")
+ax[1].set_xlabel("被补的 pad 数"); ax[1].set_title("右 padding + H[:, -1]：一有 pad 就取错")
+ax[1].legend(); ax[1].grid(alpha=.3)
+plt.tight_layout(); plt.show()
+print("忘 mask 的 mean：", " ".join(f"{c:.3f}" for c in cos_wrong))
+print("H[:, -1]       ：", " ".join(f"{c:.3f}" for c in cos_last_wrong))
+##MD
+**怎么读：**
+
+- 左图：masked mean（绿线）和单独跑时的余弦恒为 1，不管 batch 里别人多长；忘了 mask 的 `H.mean(1)`（橙线）随 pad 变多一路下降，补 40 个 pad 时只剩 0.93。0.93 听起来还很高，但句向量两两之间本来就很像（5.4 节会看到 mean pooling 的平均两两余弦是 0.89），这点漂移足以改变检索的最近邻。
+- 右图：`H[:, -1]` 在有 pad 时取到的是 pad 位置的隐状态，相似度在 0.17～0.94 之间乱跳（pad 位置也会通过注意力看到真 token，所以不是完全无关，但完全不可控）；按 mask 找最后一个真 token 的 `last_pool` 恒为 1。
+
+### 5.4 实验：不同聚合方式让句向量「记住」了不同的东西
+
+对 300 句话分别用 first / mean / max / last-token 得到 128 维句向量，然后：
+
+1. **2D PCA**，按答案 $c=a+b$ 着色（上排），按第一个加数 $a$ 着色（下排）；
+2. **线性探针**（linear probe）：5 折交叉验证的逻辑回归，看句向量里能线性读出多少 $a$、$b$、$c$ 的信息。这比肉眼看 PCA 更客观。
+
+另外顺便看一下模型在 `=` 后面**自己预测的下一个 token** 有多少是正确答案，作为参照。
+
+##CODE
+emb = {name: fn(H_r, M_r) for name, fn in POOLS.items()}
+emb["mean（忘了 mask）"] = H_r.mean(dim=1)
+
+def pca2(E):
+    Z = E - E.mean(0)
+    U, S, V = torch.linalg.svd(Z, full_matrices=False)
+    return (Z @ V[:2].T), (S[:2] ** 2 / (S ** 2).sum()).tolist()
+
+def probe_acc(E, y, n_cls, folds=5, steps=150, seed=0):
+    """5 折交叉验证的 L2 正则逻辑回归：返回平均测试准确率。"""
+    perm = torch.randperm(len(E), generator=torch.Generator().manual_seed(seed)); accs = []
+    for f in range(folds):
+        te = perm[f::folds]; tr = perm[~torch.isin(perm, te)]
+        mu, sd = E[tr].mean(0), E[tr].std(0) + 1e-6; Z = (E - mu) / sd
+        W = torch.zeros(E.size(1), n_cls, requires_grad=True); b0 = torch.zeros(n_cls, requires_grad=True)
+        opt = torch.optim.Adam([W, b0], 0.05)
+        for _ in range(steps):
+            loss = F.cross_entropy(Z[tr] @ W + b0, y[tr]) + 1e-2 * (W ** 2).sum()
+            opt.zero_grad(); loss.backward(); opt.step()
+        accs.append(((Z[te] @ W + b0).argmax(1) == y[te]).float().mean().item())
+    return float(np.mean(accs))
+
+t = time.time()
+probe = {name: [probe_acc(E, labels[:, j], nc) for j, nc in [(0, 10), (1, 10), (2, 19)]] for name, E in emb.items()}
+with torch.no_grad():
+    nxt = lm.lm_head(last_pool(H_r, M_r)).argmax(-1)
+c_tok = torch.tensor([tok.encode(str(c))[0] for c in labels[:, 2].tolist()])
+print(f"线性探针用时 {time.time() - t:.0f}s；模型在 '=' 后自己预测的第一个 token 就是答案（的第一个 token）的比例：{(nxt == c_tok).float().mean():.0%}")
+print(f"{'聚合方式':16s}{'读出 a':>8s}{'读出 b':>8s}{'读出 c':>8s}   句向量两两平均余弦")
+for name, E in emb.items():
+    En = F.normalize(E, dim=-1); Sm = En @ En.T
+    print(f"{name:16s}{probe[name][0]:8.2f}{probe[name][1]:8.2f}{probe[name][2]:8.2f}   {Sm[~torch.eye(len(E), dtype=bool)].mean():.3f}")
+
+##CODE
+show = ["first（CLS 位置）", "mean", "max", "last-token"]
+fig, ax = plt.subplots(2, 4, figsize=(13.5, 6.3))
+for k, name in enumerate(show):
+    P, ev = pca2(emb[name])
+    jit = 0.0
+    if emb[name].std(0).max() < 1e-5:                            # first：300 个向量完全相同，PCA 无意义
+        P, ev, jit = torch.zeros(len(P), 2), [float("nan")] * 2, 1.0    # 画在原点，加抖动才看得见
+    for r, (j, cmap, lab) in enumerate([(2, "viridis", "答案 c"), (0, "tab10", "加数 a")]):
+        sc = ax[r, k].scatter(P[:, 0] + jit * torch.randn(len(P)), P[:, 1] + jit * torch.randn(len(P)), c=labels[:, j], cmap=cmap, s=8)
+        ax[r, k].set_title(f"{name}：按{lab}着色\n探针读出 {lab[-1]} 的准确率 {probe[name][j]:.2f}", fontsize=10)
+        ax[r, k].set_xticks([]); ax[r, k].set_yticks([])
+        if k == 3: plt.colorbar(sc, ax=ax[r, k], fraction=0.046)
+    ax[1, k].set_xlabel("300 个向量完全相同（点是人为加的抖动）" if jit else f"PC1/PC2 解释方差 {ev[0]:.0%} / {ev[1]:.0%}", fontsize=9)
+fig.suptitle("同一批隐状态，四种聚合：last-token 按答案分得最开，mean / max 按加数 a 分组，first（CLS 位置）完全一样", fontsize=12)
+plt.tight_layout(); plt.show()
+
+fig, ax = plt.subplots(figsize=(9, 3.4))
+xs = np.arange(len(emb)); w = 0.26
+for j, (lab, c) in enumerate([("a", "#3b4a6b"), ("b", "#b5257f"), ("c = a+b", "#b7791f")]):
+    v = [probe[n][j] for n in emb]
+    ax.bar(xs + (j - 1) * w, v, w, color=c, label=f"读出 {lab}")
+    for i, val in enumerate(v): ax.text(xs[i] + (j - 1) * w, val + 0.01, f"{val:.2f}", ha="center", fontsize=7)
+ax.set_xticks(xs); ax.set_xticklabels(emb.keys(), fontsize=9); ax.set_ylim(0, 1.1)
+ax.axhline(1 / 10, c="gray", ls=":", lw=1); ax.text(4.45, 0.12, "a、b 随机猜 0.10", fontsize=8, color="gray", ha="right")
+ax.set_ylabel("5 折线性探针准确率"); ax.set_title("句向量里能线性读出什么"); ax.legend(fontsize=9)
+plt.tight_layout(); plt.show()
+##MD
+**怎么读：**（模型在 `=` 后预测的第一个 token 有 88% 是正确答案；`eval_acc` 只有 66%，是因为它还要求模型先把「a+b=」这几个字抄对，很多错误出在抄 b 上。）
+
+- **first（CLS 位置）**：300 句的向量**完全相同**（两两余弦 1.000），探针准确率是随机水平。decoder-only 的第一个 token（这里是 `<|im_start|>`）在因果注意力下只能看到自己，所以根本不知道后面是什么句子。BERT 的 [CLS] 能用，是因为 BERT 是双向注意力。
+- **last-token**：能读出答案 $c$（0.97），几乎读不出 $a$、$b$（0.14）。PCA 上排按 $c$ 着色是一条清楚的颜色渐变。原因：最后一层隐状态是用来预测**下一个 token** 的，`=` 的下一个 token 就是答案，所以 last-token 句向量本质上是「模型接下来要说什么」。
+- **mean**：几乎只记住了 $a$（0.96），$c$ 只有 0.40，$b$ 接近随机（0.18）。PCA 下排按 $a$ 着色分成一团一团。所有 27 个 token 一视同仁，模板 token 占大多数，句向量两两平均余弦高达 0.89：均值被所有句子的共同部分主导。
+- **max**：每一维取最强的那个 token，$a$、$b$、$c$ 都读得比 mean 多（0.99 / 0.86 / 0.72）。
+- **mean（忘了 mask）**：这里和 mean 几乎一样，因为这批句子最多只差 1 个 pad；5.3 节已经看到 pad 多了以后差别会变大。
+
+**结论**：聚合方式决定了句向量「编码什么」。没有哪个天然最好：要表达「这句话问的是什么」，last-token / mean 都需要用对比学习专门训练（第 7 节）。注意这里 $b$ 几乎读不出来，是这个玩具模型本身的特点（它最后一层不怎么保留 $b$，`eval_acc` 的错误也多出在 $b$ 上），不是 mean pooling 的通病。
+
+### 5.5 Attention pooling：让模型自己学「看哪几个 token」
+
+mean pooling 对所有真 token 一视同仁，last-token 只看一个位置。attention pooling 介于两者之间：一个**可学习的 query** $q\in\mathbb{R}^D$ 和每个 token 的 key $k_t=W_kH_t$ 打分，softmax（pad 位置 $-\infty$）后加权求和：
+
+$$\alpha_{t}=\mathrm{softmax}_t\!\Big(\frac{q^\top W_k H_t}{\sqrt{D}}\Big),\qquad e=\sum_t\alpha_t H_t$$
+
+和第 3 章注意力（`handwritten-code-tutorial` 第 3 章）相比：Q 不再来自 token，而是一个参数；只有 1 个 query，所以输出只有 1 个向量。Set Transformer 的 PMA（arXiv 1810.00825 §3.2 式 (11)）把它写成 $\mathrm{PMA}_k(Z)=\mathrm{MAB}(S,\mathrm{rFF}(Z))$，$S\in\mathbb{R}^{k\times d}$ 是 $k$ 个可学习的 seed 向量；BLIP-2 的 Q-Former 用 32 个 query（4.2 节）。
+
+实验：隐状态冻结，只训练「池化 + 线性分类头」去预测 $a$ / $b$ / $c$，和「masked mean + 线性分类头」比（240 句训练、60 句测试，同一个划分）。然后看学到的注意力权重落在哪些 token 上。
+
+##CODE
+split = torch.randperm(300, generator=torch.Generator().manual_seed(1)); te_i, tr_i = split[:60], split[60:]
+
+def train_head(y, n_cls, use_attn, steps=300, seed=0):
+    torch.manual_seed(seed)
+    pool = AttnPool(128) if use_attn else None
+    head = nn.Linear(128, n_cls)
+    params = list(head.parameters()) + (list(pool.parameters()) if pool else [])
+    opt = torch.optim.Adam(params, 1e-2)
+    embed = (lambda i: pool(H_r[i], M_r[i])[0]) if pool else (lambda i: mean_pool(H_r[i], M_r[i]))
+    for _ in range(steps):
+        loss = F.cross_entropy(head(embed(tr_i)), y[tr_i]); opt.zero_grad(); loss.backward(); opt.step()
+    with torch.no_grad():
+        return (head(embed(te_i)).argmax(1) == y[te_i]).float().mean().item(), pool
+
+t = time.time(); att_res, pools_learned = {}, {}
+for j, (lab, nc) in enumerate([("a", 10), ("b", 10), ("c", 19)]):
+    acc_m, _ = train_head(labels[:, j], nc, False)
+    acc_a, pool = train_head(labels[:, j], nc, True)
+    att_res[lab] = (acc_m, acc_a); pools_learned[lab] = pool
+    print(f"预测 {lab}：masked mean + 线性头 {acc_m:.2f}   attention pooling + 线性头 {acc_a:.2f}")
+print(f"用时 {time.time() - t:.0f}s")
+
+##CODE
+idx0 = [i for i in range(300) if i % 3 == 0]                         # 第一种问法「a+b等于多少？」的 100 句，token 对齐
+n0 = len(seqs[0])
+def show_tok(i):
+    s = tok.decode([i]); return {"\n": "\\n"}.get(s, s)
+tok_lab = [show_tok(i) for i in seqs[0]]
+tok_lab = [("a" if k == 4 or k == n0 - 4 else "b" if k == 6 or k == n0 - 2 else s) for k, s in enumerate(tok_lab)]
+W_att = []
+with torch.no_grad():
+    for lab in ["a", "b", "c"]:
+        W_att.append(pools_learned[lab](H_r[idx0], M_r[idx0])[1][:, :n0].mean(0))
+W_att = torch.stack(W_att)
+fig, ax = plt.subplots(figsize=(13, 3.4))
+im = ax.imshow(W_att, cmap="Purples", aspect="auto", vmin=0)
+ax.set_xticks(range(n0)); ax.set_xticklabels(tok_lab, fontsize=9, rotation=60)
+ax.set_yticks(range(3)); ax.set_yticklabels([f"训练目标：预测 {l}" for l in "abc"])
+for r in range(3):
+    for c in range(n0):
+        if W_att[r, c] > 0.08: ax.text(c, r, f"{W_att[r, c]:.2f}", ha="center", va="center", fontsize=8, color="white" if W_att[r, c] > 0.3 else "black")
+ax.set_title("学到的注意力权重 α_t（「a+b等于多少？」这一问法的 100 句平均；横轴是 token，a / b 标出了数字位置）")
+plt.colorbar(im, fraction=0.02); plt.tight_layout(); plt.show()
+for r, l in enumerate("abc"):
+    top = W_att[r].topk(3)
+    print(f"预测 {l} 时权重最大的 3 个位置：", [(int(p), tok_lab[p], round(v, 2)) for v, p in zip(top.values.tolist(), top.indices.tolist())])
+
+##MD
+**怎么读：**
+
+- 准确率：预测 $a$ 时两者都接近满分（mean 0.97、attention 1.00）；预测 $b$（0.17 → 0.87）和 $c$（0.47 → 0.95）时 attention pooling 大幅领先：mean 把信息「稀释」了，attention 能挑位置。
+- 学到的权重非常有规律：预测 $c$ 时 77% 的权重落在 `=` 上；预测 $b$ 时 90% 落在回答里的 `+` 上；预测 $a$ 时 51% 落在回答开头前的那个 `\n`，其余落在 `assistant` 的最后一个子词 `ant`（28%）和它后面的 `\n`（18%）。三个任务里权重最大的位置有一个共同点：**它们的下一个 token 恰好就是要预测的那个数**（回答前的 `\n` 之后是 a，`+` 之后是 b，`=` 之后是 c）。和 5.4 节的结论一致：decoder-only 模型最后一层的每个位置都在编码「下一个 token」。
+- 这是一个只有 240 句训练数据的探针实验，attention pooling 多了一个 $128\times128$ 的 $W_k$，数据少时也可能过拟合；这里 60 句测试集上没看到。
+
+**面试时怎么说：** 「attention pooling 就是一个可学习 query 的单头注意力：打分、pad 位置 −∞、softmax、加权求和。它让『看哪里』变成可学习的，介于 mean（均匀权重）和 last-token（one-hot 权重）之间；$q$ 初始化为 0 时等价于 masked mean。BLIP-2 的 Q-Former、NV-Embed 的 latent attention layer、Set Transformer 的 PMA 都是这个思路的多 query 版本。」
+
+---
+## 6 面试高频坑
+
+### 6.1 mean pooling 忘了 mask
+
+5.3 节已经看到：`H.mean(1)` 让句向量依赖同 batch 里别人的长度，评测时换个 batch size 结果就变。正确写法永远是 `(H * m).sum(1) / m.sum(1)`。同理 max pooling 要把 pad **填 $-\infty$**，不能填 0（真实值全为负的维度会被 0 顶替）。一个顺手的检查：**同一句话单独跑和放进 batch 里跑，句向量应该逐元素一致**（5.2 节的 check 就是这么做的）。
+
+另一个隐患是低精度：bf16 / fp16 下对几千个 token 求和会丢精度，聚合前先 `H.float()` 是常见做法。
+
+### 6.2 padding 方向和 last-token
+
+| | 右 padding（`padding_side="right"`） | 左 padding（`padding_side="left"`） |
+|---|---|---|
+| 最后一个真 token | `mask.sum(1) − 1` | `T − 1` |
+| 第一个真 token（CLS 位置） | `0` | `T − mask.sum(1)` |
+| `H[:, -1]` | **错**（短句取到 pad） | 对 |
+| `H[:, 0]` | 对 | **错**（取到 pad） |
+| 位置编码 | 不用管 | 绝对位置编码要自己传 `position_ids`（练习 3）；RoPE 整体平移不影响注意力 |
+
+两种都对的写法：用 mask 找位置（5.2 节的 `last_pool`、`first_pool`），**不要假设 padding 方向**。decoder-only embedding 模型（如 E5-Mistral）取最后的 [EOS]：如果 tokenizer 没自动加 EOS，要自己加，否则取到的是句子最后一个普通 token。
+
+### 6.3 要不要 L2 归一化
+
+检索 / 相似度通常用余弦相似度 $\cos(u,v)=\frac{u^\top v}{\|u\|\|v\|}$，等价于**先 L2 归一化再做点积**。如果直接用点积，向量长度大的句子会和谁都「很像」。用 last-token 句向量做个小实验：每句话找最近邻，看最近邻的答案 $c$ 是否相同。
+
+##CODE
+def nn_acc(S, y):
+    """每句找相似度最高的另一句，看标签是否相同。"""
+    S = S.clone(); S.fill_diagonal_(-float("inf")); return (y[S.argmax(1)] == y).float().mean().item()
+l2rows = []
+for name, j in [("mean", 0), ("last-token", 2)]:                 # mean 主要编码 a，last-token 主要编码 c（5.4 节）
+    E = emb[name]; norms = E.norm(dim=-1)
+    En = F.normalize(E, dim=-1)                                   # L2 归一化：每行除以自己的模长
+    hub = torch.bincount((E @ E.T).fill_diagonal_(-float("inf")).argmax(1))
+    l2rows.append((name, "a" if j == 0 else "c", norms, nn_acc(E @ E.T, labels[:, j]), nn_acc(En @ En.T, labels[:, j]), hub.max().item(), norms[hub.argmax()].item()))
+    print(f"{name:10s} 模长 {norms.min():.2f}～{norms.max():.2f}；最近邻的 {l2rows[-1][1]} 相同的比例：点积 {l2rows[-1][3]:.2f}，余弦 {l2rows[-1][4]:.2f}；"
+          f"点积检索时最「热门」的一句被 {l2rows[-1][5]} 句当成最近邻（它的模长 {l2rows[-1][6]:.2f}）")
+E = emb["mean"]; En = F.normalize(E, dim=-1)
+check("F.normalize 后点积 = 余弦相似度", En[:5] @ En[:5].T, F.cosine_similarity(E[:5, None], E[None, :5], dim=-1))
+
+fig, ax = plt.subplots(1, 2, figsize=(11.5, 3.5))
+for (name, lab, norms, *_), c in zip(l2rows, ["#3b4a6b", "#b7791f"]):
+    ax[0].hist(norms.numpy(), bins=40, color=c, alpha=.8, label=f"{name}（{norms.min():.1f}～{norms.max():.1f}）")
+ax[0].set_xlabel("句向量的 L2 模长"); ax[0].set_ylabel("句子数"); ax[0].set_title("mean 的模长差很多；last-token 被最后的 RMSNorm 定死"); ax[0].legend(fontsize=9)
+xs = np.arange(2)
+ax[1].bar(xs - 0.18, [r[3] for r in l2rows], 0.36, color="#d9480f", label="点积")
+ax[1].bar(xs + 0.18, [r[4] for r in l2rows], 0.36, color="#0b8a64", label="余弦（先 L2 归一化）")
+for i, r in enumerate(l2rows):
+    ax[1].text(i - 0.18, r[3] + 0.02, f"{r[3]:.2f}", ha="center"); ax[1].text(i + 0.18, r[4] + 0.02, f"{r[4]:.2f}", ha="center")
+ax[1].set_xticks(xs); ax[1].set_xticklabels([f"{r[0]}：最近邻的 {r[1]} 相同" for r in l2rows])
+ax[1].set_ylim(0, 1.15); ax[1].set_ylabel("比例"); ax[1].set_title("检索前先 L2 归一化"); ax[1].legend(fontsize=9)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：**
+
+- **mean pooling**：模长在 6.4～9.4 之间（打印的范围）。用点积找最近邻，最近邻的 $a$ 相同的比例只有 0.29，因为有一句模长最大的句子被 75 句当成了「最近邻」（hub）；L2 归一化后变成 0.92。
+- **last-token**：模长全部约 13.2，因为 MiniMind 的输出先过了最后一层 RMSNorm（每个 token 的 RMS 被归一化，再乘可学习的 weight），所以点积和余弦给出完全一样的结果（都是 1.00）。这是**巧合而不是保证**：换成 mean / max 或者别的层，模长就不再相等。
+- 所以工程上的规矩是：**不管哪种聚合，检索前都 L2 归一化**，存进向量库的也是归一化后的向量。
+
+**面试时怎么说：** 「训练对比学习的 embedding 模型时，相似度一般就是余弦（InfoNCE 里的 sim 用 cos 再除以温度），所以推理时句向量要 L2 归一化后再点积，向量库里存归一化后的向量，用内积检索就等价于余弦。不归一化时模长会混进相似度里，长度大的向量变成『hub』。」
+
+---
+## 7 真实模型里怎么做
+
+### 7.1 CNN / 视觉编码器
+
+- **ResNet**（arXiv 1512.03385 §3.3、表 1）：开头 $7\times7$/2 卷积 + $3\times3$/2 max pool；之后 stage 之间用 stride-2 卷积下采样；最后 GAP + 1000 路 FC。conv5_x 输出 $7\times7\times2048$（3.1 节算过参数账）。
+- **All-CNN**（arXiv 1412.6806）：max pool 换成增大 stride 的卷积，在几个 benchmark 上不掉精度。
+- **ViT**（arXiv 2010.11929 附录 D.3）：用 [CLS] token 还是 GAP？论文的结论是两者效果相近，但**需要不同的学习率**；一开始 GAP 效果差，是学习率不对，不是 GAP 本身的问题。
+- **多模态**：Qwen2-VL 用 2×2 MLP merge 把视觉 token 数降到 1/4；BLIP-2 用 32 个可学习 query 的 Q-Former（4.2 节）。
+
+### 7.2 句向量 / embedding 模型
+
+- **BERT**（arXiv 1810.04805 §3）：[CLS] 的最终隐状态作为分类任务的整句表示；论文脚注也说明了，[CLS] 的向量用 NSP 训练，**不微调时不是一个有意义的句子表示**。
+- **Sentence-BERT**（arXiv 1908.10084）：默认 MEAN pooling（§3）。消融（§6 表 6）：NLI 分类目标下 MEAN / MAX / CLS = 80.78 / 79.07 / 79.80，论文说 pooling 策略「影响较小」；STSb 回归目标下 87.44 / 69.92 / 86.62，MAX 明显更差。
+- **E5-Mistral**（arXiv 2401.00368 §3.2）：decoder-only，query 和文档末尾都追加 [EOS]，取**最后一层 [EOS] 的向量**（last-token pooling）。
+- **NV-Embed**（arXiv 2405.17428）：提出 latent attention layer 做池化（摘要说它比 mean pooling 和取最后的 <EOS> 都好），训练时还去掉了 LLM 的因果 mask。
+
+本章玩具实验和这些结论的对应：decoder-only 里第一个 token 看不到后文，first pooling 完全没用（BERT 的 [CLS] 有用是因为双向注意力）；last-token 编码的是「模型下一步要说什么」，所以 E5-Mistral 这类方法要专门**用对比学习去训练** [EOS] 的表示；mean pooling 被所有 token 的共同成分主导。
+
+### 7.3 在 8 卡 H20 上用 MiniMind 官方模型取句向量【需要 GPU，本次未运行】
+
+用自己按 `minimind-tutorial` 训出来的 768×8 的 SFT 权重，批量取句向量。要点：大 batch + 左 padding（和生成共用一套代码）、bf16 前向、**聚合前转 fp32**、用 mask 找位置、L2 归一化。
+
+```python
+# 【需要 GPU，本次未运行】单卡示意；8 卡时每张卡处理 1/8 的数据（torchrun + DistributedSampler，见 distributed-inference-tutorial 第 2 章）
+import torch, torch.nn.functional as F
+from mm_lite import MiniMindForCausalLM, MiniMindConfig, MiniTokenizer
+cfg = MiniMindConfig(hidden_size=768, num_hidden_layers=8)
+model = MiniMindForCausalLM(cfg)
+model.load_state_dict(torch.load("你的 full_sft 权重.pth", map_location="cpu"), strict=False)   # 路径换成自己的
+model = model.to("cuda", torch.bfloat16).eval()
+tok = MiniTokenizer()
+
+@torch.no_grad()
+def encode(texts, batch_size=256, pool="last"):
+    out = []
+    for i in range(0, len(texts), batch_size):
+        seqs = [tok(t + tok.eos_token).input_ids for t in texts[i:i + batch_size]]   # 末尾加 EOS，last-token 取它
+        T = max(map(len, seqs))
+        ids = torch.tensor([[tok.pad_token_id] * (T - len(s)) + s for s in seqs], device="cuda")   # 左 padding
+        mask = (torch.arange(T, device="cuda")[None] >= T - torch.tensor([len(s) for s in seqs], device="cuda")[:, None]).long()
+        H = model.model(ids, attention_mask=mask)[0].float()                               # 聚合前转 fp32
+        e = H[:, -1] if pool == "last" else (H * mask[..., None]).sum(1) / mask.sum(1, keepdim=True)
+        out.append(F.normalize(e, dim=-1).cpu())
+    return torch.cat(out)
+```
+
+在真实训练 / 评测里要盯的东西：
+
+- **一致性单测**：抽 32 句，`encode(texts, batch_size=1)` 和 `encode(texts, batch_size=32)` 的结果应该逐元素接近（bf16 下误差约 1e-2 量级）；不一致基本就是 mask / padding 方向写错了。
+- **显存**：前向只需要激活，没有梯度；768 维、8 层的模型在 H20（96GB）上 batch 可以开得很大，瓶颈通常是 tokenizer 和数据读取。`[B, T, 768]` 的隐状态在 fp32 下是 $B\cdot T\cdot 3$ KB，聚合完就扔掉。
+- **要不要微调**：没经过对比学习训练的 LLM 句向量质量一般（本章 5.4 节就看到 last-token 主要编码「下一个 token」）。要做检索，应该在句向量上用 InfoNCE 做对比学习微调（属于 embedding 模型训练，不在本章范围）。
+
+---
+## 8 练习
+
+三个练习都用 `exercise()` 包装：没写完会提示，写错会告诉你哪个断言没过，写对打印「通过」。
+
+**练习 1：手写 max pool 的反向**（不重叠窗口，$k=s$）。给定输入 `x [N, C, H, W]`（H、W 能被 k 整除）和上游梯度 `g [N, C, H/k, W/k]`，返回 $\partial L/\partial x$。提示：`F.max_pool2d(..., return_indices=True)` 或者自己用 `unfold` 找 argmax；测试时没有并列最大值。
+
+##CODE
+def maxpool_backward(x, g, k):
+    """返回 dL/dx，形状同 x。只允许用前向的 argmax，不许调用 .backward()。"""
+    raise NotImplementedError
+
+def test_ex1():
+    torch.manual_seed(11)
+    for k in [2, 3]:
+        x = torch.randn(2, 3, 4 * k, 4 * k, requires_grad=True)
+        g = torch.randn(2, 3, x.shape[2] // k, x.shape[3] // k)
+        F.max_pool2d(x, k).mul(g).sum().backward()
+        got = maxpool_backward(x.detach(), g, k)
+        assert got.shape == x.shape, f"形状应为 {tuple(x.shape)}，得到 {tuple(got.shape)}"
+        assert torch.allclose(got, x.grad, atol=1e-6), f"k={k} 时和 autograd 不一致"
+        assert (got != 0).sum().item() == g.numel(), "每个窗口应该恰好有一个位置拿到梯度"
+exercise("max pool 反向", test_ex1)
+
+##MD
+**练习 2：一个函数同时返回 masked mean 和 masked max**，要对**任意** mask 都对（左 padding、右 padding、甚至中间有洞的 mask 都行），并且某一行全是 pad 时 mean 返回 0 向量、max 返回 0 向量（而不是 NaN 或 $-\infty$）。
+
+##CODE
+def masked_mean_max(H, M):
+    """H [B, T, D]，M [B, T]（0/1）。返回 (mean [B, D], max [B, D])。"""
+    raise NotImplementedError
+
+def test_ex2():
+    torch.manual_seed(12)
+    H = torch.randn(4, 7, 5) - 3.0                           # 全是负数：pad 填 0 的错误写法会被抓到
+    M = torch.tensor([[1, 1, 1, 1, 0, 0, 0], [0, 0, 1, 1, 1, 1, 1], [1, 0, 1, 0, 1, 1, 0], [0] * 7])
+    mean, mx = masked_mean_max(H, M)
+    for b in range(3):
+        sel = H[b][M[b] == 1]
+        assert torch.allclose(mean[b], sel.mean(0), atol=1e-6), f"第 {b} 行的 mean 不对"
+        assert torch.allclose(mx[b], sel.max(0).values, atol=1e-6), f"第 {b} 行的 max 不对"
+    assert torch.all(mean[3] == 0) and torch.all(mx[3] == 0), "全 pad 的行应返回 0 向量"
+    assert torch.isfinite(mean).all() and torch.isfinite(mx).all(), "输出里不能有 NaN / inf"
+exercise("masked mean + max", test_ex2)
+
+##MD
+**练习 3：从 attention_mask 推出 position_ids。** 用绝对位置编码（或者想让左 padding 的位置从 0 开始）时，每个真 token 的位置应该是「它前面有几个真 token」；pad 位置随便填一个合法值，这里约定填 1（HuggingFace 生成代码里常见的写法，凭记忆，未核对具体版本）。例：mask `[0, 0, 1, 1, 1]` → `[1, 1, 0, 1, 2]`；mask `[1, 1, 1, 0, 0]` → `[0, 1, 2, 1, 1]`。要求向量化（不要 Python 循环）。
+
+##CODE
+def position_ids_from_mask(M):
+    """M [B, T] 0/1 → position_ids [B, T]（long）。"""
+    raise NotImplementedError
+
+def test_ex3():
+    M = torch.tensor([[0, 0, 1, 1, 1], [1, 1, 1, 0, 0], [1, 1, 1, 1, 1], [0, 1, 0, 1, 1]])
+    ref = torch.tensor([[1, 1, 0, 1, 2], [0, 1, 2, 1, 1], [0, 1, 2, 3, 4], [1, 0, 1, 1, 2]])
+    got = position_ids_from_mask(M)
+    assert got.dtype == torch.long, "position_ids 应为 long"
+    assert torch.equal(got, ref), f"期望\n{ref}\n得到\n{got}"
+    ids_l2, M_l2 = pad_batch(seqs[:3], "left")
+    p = position_ids_from_mask(M_l2)
+    for i in range(3):
+        assert p[i][M_l2[i] == 1].tolist() == list(range(len(seqs[i]))), "左 padding 时真 token 的位置应从 0 开始"
+exercise("position_ids", test_ex3)
+
+##MD
+<details><summary>参考答案（先自己写）</summary>
+
+```python
+def maxpool_backward(x, g, k):
+    _, idx = F.max_pool2d(x, k, return_indices=True)            # idx：每个窗口最大值在 H*W 里的展平下标
+    N, C, H, W = x.shape
+    return torch.zeros(N, C, H * W).scatter_(2, idx.flatten(2), g.flatten(2)).view(N, C, H, W)
+
+def masked_mean_max(H, M):
+    m = M.unsqueeze(-1).to(H.dtype)
+    mean = (H * m).sum(1) / m.sum(1).clamp(min=1)               # 全 pad 行：分子 0、分母 clamp 到 1 → 0
+    mx = H.masked_fill(m == 0, float("-inf")).max(1).values
+    mx = torch.where(m.sum(1) > 0, mx, torch.zeros_like(mx))    # 全 pad 行的 −inf 换成 0
+    return mean, mx
+
+def position_ids_from_mask(M):
+    p = M.long().cumsum(-1) - 1                                  # 前面（含自己）有几个真 token，减 1
+    return p.masked_fill(M == 0, 1)
+```
+</details>
+
+---
+## 9 本章要点
+
+1. 卷积和池化是同一种滑窗，输出边长 $\lfloor (H+2p-k)/s\rfloor+1$；池化没有参数、按通道独立；`MaxPool2d` 默认 stride = kernel_size，`AvgPool2d` 默认 `count_include_pad=True`。
+2. **max pool 的梯度只回到每个窗口的 argmax**，其余位置为 0（重叠窗口时累加，并列时只给一个）；avg pool 把梯度均分。
+3. 卷积是平移**等变**；池化只给**小于窗口**的局部平移容忍，下采样还有混叠；真正和位置无关的是**全局**池化。
+4. 感受野 $r_l=r_{l-1}+(k_l-1)j_{l-1}$，下采样让累计步长 $j$ 翻倍，后续每层的感受野增速翻倍。
+5. **GAP + 一层 FC** 代替「展平 + 大 FC」：参数少 $H\times W$ 倍、对物体位置更鲁棒（本章玩具实验里，形状换到没见过的半边，FC 头掉得多得多），还能直接画 CAM。
+6. LLM 主干里不池化：每个位置都要做 next-token 预测、因果性不许合并相邻 token；压缩长度的需求出现在**输入端的视觉 token**（Qwen2-VL 2×2 merge、BLIP-2 Q-Former）和**输出端的句向量**。
+7. 序列聚合一定要**用 mask**：masked mean 分子分母都只算真 token；masked max 填 $-\infty$；last-token 用 mask 找最后一个真 token，别假设 padding 方向；decoder-only 的「第一个 token」看不到后文，不能当 CLS 用。
+8. 不同聚合让句向量编码不同信息（玩具实验：last-token ≈「下一步要说的答案」，mean / max ≈ 句子里的词）；检索前 **L2 归一化**（余弦相似度）。
+
+---
+## 面试题
+
+**1. 池化层有参数吗？反向传播怎么算？**
+<details><summary>参考答案</summary>
+没有可学习参数。max pool 前向记下每个窗口的 argmax，反向把上游梯度原样送回 argmax 位置，其余位置梯度为 0（窗口重叠时同一个位置的梯度累加，并列最大值时实现只选一个）；avg pool 把每个窗口的梯度除以窗口大小均分给窗口内所有位置。本章 2.2 节用 autograd 验证过。
+</details>
+
+**2. 输入 32×32，接 3×3、stride 2、padding 1 的卷积，再接 2×2 max pool，输出多大？感受野多大？**
+<details><summary>参考答案</summary>
+卷积：⌊(32+2−3)/2⌋+1 = 16；max pool（默认 stride 2）：⌊(16−2)/2⌋+1 = 8，输出 8×8。感受野：卷积后 r=3、j=2；池化后 r = 3+(2−1)·2 = 5、j = 4。
+</details>
+
+**3. 池化为什么能带来「平移不变性」？CNN 真的是平移不变的吗？**
+<details><summary>参考答案</summary>
+卷积是平移等变的（输入平移，特征图跟着平移）。max pool 只看窗口里的最大值，最大值在窗口内移动时输出不变，所以对小于窗口的平移有局部容忍；多层叠加后容忍范围变大。但严格说并不不变：平移跨过窗口边界时输出会变，stride/pool 下采样忽略采样定理会产生混叠（Zhang 2019，arXiv 1904.11486，用下采样前低通滤波来补）。真正与位置无关的是最后的全局池化。
+</details>
+
+**4. Global average pooling 相比展平接全连接有什么好处？有什么代价？**
+<details><summary>参考答案</summary>
+好处：没有参数（后面只接一层 C→类别数 的小 FC），参数量少 H×W 倍（ResNet-50：100M vs 2.05M）；结构上的正则，不容易过拟合；对物体位置鲁棒；输入分辨率可变；特征图可以解释成类别置信度图（CAM）。代价：丢掉了空间布局信息，对需要「位置/布局」的任务（检测、分割、计数某些空间关系）不合适，那些任务保留空间维。
+</details>
+
+**5. max pooling 和 stride-2 卷积做下采样，怎么选？**
+<details><summary>参考答案</summary>
+max pool 无参数、有局部平移容忍、计算便宜；stride 卷积可学习下采样方式，All-CNN（arXiv 1412.6806）显示可以替换 max pool 而不掉精度，ResNet 在 stage 之间用 stride-2 卷积。实践中两者差距通常不大（本章玩具实验里 max pool 略好），选择更多看架构习惯；关注平移鲁棒性时可以考虑 anti-aliased 下采样。
+</details>
+
+**6. 为什么 Transformer / LLM 的主干里不用池化？**
+<details><summary>参考答案</summary>
+decoder-only LLM 每个位置都要预测下一个 token，序列长度不能缩；因果 mask 要求位置 t 只看 ≤t 的 token，合并相邻 token 会泄露未来；自注意力一层就有全局感受野，不需要靠池化扩大感受野。需要压缩时在别处做：视觉 token 压缩（Qwen2-VL 2×2 MLP merge、BLIP-2 Q-Former 32 个 query），encoder 里 Funnel-Transformer 逐级做 strided mean pooling 并用 decoder 上采样恢复 token 级表示。
+</details>
+
+**7. 写出 masked mean pooling。忘了 mask 会怎样？**
+<details><summary>参考答案</summary>
+`m = mask[..., None].float(); e = (H * m).sum(1) / m.sum(1).clamp(min=1e-9)`。忘了 mask 会把 pad 位置的隐状态平均进来、分母也变大，句向量随同 batch 里别的句子的长度变化（换 batch size 结果就变），检索 / 分类效果下降。检查方法：同一句话单独跑和放在 batch 里跑，句向量应逐元素一致。
+</details>
+
+**8. decoder-only 模型做 embedding 时为什么常用 last-token 而不是第一个 token？左 / 右 padding 时最后一个 token 怎么取？**
+<details><summary>参考答案</summary>
+因果注意力下第一个 token 只能看到自己，所有句子的第一个位置（通常是同一个特殊 token）隐状态完全相同；最后一个 token 能看到整句。右 padding 时最后一个真 token 在 `mask.sum(1)-1`，左 padding 时在 `T-1`；通用写法 `T-1-mask.flip(1).argmax(1)`。通常在句末追加 EOS 并取它（E5-Mistral 的做法），否则取到的是句子最后一个普通 token。另一条路是去掉因果 mask 训练（NV-Embed）。
+</details>
+
+**9. 句向量做检索时为什么要 L2 归一化？**
+<details><summary>参考答案</summary>
+对比学习训练时相似度通常是余弦，推理时应保持一致：L2 归一化后点积就是余弦。不归一化时模长混进相似度，模长大的向量和谁都相似（hub），检索被少数向量垄断。向量库里存归一化后的向量就可以用内积索引。
+</details>
+
+**10. attention pooling 和 mean pooling、last-token pooling 有什么关系？**
+<details><summary>参考答案</summary>
+attention pooling 用一个可学习 query 对每个 token 打分，pad 位置 −∞，softmax 后加权求和。权重全相等时就是 masked mean（q=0 初始化时正是如此），权重 one-hot 在最后一个 token 时就是 last-token；它让模型自己学看哪些位置。多 query 版本是 Set Transformer 的 PMA、BLIP-2 的 Q-Former、NV-Embed 的 latent attention。
+</details>
+
+**11. Sentence-BERT 比较 CLS / MEAN / MAX 的结论是什么？**
+<details><summary>参考答案</summary>
+默认 MEAN。表 6 消融：NLI 分类目标下 MEAN/MAX/CLS 分别是 80.78/79.07/79.80，影响较小；STSb 回归目标下 87.44/69.92/86.62，MAX 明显更差。另外原始 BERT 论文也说明，不微调时 [CLS] 向量（NSP 训练）不是有意义的句子表示。
+</details>
+
+**12. `AvgPool2d(3, stride=2, padding=1)` 在角上的输出和真实像素均值一样吗？**
+<details><summary>参考答案</summary>
+不一样。默认 `count_include_pad=True`，分母恒为 9，角上窗口只有 4 个真实像素，补的 0 被算进去，输出被拉向 0；设 `count_include_pad=False` 时分母是 4，才等于真实像素均值。
+</details>
+
+---
+## 延伸阅读
+
+- Lin, Chen, Yan. *Network In Network*. arXiv [1312.4400](https://arxiv.org/abs/1312.4400)（§3.2 Global Average Pooling）
+- Springenberg et al. *Striving for Simplicity: The All Convolutional Net*. arXiv [1412.6806](https://arxiv.org/abs/1412.6806)
+- He et al. *Deep Residual Learning for Image Recognition*. arXiv [1512.03385](https://arxiv.org/abs/1512.03385)
+- Zhang. *Making Convolutional Networks Shift-Invariant Again*. arXiv [1904.11486](https://arxiv.org/abs/1904.11486)
+- Dosovitskiy et al. *An Image is Worth 16x16 Words*（ViT）. arXiv [2010.11929](https://arxiv.org/abs/2010.11929)（附录 D.3：class token vs GAP）
+- Devlin et al. *BERT*. arXiv [1810.04805](https://arxiv.org/abs/1810.04805)
+- Reimers, Gurevych. *Sentence-BERT*. arXiv [1908.10084](https://arxiv.org/abs/1908.10084)（表 6：pooling 消融）
+- Lee et al. *Set Transformer*. arXiv [1810.00825](https://arxiv.org/abs/1810.00825)（§3.2 PMA）
+- Dai et al. *Funnel-Transformer*. arXiv [2006.03236](https://arxiv.org/abs/2006.03236)
+- Li et al. *BLIP-2*. arXiv [2301.12597](https://arxiv.org/abs/2301.12597)
+- Wang et al. *Qwen2-VL*. arXiv [2409.12191](https://arxiv.org/abs/2409.12191)
+- Wang et al. *Improving Text Embeddings with Large Language Models*（E5-Mistral）. arXiv [2401.00368](https://arxiv.org/abs/2401.00368)
+- Lee et al. *NV-Embed*. arXiv [2405.17428](https://arxiv.org/abs/2405.17428)
+
+##CODE
+print(f"整本 notebook 运行时间：{time.time() - T0:.0f}s")

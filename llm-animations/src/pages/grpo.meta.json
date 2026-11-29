@@ -1,0 +1,33 @@
+{
+ "title": "PPO 与 GRPO 动画",
+ "h1": "PPO 与 GRPO：优势是怎么算出来的",
+ "kicker": "大模型原理动画 · 8 / 后训练",
+ "lede": "从策略梯度和基线讲起，画出 PPO 的 ratio、clip 和 GAE，再用第 6 章那组真实采样「3+4=7、3+4=6、4+3=7…」算出 GRPO 的组内优势、k3 KL，以及优势为 0 时梯度为什么会消失。",
+ "legend": [
+  [
+   "策略 π_θ / 优势",
+   "var(--q)"
+  ],
+  [
+   "奖励 / Critic",
+   "var(--o)"
+  ],
+  [
+   "正优势",
+   "var(--v)"
+  ],
+  [
+   "负优势",
+   "var(--k)"
+  ],
+  [
+   "KL / TD 误差",
+   "var(--s)"
+  ],
+  [
+   "参考模型 / 旧策略",
+   "var(--x)"
+  ]
+ ],
+ "foot": "<p>对应教程：<b>minimind-tutorial / 06_强化学习_PPO_GRPO.ipynb</b>（策略梯度与老虎机、PPO clip、Critic 与 GAE、k1/k2/k3、train_grpo.py 的组内优势与 CISPO、规则奖励实验）。代码片段与超参（G = 6、beta = 0.1、clip 0.2、γ = 1.0、λ = 0.95、kl_coef = 0.02）来自该 notebook 引用的 MiniMind 官方源码。</p><p>6 条回答、奖励、优势 +2.24 / −0.45、GAE 的价值序列、KL 估计统计和各阶段正确率都是 notebook 的实际输出；token 概率、ρ 和「全对 / 全错」两组是演示用的示意数字。方向键 ← → 翻页，空格播放。</p>"
+}

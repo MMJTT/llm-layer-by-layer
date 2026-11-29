@@ -1,0 +1,8 @@
+{
+ "title": "MTP 多 token 预测 动画",
+ "h1": "MTP：每个位置多预测一步",
+ "kicker": "进阶专题动画 · 3 / MTP 多 token 预测",
+ "lede": "用 6 个 token、hidden = 4 的玩具走一遍 DeepSeek-V3 的一个 MTP 深度：主模型隐状态和未来 token 的 embedding 各自 RMSNorm、拼接、投影，过一个因果 Transformer block，用共享输出头预测 t_{i+2}，两排 loss 按 λ 加权；再对比 Gloeckle 的并行头，看推理时怎样丢掉 MTP 或拿它做自投机解码。",
+ "legend": [["主模型隐状态 h⁰ / 拼接", "var(--x)"], ["未来 token 的 Emb", "var(--v)"], ["投影 M₁", "var(--k)"], ["h′¹ / 草稿", "var(--q)"], ["注意力权重 / 概率 / loss", "var(--s)"], ["h¹ / 生成的 token", "var(--o)"]],
+ "foot": "<p>对应教程：<b>advanced-topics / 03_MTP多token预测.ipynb</b> 的 3.3 节（公式与对齐关系）、3.4 节（MTPModule 与 mtp_losses 的实现）和 3.6 节（丢掉 MTP / 自投机解码）。公式编号来自 DeepSeek-V3 技术报告（arXiv 2412.19437）§2.2，λ = 0.3 / 0.1 与 D = 1 来自 §4.2；80%～90% 接受率与 1.8× TPS 来自 arXiv 2505.09343 §2.3.3。</p><p>玩具规模：序列 6 个 token（T = 5）、hidden d = 4、词表就是这 6 个 token、1 个注意力头、FFN 宽 8。h⁰、Embedding、M₁、block 和输出头的权重是固定种子随机数，图中 RMSNorm、拼接、投影、注意力、概率和 loss 都由这些权重在页面里真实算出；第 11、12 步自投机解码里的 token 是设定好的示意。方向键 ← → 翻页，空格播放。</p>"
+}

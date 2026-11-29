@@ -1,0 +1,106 @@
+/* VOICE   everyday learning: a careful textbook figure, calm and exact
+   IDEA    the figure plate of a good ML textbook, made to move: real matrices, real numbers, one step at a time
+   PICTURE the computation itself, drawn large; tensors as coloured grids whose cells carry the numbers
+   COLOUR  white (night #0d0e18), ink, ultramarine accent; Q blue, K vermilion, V green, scores berry, output amber
+   TYPE    Noto Serif SC 700 for titles, Inter + Noto Sans SC for text, Spectral italic for maths, JetBrains Mono for code
+   LAYOUT  laptop: stage left, lesson panel right; phone: title, stage, sticky controls, lesson */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf3);--ink2:light-dark(#5d5a66,#a3a2b6);
+--line:light-dark(#e2e3ea,#262940);--panel:light-dark(#f5f6fa,#131526);--accent:light-dark(#1d2bd8,#8b96ff);
+--q:light-dark(#1d2bd8,#8b96ff);--k:light-dark(#d9480f,#ff8157);--v:light-dark(#0b8a64,#3fd3a0);
+--s:light-dark(#b5257f,#f07cc4);--o:light-dark(#b7791f,#f2b84b);--x:light-dark(#3b3f4a,#c3c6d4);
+--chip:light-dark(#ffffff,#1a1c2e);--codebg:light-dark(#0f1226,#080914);--codeink:#dfe3ff}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 Inter,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;overflow-x:clip;-webkit-text-size-adjust:100%}
+a{color:var(--accent)}
+.wrap{max-width:1400px;margin:0 auto;padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+.hd{padding-top:clamp(18px,3vw,40px);padding-bottom:clamp(14px,2vw,24px);border-bottom:1px solid var(--line)}
+.hd .top{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:14px;color:var(--ink2);margin-bottom:10px}
+.hd .top a{text-decoration:none;font-weight:500}
+.hd h1{font:700 clamp(28px,4.2vw,46px)/1.1 "Noto Serif SC",serif;letter-spacing:-.01em;margin:0 0 10px;text-wrap:balance}
+.hd p{margin:0;max-width:68ch;color:var(--ink2);font-size:16px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:12px;font-size:14px;color:var(--ink2)}
+.legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.legend i{width:12px;height:12px;border-radius:3px;display:inline-block}
+.grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
+@media(min-width:1000px){.grid{grid-template-columns:minmax(0,1fr) 380px}.panel{border-left:1px solid var(--line);position:sticky;top:0;max-height:100svh;overflow:auto}}
+.stagecol{padding-top:16px}
+.fig{position:relative;min-height:300px;touch-action:manipulation}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font:500 13px/1.3 Inter,sans-serif;padding:5px 8px;border-radius:6px;opacity:0;transition:opacity .15s;white-space:nowrap;z-index:2}
+.readout{min-height:3.4em;margin:6px 0 0;padding:10px 14px;border-radius:10px;background:var(--panel);font-size:15px;line-height:1.55;color:var(--ink);overflow-wrap:anywhere}
+.readout:empty{background:transparent}
+.readout b{font-weight:600}
+.readout .m{font-family:Spectral,"Noto Serif SC",serif;font-style:italic;font-size:17px}
+.ctrl{display:flex;align-items:center;gap:8px;padding:12px 0;background:var(--bg);z-index:3}
+@media(max-width:999px){.ctrl{position:sticky;bottom:0;border-top:1px solid var(--line);padding-bottom:max(12px,env(safe-area-inset-bottom,0px))}}
+.ctrl button{flex:none;width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--chip);color:var(--ink);display:grid;place-items:center;cursor:pointer}
+.ctrl button:hover{border-color:var(--accent)}
+.ctrl button:focus-visible,.steps button:focus-visible,.ctrl input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ctrl button.play{width:52px;height:52px;background:var(--accent);border-color:var(--accent);color:#fff}
+:root[data-theme=dark] .ctrl button.play{color:#0d0e18}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .ctrl button.play{color:#0d0e18}}
+.ctrl button:disabled{opacity:.35;cursor:default}
+.ctrl svg{width:20px;height:20px}
+.ctrl input[type=range]{flex:1;appearance:none;-webkit-appearance:none;height:44px;background:transparent;cursor:pointer}
+.ctrl input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--line) var(--p,0%))}
+.ctrl input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--line) var(--p,0%))}
+.ctrl input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:var(--bg);border:3px solid var(--accent);margin-top:-8px}
+.ctrl input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:var(--bg);border:3px solid var(--accent)}
+.cnt{flex:none;font:500 14px Inter,sans-serif;color:var(--ink2);font-variant-numeric:tabular-nums;white-space:nowrap;min-width:3.6em;text-align:right}
+.panel{padding:18px 0 32px}
+@media(min-width:1000px){.panel{padding:22px 0 32px 26px}}
+.sn{font-size:14px;color:var(--accent);font-weight:600}
+.panel h2{font:700 24px/1.25 "Noto Serif SC",serif;margin:4px 0 10px;text-wrap:balance}
+.sb{font-size:16px;line-height:1.7}
+.sb p{margin:0 0 10px}
+.sb b{font-weight:600}
+.sb .q{color:var(--q);font-weight:600}.sb .k{color:var(--k);font-weight:600}.sb .v{color:var(--v);font-weight:600}.sb .s{color:var(--s);font-weight:600}.sb .o{color:var(--o);font-weight:600}
+.formula{font:italic 500 20px/1.5 Spectral,"Noto Serif SC",serif;margin:12px 0;padding:10px 14px;border-left:3px solid var(--accent);background:var(--panel);border-radius:0 8px 8px 0;overflow-x:auto;white-space:nowrap}
+.formula:empty{display:none}
+.formula .n{font-style:normal;font-family:Inter,sans-serif;font-size:16px}
+.shapes{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;margin:12px 0;font-size:15px}
+.shapes:empty{display:none}
+.shapes dt{font-family:Spectral,serif;font-style:italic;font-size:17px;white-space:nowrap}
+.shapes dd{margin:0;font-family:"JetBrains Mono",monospace;font-size:14px;color:var(--ink2);overflow-wrap:anywhere}
+.code{margin:12px 0;padding:12px 14px;border-radius:10px;background:var(--codebg);color:var(--codeink);font:13px/1.6 "JetBrains Mono",ui-monospace,monospace;overflow-x:auto;white-space:pre}
+.code:empty{display:none}
+.code .c{color:#8f97c7}
+.steps{list-style:none;margin:20px 0 0;padding:16px 0 0;border-top:1px solid var(--line);display:grid;gap:2px;counter-reset:s}
+.steps button{width:100%;text-align:left;display:flex;gap:10px;align-items:baseline;background:none;border:0;color:var(--ink2);font:15px/1.4 Inter,"Noto Sans SC",sans-serif;padding:8px 10px;border-radius:8px;cursor:pointer;min-height:40px}
+.steps button::before{counter-increment:s;content:counter(s);flex:none;width:1.6em;font-variant-numeric:tabular-nums;color:var(--ink2);text-align:right}
+.steps button:hover{background:var(--panel);color:var(--ink)}
+.steps button[aria-current=step]{background:var(--panel);color:var(--ink);font-weight:600}
+.steps button[aria-current=step]::before{color:var(--accent)}
+.ft{border-top:1px solid var(--line);padding-top:18px;padding-bottom:32px;font-size:14px;color:var(--ink2)}
+.ft p{margin:0 0 6px;max-width:80ch}
+/* svg */
+svg text{font-family:Inter,"Noto Sans SC",sans-serif;fill:var(--ink)}
+svg .nd{transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .45s}
+svg .cell{transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .35s}
+svg .cell rect{transition:fill .25s}
+svg .cell text{font:500 13px Inter,sans-serif;text-anchor:middle;pointer-events:none;transition:opacity .25s}
+svg .ml{font:600 16px Spectral,"Noto Serif SC",serif;font-style:italic;text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1)}
+svg .ms{font:13px "JetBrains Mono",monospace;fill:var(--ink2);text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1)}
+svg .rl{font:500 14px Inter,"Noto Sans SC",sans-serif;text-anchor:end;transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .3s}
+svg .cl{font:13px Inter,"Noto Sans SC",sans-serif;fill:var(--ink2);text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .3s}
+svg .hb{fill:none;stroke:var(--ink);stroke-width:2.5;transition:transform .22s ease-out,opacity .2s}
+svg .hb.a{stroke:var(--accent)}
+svg .t-big{font:italic 600 22px Spectral,"Noto Serif SC",serif}
+svg .t-mid{font:500 15px Inter,"Noto Sans SC",sans-serif}
+svg .t-sm{font:13px Inter,"Noto Sans SC",sans-serif;fill:var(--ink2)}
+svg .t-ttl{font:700 16px "Noto Serif SC",serif}
+svg .t-c{text-anchor:middle}
+svg .t-e{text-anchor:end}
+svg .bx rect{transition:fill .3s,stroke .3s}
+svg .bx text{text-anchor:middle;pointer-events:none}
+svg .clk{cursor:pointer}
+svg .clk:hover rect{stroke:var(--accent);stroke-width:2.5}
+svg .arr{fill:none;stroke:var(--ink2);stroke-width:1.6}
+svg .arr.a{stroke:var(--accent)}
+svg .pth{fill:none;transition:stroke-width .3s,opacity .3s,stroke .3s}
+@media(prefers-reduced-motion:reduce){svg .nd,svg .cell,svg .ml,svg .ms,svg .rl,svg .cl,svg .hb{transition:none}}
+svg .t-big.sm{font-size:18px}

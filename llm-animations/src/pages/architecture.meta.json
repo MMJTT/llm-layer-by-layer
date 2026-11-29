@@ -1,0 +1,15 @@
+{
+ "title": "MiniMind 架构动画",
+ "h1": "MiniMind 整体架构：一个 token 从进到出",
+ "kicker": "大模型原理动画 · 2 / 架构基础",
+ "lede": "从分词、embedding 到 8 个 Transformer Block，再到 lm_head 和采样，看清 MiniMind 这台 63.9M 参数的机器每个零件在哪、多大、做什么。方框都能点，点了直接跳到那一步。",
+ "legend": [
+  "x",
+  "q",
+  "k",
+  "v",
+  "s",
+  "o"
+ ],
+ "foot": "<p>对应教程：<b>minimind-tutorial / 01_模型结构逐行精读.ipynb</b>（RMSNorm、Attention、FeedForward、MiniMindBlock、MiniMindForCausalLM、generate）。维度和参数量按 MiniMind 提交 96de892 的默认配置计算：hidden 768、8 层、8 个 Q 头 / 4 个 KV 头、FFN 2432、词表 6400、输入输出共享权重。</p><p>RMSNorm 那步的 8 个数、采样那步的候选词和概率是示意数字；分词 id、维度和参数量是真实的。方向键 ← → 翻页，空格播放。</p>"
+}

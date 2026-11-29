@@ -1,0 +1,887 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LoRA 低秩适配动画</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700&family=Spectral:ital,wght@1,500;1,600&display=swap" rel="stylesheet">
+<style>
+/* VOICE   everyday learning: a careful textbook figure, calm and exact
+   IDEA    the figure plate of a good ML textbook, made to move: real matrices, real numbers, one step at a time
+   PICTURE the computation itself, drawn large; tensors as coloured grids whose cells carry the numbers
+   COLOUR  white (night #0d0e18), ink, ultramarine accent; Q blue, K vermilion, V green, scores berry, output amber
+   TYPE    Noto Serif SC 700 for titles, Inter + Noto Sans SC for text, Spectral italic for maths, JetBrains Mono for code
+   LAYOUT  laptop: stage left, lesson panel right; phone: title, stage, sticky controls, lesson */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf3);--ink2:light-dark(#5d5a66,#a3a2b6);
+--line:light-dark(#e2e3ea,#262940);--panel:light-dark(#f5f6fa,#131526);--accent:light-dark(#1d2bd8,#8b96ff);
+--q:light-dark(#1d2bd8,#8b96ff);--k:light-dark(#d9480f,#ff8157);--v:light-dark(#0b8a64,#3fd3a0);
+--s:light-dark(#b5257f,#f07cc4);--o:light-dark(#b7791f,#f2b84b);--x:light-dark(#3b3f4a,#c3c6d4);
+--chip:light-dark(#ffffff,#1a1c2e);--codebg:light-dark(#0f1226,#080914);--codeink:#dfe3ff}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 Inter,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;overflow-x:clip;-webkit-text-size-adjust:100%}
+a{color:var(--accent)}
+.wrap{max-width:1400px;margin:0 auto;padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+.hd{padding-top:clamp(18px,3vw,40px);padding-bottom:clamp(14px,2vw,24px);border-bottom:1px solid var(--line)}
+.hd .top{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:14px;color:var(--ink2);margin-bottom:10px}
+.hd .top a{text-decoration:none;font-weight:500}
+.hd h1{font:700 clamp(28px,4.2vw,46px)/1.1 "Noto Serif SC",serif;letter-spacing:-.01em;margin:0 0 10px;text-wrap:balance}
+.hd p{margin:0;max-width:68ch;color:var(--ink2);font-size:16px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:12px;font-size:14px;color:var(--ink2)}
+.legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.legend i{width:12px;height:12px;border-radius:3px;display:inline-block}
+.grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
+@media(min-width:1000px){.grid{grid-template-columns:minmax(0,1fr) 380px}.panel{border-left:1px solid var(--line);position:sticky;top:0;max-height:100svh;overflow:auto}}
+.stagecol{padding-top:16px}
+.fig{position:relative;min-height:300px;touch-action:manipulation}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font:500 13px/1.3 Inter,sans-serif;padding:5px 8px;border-radius:6px;opacity:0;transition:opacity .15s;white-space:nowrap;z-index:2}
+.readout{min-height:3.4em;margin:6px 0 0;padding:10px 14px;border-radius:10px;background:var(--panel);font-size:15px;line-height:1.55;color:var(--ink);overflow-wrap:anywhere}
+.readout:empty{background:transparent}
+.readout b{font-weight:600}
+.readout .m{font-family:Spectral,"Noto Serif SC",serif;font-style:italic;font-size:17px}
+.ctrl{display:flex;align-items:center;gap:8px;padding:12px 0;background:var(--bg);z-index:3}
+@media(max-width:999px){.ctrl{position:sticky;bottom:0;border-top:1px solid var(--line);padding-bottom:max(12px,env(safe-area-inset-bottom,0px))}}
+.ctrl button{flex:none;width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--chip);color:var(--ink);display:grid;place-items:center;cursor:pointer}
+.ctrl button:hover{border-color:var(--accent)}
+.ctrl button:focus-visible,.steps button:focus-visible,.ctrl input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ctrl button.play{width:52px;height:52px;background:var(--accent);border-color:var(--accent);color:#fff}
+:root[data-theme=dark] .ctrl button.play{color:#0d0e18}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .ctrl button.play{color:#0d0e18}}
+.ctrl button:disabled{opacity:.35;cursor:default}
+.ctrl svg{width:20px;height:20px}
+.ctrl input[type=range]{flex:1;appearance:none;-webkit-appearance:none;height:44px;background:transparent;cursor:pointer}
+.ctrl input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--line) var(--p,0%))}
+.ctrl input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--line) var(--p,0%))}
+.ctrl input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:var(--bg);border:3px solid var(--accent);margin-top:-8px}
+.ctrl input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:var(--bg);border:3px solid var(--accent)}
+.cnt{flex:none;font:500 14px Inter,sans-serif;color:var(--ink2);font-variant-numeric:tabular-nums;white-space:nowrap;min-width:3.6em;text-align:right}
+.panel{padding:18px 0 32px}
+@media(min-width:1000px){.panel{padding:22px 0 32px 26px}}
+.sn{font-size:14px;color:var(--accent);font-weight:600}
+.panel h2{font:700 24px/1.25 "Noto Serif SC",serif;margin:4px 0 10px;text-wrap:balance}
+.sb{font-size:16px;line-height:1.7}
+.sb p{margin:0 0 10px}
+.sb b{font-weight:600}
+.sb .q{color:var(--q);font-weight:600}.sb .k{color:var(--k);font-weight:600}.sb .v{color:var(--v);font-weight:600}.sb .s{color:var(--s);font-weight:600}.sb .o{color:var(--o);font-weight:600}
+.formula{font:italic 500 20px/1.5 Spectral,"Noto Serif SC",serif;margin:12px 0;padding:10px 14px;border-left:3px solid var(--accent);background:var(--panel);border-radius:0 8px 8px 0;overflow-x:auto;white-space:nowrap}
+.formula:empty{display:none}
+.formula .n{font-style:normal;font-family:Inter,sans-serif;font-size:16px}
+.shapes{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;margin:12px 0;font-size:15px}
+.shapes:empty{display:none}
+.shapes dt{font-family:Spectral,serif;font-style:italic;font-size:17px;white-space:nowrap}
+.shapes dd{margin:0;font-family:"JetBrains Mono",monospace;font-size:14px;color:var(--ink2);overflow-wrap:anywhere}
+.code{margin:12px 0;padding:12px 14px;border-radius:10px;background:var(--codebg);color:var(--codeink);font:13px/1.6 "JetBrains Mono",ui-monospace,monospace;overflow-x:auto;white-space:pre}
+.code:empty{display:none}
+.code .c{color:#8f97c7}
+.steps{list-style:none;margin:20px 0 0;padding:16px 0 0;border-top:1px solid var(--line);display:grid;gap:2px;counter-reset:s}
+.steps button{width:100%;text-align:left;display:flex;gap:10px;align-items:baseline;background:none;border:0;color:var(--ink2);font:15px/1.4 Inter,"Noto Sans SC",sans-serif;padding:8px 10px;border-radius:8px;cursor:pointer;min-height:40px}
+.steps button::before{counter-increment:s;content:counter(s);flex:none;width:1.6em;font-variant-numeric:tabular-nums;color:var(--ink2);text-align:right}
+.steps button:hover{background:var(--panel);color:var(--ink)}
+.steps button[aria-current=step]{background:var(--panel);color:var(--ink);font-weight:600}
+.steps button[aria-current=step]::before{color:var(--accent)}
+.ft{border-top:1px solid var(--line);padding-top:18px;padding-bottom:32px;font-size:14px;color:var(--ink2)}
+.ft p{margin:0 0 6px;max-width:80ch}
+/* svg */
+svg text{font-family:Inter,"Noto Sans SC",sans-serif;fill:var(--ink)}
+svg .nd{transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .45s}
+svg .cell{transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .35s}
+svg .cell rect{transition:fill .25s}
+svg .cell text{font:500 13px Inter,sans-serif;text-anchor:middle;pointer-events:none;transition:opacity .25s}
+svg .ml{font:600 16px Spectral,"Noto Serif SC",serif;font-style:italic;text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1)}
+svg .ms{font:13px "JetBrains Mono",monospace;fill:var(--ink2);text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1)}
+svg .rl{font:500 14px Inter,"Noto Sans SC",sans-serif;text-anchor:end;transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .3s}
+svg .cl{font:13px Inter,"Noto Sans SC",sans-serif;fill:var(--ink2);text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .3s}
+svg .hb{fill:none;stroke:var(--ink);stroke-width:2.5;transition:transform .22s ease-out,opacity .2s}
+svg .hb.a{stroke:var(--accent)}
+svg .t-big{font:italic 600 22px Spectral,"Noto Serif SC",serif}
+svg .t-mid{font:500 15px Inter,"Noto Sans SC",sans-serif}
+svg .t-sm{font:13px Inter,"Noto Sans SC",sans-serif;fill:var(--ink2)}
+svg .t-ttl{font:700 16px "Noto Serif SC",serif}
+svg .t-c{text-anchor:middle}
+svg .t-e{text-anchor:end}
+svg .bx rect{transition:fill .3s,stroke .3s}
+svg .bx text{text-anchor:middle;pointer-events:none}
+svg .clk{cursor:pointer}
+svg .clk:hover rect{stroke:var(--accent);stroke-width:2.5}
+svg .arr{fill:none;stroke:var(--ink2);stroke-width:1.6}
+svg .arr.a{stroke:var(--accent)}
+svg .pth{fill:none;transition:stroke-width .3s,opacity .3s,stroke .3s}
+@media(prefers-reduced-motion:reduce){svg .nd,svg .cell,svg .ml,svg .ms,svg .rl,svg .cl,svg .hb{transition:none}}
+svg .t-big.sm{font-size:18px}
+
+
+</style>
+</head>
+<body>
+<header class="hd"><div class="wrap">
+<div class="top"><a href="index.html">← 全部原理动画</a><span>大模型原理动画 · 5 / 微调</span></div>
+<h1>LoRA：只训两个小矩阵，就能微调大模型</h1>
+<p>从全参微调的代价出发，用一个 8×8 的玩具 Linear、rank = 2，把 MiniMind 的 LoRA 从低秩分解、前向旁路、B = 0 初始化、只给 A/B 求梯度，一直讲到合并与插拔 adapter。矩阵里都是真实算出来的数。</p>
+<div class="legend"><span><i style="background:var(--x)"></i>冻结权重 W₀ / 输入</span><span><i style="background:var(--k)"></i>LoRA 降维 A</span><span><i style="background:var(--v)"></i>LoRA 升维 B</span><span><i style="background:var(--s)"></i>更新量 ΔW = BA</span><span><i style="background:var(--o)"></i>输出 h</span><span><i style="background:var(--accent)"></i>梯度</span></div>
+</div></header>
+<main class="wrap grid">
+<section class="stagecol" aria-label="动画">
+<div class="fig" id="fig"><svg id="svg" role="img" aria-label="LoRA：只训两个小矩阵，就能微调大模型 分步动画"></svg><div class="tip" id="tip"></div></div>
+<div class="readout" id="ro" aria-live="polite"></div>
+<div class="ctrl">
+<button type="button" id="prev" aria-label="上一步"></button>
+<button type="button" id="play" class="play" aria-label="播放"></button>
+<button type="button" id="next" aria-label="下一步"></button>
+<input type="range" id="rng" min="0" max="1" step="1" value="0" aria-label="跳到第几步">
+<span class="cnt" id="cnt"></span>
+</div>
+</section>
+<aside class="panel" aria-live="polite">
+<div class="sn" id="sn"></div>
+<h2 id="st"></h2>
+<div class="sb" id="sb"></div>
+<div class="formula" id="sf"></div>
+<dl class="shapes" id="ss"></dl>
+<pre class="code" id="sc"></pre>
+<ol class="steps" id="steps"></ol>
+</aside>
+</main>
+<footer class="wrap ft"><p>对应教程：<b>minimind-tutorial / 04_LoRA.ipynb</b>（官方 model/model_lora.py、trainer/train_lora.py）。正确率、文件大小、logits 差异等数字取自该 notebook 的实际运行输出。</p><p>为了能画出每个数，这里用 d = 8、rank = 2 的玩具矩阵（固定种子随机生成）；MiniMind 真实规模是 d = 768、默认 rank = 16。方向键 ← → 翻页，空格播放。</p></footer>
+<script>
+{
+/* VZ: tiny keyed SVG scene renderer + step player shared by every page */
+const VZ = (() => {
+  const NS = 'http://www.w3.org/2000/svg', BASE = 40;
+  const PAL = {
+    light: {bg:'#ffffff',base:'#eef0f5',ink:'#14110f',ink2:'#5d5a66',line:'#d9dbe3',accent:'#1d2bd8',
+      q:'#1d2bd8',k:'#d9480f',v:'#0b8a64',s:'#b5257f',p:'#b5257f',o:'#b7791f',x:'#3b4a6b',neg:'#8f877d',negx:'#c08a3e',
+      dk:'#14110f',lt:'#ffffff'},
+    dark: {bg:'#0d0e18',base:'#1c1f31',ink:'#ecebf3',ink2:'#a3a2b6',line:'#2b2e45',accent:'#8b96ff',
+      q:'#8b96ff',k:'#ff8157',v:'#3fd3a0',s:'#f07cc4',p:'#f07cc4',o:'#f2b84b',x:'#b8c4e0',neg:'#8d8374',negx:'#d9a85c',
+      dk:'#0d0e18',lt:'#ecebf3'}
+  };
+  const isDark = () => {
+    const a = document.documentElement.dataset.theme;
+    if (a === 'dark') return true; if (a === 'light') return false;
+    return !!(window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+  };
+  const pal = () => PAL[isDark() ? 'dark' : 'light'];
+  const hx = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const mixA = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  const rgb = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+  const lum = c => (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255;
+  function heat(kind, v, vmax) {
+    const P = pal(), base = hx(P.base);
+    if (v == null || Number.isNaN(v)) return {f: P.base, tc: P.ink2};
+    let col = hx(P[kind] || P.x), a = Math.min(1, Math.abs(v) / (vmax || 1));
+    if (kind === 'p') a = Math.pow(Math.max(0, v), 0.75);
+    else if (v < 0) col = hx(kind === 'x' ? P.negx : P.neg);
+    a = 0.08 + 0.92 * a;
+    const c = mixA(base, col, a);
+    return {f: rgb(c), tc: lum(c) > 0.55 ? P.dk : P.lt};
+  }
+  const color = k => pal()[k] || k;
+  const fmt = (v, d = 2) => v == null ? '' : (v < 0 ? '−' : '') + Math.abs(v).toFixed(d);
+
+  function E(tag, attrs, par) {
+    const e = document.createElementNS(NS, tag);
+    if (attrs) for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (par) par.appendChild(e);
+    return e;
+  }
+  function setT(e, x, y, s) {
+    const v = `translate(${(+x).toFixed(1)}px,${(+y).toFixed(1)}px)` + (s != null && Math.abs(s - 1) > 1e-3 ? ` scale(${s.toFixed(4)})` : '');
+    if (e._tr !== v) { e._tr = v; e.style.transform = v; }
+  }
+  function setA(e, k, v) { if (e['_a' + k] !== v) { e['_a' + k] = v; e.setAttribute(k, v); } }
+  function setO(e, o) { const v = String(+o.toFixed(3)); if (e._op !== v) { e._op = v; e.style.opacity = v; } }
+  function rich(e, s) {
+    s = s == null ? '' : String(s);
+    if (e._rs === s) return; e._rs = s; e.textContent = '';
+    const re = /([_^])\{([^}]*)\}/g; let last = 0, m, shift = 0;
+    const add = (txt, dy, small) => {
+      const t = E('tspan', null, e); t.textContent = txt;
+      if (dy) t.setAttribute('dy', dy + 'em');
+      if (small) t.setAttribute('font-size', '0.72em');
+    };
+    while ((m = re.exec(s))) {
+      if (m.index > last) { add(s.slice(last, m.index), shift ? -shift : 0); shift = 0; }
+      const d = m[1] === '_' ? 0.32 : -0.42; add(m[2], d - shift, true); shift = d; last = re.lastIndex;
+    }
+    if (last < s.length) add(s.slice(last), shift ? -shift : 0);
+  }
+
+  let svg, root, tipEl, figEl;
+  const map = new Map();
+  function mount(s, tip) {
+    svg = s; tipEl = tip; figEl = s.parentNode;
+    svg.innerHTML = '';
+    const defs = E('defs', null, svg);
+    defs.innerHTML = `<pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="7" height="7" class="hatchbg"/><line x1="0" y1="0" x2="0" y2="7" class="hatchln" stroke-width="3"/></pattern>`
+      + ['ink2', 'accent', 'q', 'k', 'v', 's', 'o'].map(c => `<marker id="mk-${c}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mkf-${c}"/></marker>`).join('');
+    root = E('g', null, svg);
+    map.clear();
+  }
+  function paintDefs() {
+    const P = pal();
+    svg.querySelectorAll('.hatchbg').forEach(e => e.setAttribute('fill', P.base));
+    svg.querySelectorAll('.hatchln').forEach(e => e.setAttribute('stroke', isDark() ? '#3a3e58' : '#cfd2dc'));
+    ['ink2', 'accent', 'q', 'k', 'v', 's', 'o'].forEach(c => svg.querySelectorAll('.mkf-' + c).forEach(e => e.setAttribute('fill', P[c])));
+  }
+  function tip(txt, x, y) {
+    if (!tipEl) return;
+    if (!txt) { tipEl.style.opacity = 0; return; }
+    tipEl.textContent = txt; tipEl.style.opacity = 1;
+    const W = figEl.clientWidth, w = tipEl.offsetWidth || 120;
+    tipEl.style.left = Math.max(4, Math.min(W - w - 4, x - w / 2)) + 'px';
+    tipEl.style.top = Math.max(0, y - 34) + 'px';
+  }
+
+  const R = {};
+  R.mat = (g, n) => {
+    const data = n.data, rows = data.length, cols = data[0].length;
+    const sig = `${rows}x${cols}|${n.rl ? n.rl.length : 0}|${n.cl ? n.cl.length : 0}|${(n.boxes || []).length}`;
+    if (g._sig !== sig) {
+      g._sig = sig; g.textContent = '';
+      g._cells = []; g._rl = []; g._cl = []; g._bx = [];
+      const cg = E('g', null, g);
+      for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+        const c = E('g', {class: 'cell'}, cg);
+        c._r = E('rect', {x: 1.5, y: 1.5, width: BASE - 3, height: BASE - 3, rx: 5}, c);
+        c._t = E('text', {x: BASE / 2, y: BASE / 2 + 4.6}, c);
+        const show = ev => { if (!c._info) return; const b = figEl.getBoundingClientRect(), r = c.getBoundingClientRect(); tip(c._info, r.left - b.left + r.width / 2, r.top - b.top); };
+        c.addEventListener('pointerenter', show); c.addEventListener('click', show);
+        c.addEventListener('pointerleave', () => tip(''));
+        g._cells.push(c);
+      }
+      (n.rl || []).forEach(() => g._rl.push(E('text', {class: 'rl'}, g)));
+      (n.cl || []).forEach(() => g._cl.push(E('text', {class: 'cl'}, g)));
+      g._lab = E('text', {class: 'ml'}, g); g._shp = E('text', {class: 'ms'}, g);
+      (n.boxes || []).forEach(() => g._bx.push(E('rect', {class: 'hb', rx: 6}, g)));
+    }
+    const cs = n.cs, s = cs / BASE, dec = n.dec == null ? 2 : n.dec;
+    const num = n.num != null ? n.num : cs >= 37;
+    const vmax = n.vmax || Math.max(1e-6, ...data.flat().filter(v => v != null).map(Math.abs));
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+      const c = g._cells[i * cols + j];
+      const p = n.pos ? n.pos(i, j) : [j, i];
+      const op = n.op ? n.op(i, j) : 1;
+      if (c._live !== !!n.live) { c._live = !!n.live; c.style.transition = n.live ? 'opacity .35s' : ''; }
+      setT(c, p[0] * cs, p[1] * cs, s); setO(c, op);
+      if (op > 0.05) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0] + 1); y1 = Math.max(y1, p[1] + 1); }
+      const shown = n.vis ? n.vis(i, j) : (n.reveal == null || i * cols + j < n.reveal);
+      const masked = n.mask && n.mask(i, j);
+      const v = data[i][j];
+      let f, tc, txt = '';
+      if (masked) { f = 'url(#hatch)'; tc = pal().ink2; txt = '−∞'; }
+      else if (!shown || v == null) { f = pal().base; tc = pal().ink2; txt = ''; }
+      else { const h = heat(n.kind || 'x', v, vmax); f = h.f; tc = h.tc; txt = fmt(v, dec); }
+      setA(c._r, 'fill', f);
+      setA(c._r, 'stroke', !shown && !masked ? pal().line : 'none');
+      setA(c._r, 'stroke-dasharray', !shown && !masked ? '3 3' : 'none');
+      c._t.textContent !== txt && (c._t.textContent = txt);
+      setA(c._t, 'fill', tc); setO(c._t, num || masked ? 1 : 0);
+      c._info = masked ? `${n.name || ''}[${i},${j}] = −∞（被遮住）` : (shown && v != null ? `${n.name || ''}[${i},${j}] = ${fmt(v, 3)}` : '');
+    }
+    if (x0 > x1) { x0 = 0; y0 = 0; x1 = cols; y1 = rows; }
+    const cx = (x0 + x1) / 2 * cs;
+    rich(g._lab, n.label || ''); rich(g._shp, n.shape || '');
+    const lb = n.lpos === 'bottom';
+    setT(g._lab, n.lx != null ? n.lx : cx, lb ? y1 * cs + 22 : y0 * cs - (n.cl ? 30 : 12));
+    setT(g._shp, n.lx != null ? n.lx : cx, lb ? y1 * cs + 42 : y1 * cs + 20);
+    (n.rl || []).forEach((t, i) => { const e = g._rl[i]; rich(e, t); setT(e, x0 * cs - 10, (y0 + i + 0.5) * cs + 5); setO(e, n.rlop ? n.rlop(i) : 1); });
+    (n.cl || []).forEach((t, j) => { const e = g._cl[j]; rich(e, t); setT(e, (x0 + j + 0.5) * cs, y0 * cs - 9); });
+    (n.boxes || []).forEach((b, k) => {
+      const e = g._bx[k]; if (!b) { setO(e, 0); return; }
+      setO(e, b.op == null ? 1 : b.op); setT(e, b.c * cs - 1, b.r * cs - 1);
+      setA(e, 'width', b.w * cs + 2); setA(e, 'height', b.h * cs + 2);
+      setA(e, 'class', 'hb' + (b.a ? ' a' : ''));
+    });
+  };
+  R.text = (g, n) => {
+    if (!g._e) { g.textContent = ''; g._e = E('text', null, g); }
+    setA(g._e, 'class', n.cls || 't-mid'); rich(g._e, n.s);
+    if (n.fill) setA(g._e, 'style', 'fill:' + color(n.fill)); else setA(g._e, 'style', '');
+  };
+  R.box = (g, n) => {
+    if (!g._r) {
+      g.textContent = ''; g._r = E('rect', null, g); g._l = E('text', null, g); g._s = E('text', null, g);
+    }
+    setA(g, 'class', 'nd bx' + (n.click ? ' clk' : ''));
+    setA(g._r, 'width', n.w); setA(g._r, 'height', n.h); setA(g._r, 'rx', n.rx == null ? 10 : n.rx);
+    const P = pal(), fc = n.fill ? color(n.fill) : P.bg;
+    const fill = n.tint != null ? rgb(mixA(hx(P.bg), hx(fc), n.tint)) : fc;
+    setA(g._r, 'fill', fill);
+    setA(g._r, 'stroke', n.stroke ? color(n.stroke) : P.line); setA(g._r, 'stroke-width', n.sw || 1.5);
+    setA(g._r, 'stroke-dasharray', n.dash ? '5 4' : 'none');
+    const tc = n.tc ? color(n.tc) : (n.tint == null && n.fill ? (lum(hx(fc)) > 0.55 ? P.dk : P.lt) : P.ink);
+    setA(g._l, 'class', n.lcls || 't-mid'); rich(g._l, n.label || '');
+    setA(g._l, 'x', n.w / 2); setA(g._l, 'y', n.sub ? n.h / 2 - 3 : n.h / 2 + 5); setA(g._l, 'style', 'fill:' + tc);
+    setA(g._s, 'class', 't-sm'); rich(g._s, n.sub || '');
+    setA(g._s, 'x', n.w / 2); setA(g._s, 'y', n.h / 2 + 15);
+    setA(g._s, 'style', 'fill:' + (n.tint == null && n.fill ? tc : P.ink2));
+  };
+  R.path = (g, n) => {
+    if (!g._p) { g.textContent = ''; g._p = E('path', null, g); }
+    setA(g._p, 'd', n.d); setA(g._p, 'class', n.cls || 'pth');
+    const P = pal();
+    setA(g._p, 'stroke', n.stroke ? color(n.stroke) : (n.cls && n.cls.includes('arr') ? '' : P.ink2));
+    if (n.sw != null) setA(g._p, 'stroke-width', n.sw);
+    if (n.fillc) setA(g._p, 'fill', color(n.fillc));
+    setA(g._p, 'stroke-dasharray', n.dash ? '5 5' : 'none');
+    setA(g._p, 'marker-end', n.mk ? `url(#mk-${n.mk})` : 'none');
+    setA(g._p, 'stroke-linecap', 'round');
+  };
+
+  function scene(list) {
+    const seen = new Set();
+    for (const n of list) {
+      if (!n) continue;
+      seen.add(n.k);
+      let g = map.get(n.k), fresh = false;
+      if (!g) {
+        fresh = true; g = E('g', {class: 'nd'}, root); g._type = n.t; map.set(n.k, g);
+      } else if (g._dying) { clearTimeout(g._dying); g._dying = 0; }
+      if (g._type !== n.t) { g.textContent = ''; g._type = n.t; g._sig = g._e = g._r = g._p = null; }
+      R[n.t](g, n);
+      if (n.t !== 'box') setA(g, 'class', 'nd' + (n.click ? ' clk' : ''));
+      g.onclick = n.click || null;
+      const x = n.x || 0, y = n.y || 0, o = n.o == null ? 1 : n.o;
+      if (fresh) {
+        const f = n.from || [x, y];
+        g.style.transition = 'none'; setT(g, f[0], f[1], n.s0); setO(g, 0);
+        g.getBoundingClientRect(); g.style.transition = '';
+      }
+      setT(g, x, y, n.sc); setO(g, o);
+    }
+    for (const [k, g] of map) if (!seen.has(k) && !g._dying) {
+      setO(g, 0);
+      g._dying = setTimeout(() => { g.remove(); map.delete(k); }, 480);
+    }
+  }
+
+  const reduced = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const ICON = {
+    prev: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    next: '<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    play: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>',
+    pause: '<svg viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/><rect x="13.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/></svg>',
+    redo: '<svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.1-5M19 4v4h-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+  };
+
+  function player(cfg) {
+    const $ = id => document.getElementById(id);
+    const fig = $('fig'), sv = $('svg'), ro = $('ro'), rng = $('rng'), cnt = $('cnt');
+    const bPrev = $('prev'), bPlay = $('play'), bNext = $('next'), list = $('steps');
+    mount(sv, $('tip'));
+    const steps = cfg.steps, N = steps.length;
+    let W = 0, L = null, i = 0, t = 1, playing = false, moved = 0, hold = 0, last = 0, raf = 0;
+    const state = cfg.state || {};
+    bPrev.innerHTML = ICON.prev; bNext.innerHTML = ICON.next;
+    rng.max = N - 1;
+    list.innerHTML = steps.map((s, k) => `<li><button type="button" data-k="${k}">${s.title}</button></li>`).join('');
+    list.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { stop(); go(+b.dataset.k); } });
+    function caption() {
+      const s = steps[i];
+      $('sn').textContent = `第 ${i + 1} 步 · 共 ${N} 步`;
+      $('st').innerHTML = s.title; $('sb').innerHTML = s.body || '';
+      $('sf').innerHTML = s.f || '';
+      $('ss').innerHTML = (s.shapes || []).map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
+      $('sc').innerHTML = s.code || '';
+      rng.value = i; rng.style.setProperty('--p', (N > 1 ? i / (N - 1) * 100 : 0) + '%');
+      cnt.textContent = `${i + 1} / ${N}`;
+      bPrev.disabled = i === 0;
+      list.querySelectorAll('button').forEach((b, k) => { if (k === i) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current'); });
+    }
+    function setPlay() { bPlay.innerHTML = playing ? ICON.pause : (i === N - 1 && t >= 1 ? ICON.redo : ICON.play); bPlay.setAttribute('aria-label', playing ? '暂停' : '播放'); }
+    function render() {
+      if (!L) return;
+      paintDefs();
+      const out = steps[i].draw(L, t, state) || [];
+      scene(Array.isArray(out) ? out : out.nodes);
+      const r = Array.isArray(out) ? (steps[i].ro || '') : (out.ro || '');
+      if (ro._h !== r) { ro._h = r; ro.innerHTML = r; }
+    }
+    function resize() {
+      const w = fig.clientWidth || 360; if (w === W && L) return; W = w;
+      L = cfg.layout(W); fig.style.height = L.H + 'px'; sv.setAttribute('viewBox', `0 0 ${W} ${L.H}`);
+      render();
+    }
+    function go(k) {
+      i = Math.max(0, Math.min(N - 1, k)); t = reduced() || !steps[i].dur ? 1 : 0;
+      moved = performance.now(); hold = 0; tip(''); caption(); render(); setPlay(); kick();
+    }
+    function stop() { playing = false; setPlay(); }
+    function loop(now) {
+      raf = 0; const dt = Math.min(64, now - (last || now)); last = now;
+      let more = false;
+      if (t < 1) {
+        more = true;
+        if (now - moved > 600) { t = Math.min(1, t + dt / steps[i].dur); render(); if (t >= 1) setPlay(); }
+      } else if (playing) {
+        more = true; hold += dt;
+        if (hold > (steps[i].hold || 2600)) { if (i < N - 1) go(i + 1); else stop(); }
+      }
+      if (more) kick();
+    }
+    function kick() { if (!raf) { last = 0; raf = requestAnimationFrame(loop); } }
+    bPrev.onclick = () => { stop(); go(i - 1); };
+    bNext.onclick = () => { stop(); if (i < N - 1) go(i + 1); };
+    bPlay.onclick = () => {
+      if (playing) { stop(); return; }
+      playing = true;
+      if (i === N - 1 && t >= 1) go(0); else { hold = t >= 1 ? 1e9 : 0; setPlay(); kick(); }
+    };
+    rng.oninput = () => { stop(); go(+rng.value); };
+    document.addEventListener('keydown', e => {
+      if (e.target.closest && e.target.closest('input,textarea,select')) return;
+      if (e.key === 'ArrowRight') { stop(); if (i < N - 1) go(i + 1); }
+      else if (e.key === 'ArrowLeft') { stop(); go(i - 1); }
+      else if (e.key === ' ' && !(e.target.closest && e.target.closest('button'))) { e.preventDefault(); bPlay.click(); }
+    });
+    const roObs = new ResizeObserver(() => resize()); roObs.observe(fig);
+    const thObs = new MutationObserver(() => render()); thObs.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+    if (window.matchMedia) { const mq = matchMedia('(prefers-color-scheme: dark)'); mq.addEventListener && mq.addEventListener('change', () => render()); }
+    resize(); go(0);
+    const api = {go, render, seek(k, tt) { i = k; t = tt; caption(); render(); }, get i() { return i; }, get t() { return t; }, state, steps, _L: () => L};
+    window.__vz = api; return api;
+  }
+  return {player, heat, fmt, pal, color, rich};
+})();
+/* helpers shared by pages */
+const RNG = seed => { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>> 0; let z = s; z = Math.imul(z ^ (z >>> 15), z | 1); z ^= z + Math.imul(z ^ (z >>> 7), z | 61); return ((z ^ (z >>> 14)) >>> 0) / 4294967296; }; };
+const gauss = r => { const u = Math.max(1e-9, r()), v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+const randM = (r, n, m, sd, dec = 2) => Array.from({length: n}, () => Array.from({length: m}, () => +(gauss(r) * sd).toFixed(dec)));
+const matmul = (A, B) => A.map(row => B[0].map((_, j) => row.reduce((s, a, k) => s + a * B[k][j], 0)));
+const T = A => A[0].map((_, j) => A.map(r => r[j]));
+const sub = (A, c0, c1) => A.map(r => r.slice(c0, c1));
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+const clamp01 = t => Math.max(0, Math.min(1, t));
+const seg = (t, a, b) => clamp01((t - a) / (b - a));
+const F = VZ.fmt;
+
+/* ---------- data: a toy LoRA on one 8×8 Linear, rank 2 ---------- */
+const D = 8, RK = 2;
+const rnd = RNG(20261129);
+const W0 = randM(rnd, D, D, 0.5);                 // pretrained weight W0 [out, in]
+const Am = randM(rnd, RK, D, 0.55);               // A [r, d]  (after training)
+const Bm = randM(rnd, D, RK, 0.55);               // B [d, r]  (after training)
+const NZ = randM(rnd, D, D, 0.1);
+const DWF = randM(rnd, D, D, 0.35);               // a dense, full-rank update (full fine-tuning)
+const A0 = randM(rnd, RK, D, 0.02);               // A at init: N(0, 0.02²)
+const B0 = Array.from({length: D}, () => Array(RK).fill(0));
+const XV = randM(rnd, 1, D, 1)[0];                // one input vector x
+const DW = matmul(Bm, Am);                        // ΔW = B·A, rank 2
+const OBS = DW.map((rw, i) => rw.map((v, j) => +(v + NZ[i][j]).toFixed(2)));   // a "measured" ΔW: low rank + noise
+const OUT = [0, 1].map(k => Bm.map(b => Am[k].map(a => b[k] * a)));            // the two outer products
+const WF = W0.map((rw, i) => rw.map((v, j) => v + DWF[i][j]));
+const WM = W0.map((rw, i) => rw.map((v, j) => v + DW[i][j]));                  // merged W' = W0 + BA
+const mv = (M, v) => M.map(rw => rw.reduce((s, a, j) => s + a * v[j], 0));
+const W0X = mv(W0, XV), ZV = mv(Am, XV), BAX = mv(Bm, ZV), HV = W0X.map((v, i) => v + BAX[i]);
+const ZERO8 = Array(D).fill(0), ZV0 = mv(A0, XV);
+function svals(M) {           // singular values via Jacobi on MᵀM
+  const n = M[0].length, A = matmul(T(M), M).map(r => r.slice());
+  for (let sw = 0; sw < 80; sw++) {
+    let off = 0;
+    for (let p = 0; p < n; p++) for (let q = p + 1; q < n; q++) {
+      const apq = A[p][q]; off += apq * apq; if (Math.abs(apq) < 1e-14) continue;
+      const th = (A[q][q] - A[p][p]) / (2 * apq), t = (th >= 0 ? 1 : -1) / (Math.abs(th) + Math.sqrt(th * th + 1)), c = 1 / Math.sqrt(t * t + 1), s = t * c;
+      for (let k = 0; k < n; k++) { const a = A[k][p], b = A[k][q]; A[k][p] = c * a - s * b; A[k][q] = s * a + c * b; }
+      for (let k = 0; k < n; k++) { const a = A[p][k], b = A[q][k]; A[p][k] = c * a - s * b; A[q][k] = s * a + c * b; }
+    }
+    if (off < 1e-20) break;
+  }
+  return A.map((r, i) => Math.sqrt(Math.max(0, r[i]))).sort((a, b) => b - a);
+}
+const SV = svals(OBS), SE = SV.map(s => s * s), SET = SE.reduce((a, b) => a + b, 0);
+const CUM = SE.map((_, k) => SE.slice(0, k + 1).reduce((a, b) => a + b, 0) / SET);
+const vec = (v, d = 2) => '[' + v.map(x => F(x, d)).join(', ') + ']';
+const pct = x => Math.round(x * 100) + '%';
+const num = n => n.toLocaleString('en-US');
+function tintC(k, a) {
+  const P = VZ.pal(), h = s => [1, 3, 5].map(i => parseInt(s.slice(i, i + 2), 16));
+  const b = h(P.bg), c = h(VZ.color(k));
+  return `rgb(${b.map((v, i) => Math.round(v + (c[i] - v) * a)).join(',')})`;
+}
+const f2 = p => p[0].toFixed(1) + ' ' + p[1].toFixed(1);
+
+/* ---------- layout ---------- */
+function layout(W) {
+  const nar = W < 640;
+  const H = nar ? Math.round(Math.max(520, Math.min(620, W * 1.45))) : Math.round(Math.max(470, Math.min(590, W * 0.62)));
+  return {W, H, nar, padX: nar ? 10 : 24};
+}
+
+/* B [8,2] on the left, A [2,8] on top, product [8,8] bottom-right */
+function prodGeo(L) {
+  const gap = L.nar ? 10 : 18, left = L.nar ? 34 : 70, right = L.nar ? 12 : 70, top = 36, bot = L.nar ? 150 : 70;
+  const cs = Math.min(52, (L.W - 2 * L.padX - left - right - gap) / 10, (L.H - top - bot - gap) / 10);
+  const tw = left + 10 * cs + gap + right, ox = (L.W - tw) / 2 + left;
+  const oy = top + (L.nar ? 0 : Math.max(0, (L.H - top - bot - gap - 10 * cs) / 2));
+  return {cs, gap, B: {x: ox, y: oy + 2 * cs + gap}, A: {x: ox + 2 * cs + gap, y: oy}, P: {x: ox + 2 * cs + gap, y: oy + 2 * cs + gap}, Q: {x: ox - left, y: oy, w: left + 2 * cs, h: 2 * cs}};
+}
+function prodScene(L, t, o) {
+  const g = prodGeo(L), cs = g.cs, total = 64, rev = t >= 1 ? total : Math.floor(t * total), idx = Math.min(63, rev), i = idx >> 3, j = idx & 7, on = t < 1 && o.sweep;
+  const nodes = [
+    {t: 'mat', k: 'B', x: g.B.x, y: g.B.y, data: o.B, cs, kind: 'v', name: 'B', label: '', shape: '', vmax: o.vB, boxes: [on ? {r: i, c: 0, h: 1, w: 2} : null]},
+    {t: 'mat', k: 'A', x: g.A.x, y: g.A.y, data: o.A, cs, kind: 'k', name: 'A', label: '', shape: '', vmax: o.vA, boxes: [on ? {r: 0, c: j, h: 2, w: 1} : null]},
+    {t: 'mat', k: 'P', x: g.P.x, y: g.P.y, data: o.P, cs, kind: 's', name: 'ΔW', label: o.lP, shape: '[8, 8]', lpos: 'bottom', vmax: o.vP, reveal: o.sweep ? rev : null,
+      boxes: [on ? {r: i, c: j, h: 1, w: 1, a: true} : null]},
+    {t: 'text', k: 'lB', x: g.B.x + cs, y: g.B.y - 12, s: 'B', cls: 't-big sm t-c'},
+    {t: 'text', k: 'sB', x: g.B.x + cs, y: g.B.y + 8 * cs + 20, s: L.nar ? '' : '[8, 2]', cls: 't-sm t-c'},
+    {t: 'text', k: 'lA', x: g.A.x + 8 * cs + 10, y: g.A.y + cs - 2, s: 'A', cls: 't-big sm', o: L.nar ? 0 : 1},
+    {t: 'text', k: 'sA', x: g.A.x + 8 * cs + 10, y: g.A.y + cs + 17, s: '[2, 8]', cls: 't-sm', o: L.nar ? 0 : 1}
+  ];
+  if (L.nar) {
+    nodes.push({t: 'text', k: 'lAn', x: g.A.x + 4 * cs, y: g.A.y - 12, s: 'A  [2, 8]', cls: 't-big sm t-c'});
+    nodes.push({t: 'text', k: 'fx', x: L.W / 2, y: g.P.y + 8 * cs + 74, s: o.f1, cls: 't-big sm t-c'});
+    if (o.f2) nodes.push({t: 'text', k: 'fx2', x: L.W / 2, y: g.P.y + 8 * cs + 100, s: o.f2, cls: 't-sm t-c'});
+  } else {
+    nodes.push({t: 'text', k: 'fx', x: g.Q.x + 4, y: g.Q.y + 30, s: o.f1, cls: 't-big'});
+    if (o.f2) nodes.push({t: 'text', k: 'fx2', x: g.Q.x + 4, y: g.Q.y + 54, s: o.f2, cls: 't-sm'});
+  }
+  return {nodes, i, j, on};
+}
+
+/* ---------- the two-branch LoRA diagram (flow: bottom→top on wide, left→right on phones) ---------- */
+function bgeo(L) {
+  const nar = L.nar, g = nar ? 44 : 60;
+  let cs, s1, s2, s3, s4, Pd, gz;
+  if (nar) { cs = Math.min(24, (L.H - 100 - g) / 16); s1 = 20; s2 = 12; s3 = 16; Pd = 24; s4 = 14; gz = 8; }
+  else { cs = Math.min(40, (L.W - 2 * L.padX - 180 - g) / 16); s1 = 40; s2 = 22; s3 = 36; Pd = 30; s4 = 26; gz = 12; }
+  const ulen = nar ? L.W - 2 * L.padX : L.H - 70;
+  const Lb = ulen - (3 * cs + s1 + s2 + s3 + Pd + s4), tl = (Lb - cs - 2 * gz) / 2, off = 4 * cs + g / 2;
+  const u = {x: 0, b0: cs + s1}; u.b1 = u.b0 + Lb; u.a1 = u.b0 + tl; u.z = u.a1 + gz; u.bb = u.z + cs + gz; u.o = u.b1 + s2; u.p = u.o + cs + s3; u.h = u.p + Pd + s4;
+  const cx = L.W / 2, y0 = L.H - 34, x0 = L.padX, cy = L.H / 2 + 2;
+  const S = (uu, v) => nar ? [x0 + uu, cy + v] : [cx + v, y0 - uu];
+  const R = (ua, ub, va, vb) => nar ? {x: x0 + ua, y: cy + va, w: ub - ua, h: vb - va} : {x: cx + va, y: y0 - ub, w: vb - va, h: ub - ua};
+  const dS = dv => nar ? [0, dv] : [dv, 0];
+  return {nar, cs, off, u, S, R, Pd, tl, g, dS};
+}
+function vecN(G, k, v, ua, vc, kind, ex) {
+  const n = v.length, cs = G.cs, r = G.R(ua, ua + cs, vc - n * cs / 2, vc + n * cs / 2);
+  return Object.assign({t: 'mat', k, x: r.x, y: r.y, data: G.nar ? v.map(a => [a]) : [v], cs, kind, name: ex && ex.name || k, label: '', shape: '', vmax: 2.6, live: true}, ex || {});
+}
+function vlab(G, k, s, ua, vc, n, side, o, cls) {
+  const cs = G.cs, va = vc - n * cs / 2, vb = vc + n * cs / 2;
+  if (G.nar) {
+    const X = G.S(ua + cs / 2, 0)[0], Y = side < 0 ? G.S(0, va)[1] - 10 : G.S(0, vb)[1] + 22;
+    return {t: 'text', k, x: X, y: Y, s, cls: (cls || 't-big sm') + ' t-c', o};
+  }
+  const Y = G.S(ua + cs / 2, 0)[1] + 6;
+  return side < 0 ? {t: 'text', k, x: G.S(0, va)[0] - 12, y: Y, s, cls: (cls || 't-big sm') + ' t-e', o} : {t: 'text', k, x: G.S(0, vb)[0] + 12, y: Y, s, cls: cls || 't-big sm', o};
+}
+function trap(G, ua, ub, wa, wb, vc) {
+  const p = [G.S(ua, vc - wa / 2), G.S(ua, vc + wa / 2), G.S(ub, vc + wb / 2), G.S(ub, vc - wb / 2)];
+  return 'M' + p.map(f2).join('L') + 'Z';
+}
+function curve(G, u1, v1, u2, v2) {
+  const um = (u1 + u2) / 2;
+  return `M${f2(G.S(u1, v1))}C${f2(G.S(um, v1))} ${f2(G.S(um, v2))} ${f2(G.S(u2, v2))}`;
+}
+/* o: {ph (0..4 forward progress), grad (0..1), merge (0|1|2), init, frozen} */
+function branch(L, o) {
+  const G = bgeo(L), cs = G.cs, u = G.u, off = G.off, nodes = [], ph = o.ph == null ? 4 : o.ph;
+  const mg = o.merge || 0, shift = mg >= 1 ? G.dS(-2 * off) : [0, 0], lo = mg >= 2 ? 0 : (mg === 1 ? .45 : 1), lt1 = mg >= 1 ? 0 : 1;
+  const fwdO = o.grad != null ? .28 : 1;
+  const bVals = o.init ? ZERO8 : BAX, zVals = o.init ? ZV0 : ZV, hVals = o.init ? W0X : HV;
+  // input
+  nodes.push(vecN(G, 'vx', XV, u.x, 0, 'x', {name: 'x'}), vlab(G, 'lx', 'x', u.x, 0, D, -1));
+  // main path W0
+  const wb = G.R(u.b0, u.b1, -off - 4 * cs, -off + 4 * cs);
+  nodes.push({t: 'box', k: 'W0', x: wb.x, y: wb.y, w: wb.w, h: wb.h, rx: 12, fill: mg >= 2 ? 's' : 'x', tint: mg >= 2 ? .14 : .09, stroke: mg >= 2 ? 's' : 'x', sw: 1.5, dash: o.grad != null,
+    label: mg >= 2 ? 'W′ = W_{0} + BA' : (mg === 1 ? '' : 'W_{0}'), lcls: G.nar && mg >= 2 ? 't-big sm' : 't-big', sub: o.grad != null ? '冻结 · 无梯度' : (mg >= 2 ? '一个普通 Linear' : (mg === 1 ? '' : '冻结的预训练权重')), tc: 'ink'});
+  // LoRA path
+  const lt = 'k', lb = 'v', gOn = o.grad != null;
+  const aD = trap(G, u.b0, u.a1, 8 * cs, 2 * cs, off), bD = trap(G, u.bb, u.b1, 2 * cs, 8 * cs, off);
+  nodes.push({t: 'path', k: 'trA', d: aD, cls: 'tz', fillc: tintC(lt, gOn && o.grad > .75 ? .3 : .16), stroke: lt, sw: gOn && o.grad > .75 ? 2.6 : 1.5, x: shift[0], y: shift[1], o: lo});
+  nodes.push({t: 'path', k: 'trB', d: bD, cls: 'tz', fillc: tintC(lb, gOn && o.grad > .5 ? .3 : .16), stroke: lb, sw: gOn && o.grad > .5 ? 2.6 : 1.5, x: shift[0], y: shift[1], o: lo});
+  const ca = G.S((u.b0 + u.a1) / 2 - G.tl * .08, off), cb = G.S((u.bb + u.b1) / 2 + G.tl * .08, off);
+  const subA = gOn ? (o.grad > .75 ? '∂L/∂A = 0' : '') : (o.init ? 'N(0, 0.02²)' : 'r × d'), subB = gOn ? (o.grad > .5 ? '∂L/∂B ≠ 0' : '') : (o.init ? '全 0' : 'd × r');
+  nodes.push({t: 'text', k: 'tA', x: ca[0] + shift[0], y: ca[1] + shift[1] - (G.nar ? 2 : 0), s: 'A', cls: 't-big t-c', o: lt1});
+  nodes.push({t: 'text', k: 'tA2', x: ca[0] + shift[0], y: ca[1] + shift[1] + 20, s: subA, cls: 't-sm t-c', o: lt1});
+  nodes.push({t: 'text', k: 'tB', x: cb[0] + shift[0], y: cb[1] + shift[1] - (G.nar ? 2 : 0), s: 'B', cls: 't-big t-c', o: lt1});
+  nodes.push({t: 'text', k: 'tB2', x: cb[0] + shift[0], y: cb[1] + shift[1] + 20, s: subB, cls: 't-sm t-c', o: lt1});
+  const zn = vecN(G, 'vz', zVals, u.z, off, 'k', {name: 'z', vis: () => ph >= 2, vmax: o.init ? .2 : 2.6});
+  zn.x += shift[0]; zn.y += shift[1]; zn.o = lt1; nodes.push(zn);
+  const zl = vlab(G, 'lz', 'z', u.z, off, RK, 1, lt1); zl.x += shift[0]; zl.y += shift[1]; nodes.push(zl);
+  // outputs
+  const mainOut = mg >= 2 ? HV : W0X;
+  nodes.push(vecN(G, 'vwx', mainOut, u.o, -off, 'x', {name: mg >= 2 ? 'W′x' : 'W₀x', vis: () => ph >= 2}),
+    vlab(G, 'lwx', mg >= 2 ? 'W′x' : 'W_{0}x', u.o, -off, D, -1));
+  const bx = vecN(G, 'vbx', bVals, u.o, off, 's', {name: 'BAx', vis: () => ph >= 3});
+  bx.o = lt1; nodes.push(bx, vlab(G, 'lbx', '(α/r)·BAx', u.o, off, D, 1, lt1));
+  const pl = G.R(u.p, u.p + G.Pd, -G.Pd / 2, G.Pd / 2);
+  nodes.push({t: 'box', k: 'plus', x: pl.x, y: pl.y, w: pl.w, h: pl.h, rx: G.Pd / 2, label: '+', lcls: 't-ttl', fill: 'o', tint: ph >= 4 && !gOn ? .35 : .08, stroke: 'o', o: lt1});
+  nodes.push(vecN(G, 'vh', hVals, u.h, 0, 'o', {name: 'h', vis: () => ph >= 4}), vlab(G, 'lh', 'h', u.h, 0, D, -1));
+  // forward arrows
+  const fa = (k, d, on, extra) => nodes.push(Object.assign({t: 'path', k, d, cls: 'arr', mk: 'ink2', o: (on ? 1 : .25) * fwdO}, extra || {}));
+  fa('a1', curve(G, cs + 2, -2 * cs, u.b0 - 5, -off), ph >= 1);
+  fa('a2', curve(G, cs + 2, 2 * cs, u.b0 - 5, off), ph >= 1, {o: (ph >= 1 ? 1 : .25) * fwdO * lt1});
+  fa('a3', curve(G, u.b1 + 2, -off, u.o - 5, -off), ph >= 2);
+  fa('a4', curve(G, u.b1 + 2, off, u.o - 5, off), ph >= 3, {o: (ph >= 3 ? 1 : .25) * fwdO * lt1});
+  if (mg >= 1) fa('a5', curve(G, u.o + cs + 2, -off, u.h - 5, -2 * cs), true);
+  else fa('a5', curve(G, u.o + cs + 2, -off, u.p - 4, 0), ph >= 4);
+  fa('a6', curve(G, u.o + cs + 2, off, u.p - 4, 0), ph >= 4, {o: (ph >= 4 ? 1 : .25) * fwdO * lt1});
+  fa('a7', `M${f2(G.S(u.p + G.Pd + 2, 0))}L${f2(G.S(u.h - 5, 0))}`, ph >= 4, {o: (ph >= 4 ? 1 : .25) * fwdO * lt1});
+  // gradient arrows (backward)
+  if (gOn) {
+    const gr = o.grad, ga = (k, d, a) => nodes.push({t: 'path', k, d, cls: 'pth', stroke: 'accent', sw: 2.6, mk: 'accent', o: a});
+    ga('g1', `M${f2(G.S(u.h - 3, 0))}L${f2(G.S(u.p + G.Pd + 5, 0))}`, seg(gr, 0, .2) > 0 ? 1 : 0);
+    ga('g2', curve(G, u.p - 2, 0, u.o + cs + 6, off), gr >= .25 ? 1 : 0);
+    ga('g3', curve(G, u.o - 3, off, u.b1 + 5, off), gr >= .5 ? 1 : 0);
+    ga('g4', curve(G, u.p - 2, 0, u.o + cs + 6, -off), gr >= .25 ? .9 : 0);
+    nodes.push({t: 'path', k: 'g5', d: curve(G, u.o - 3, -off, u.b1 + 5, -off), cls: 'pth', stroke: 'ink2', sw: 1.6, dash: true, o: gr >= .5 ? .8 : 0});
+    const xg = G.S(u.h + cs / 2, 0);
+    ga('g6', `M${f2(G.S(u.bb - 2, off))}L${f2(G.S(u.a1 + 5, off))}`, gr >= .75 ? .5 : 0);
+    nodes.push({t: 'text', k: 'gl', x: G.nar ? L.W - L.padX : xg[0] + 4 * cs + 12, y: G.nar ? xg[1] + 4 * cs + 22 : xg[1] + 6, s: 'g = ∂L/∂h', cls: G.nar ? 't-sm t-e' : 't-sm', fill: 'accent', o: gr > .02 ? 1 : 0});
+  }
+  return {nodes, G};
+}
+
+/* horizontal bar rows: [{label, sub, val, max, tone, vtxt}] */
+function hbars(L, k, rows, x, y, w, rowH, t, o) {
+  const nodes = [], lw = o.lw, bw = w - lw - (o.vw || 56);
+  rows.forEach((r, i) => {
+    const yy = y + i * rowH, e = ease(seg(t, i * .08, i * .08 + .5));
+    nodes.push({t: 'text', k: `${k}l${i}`, x: x + lw - 10, y: yy + (r.sub ? 15 : 22), s: r.label, cls: 't-mid t-e'});
+    if (r.sub) nodes.push({t: 'text', k: `${k}s${i}`, x: x + lw - 10, y: yy + 33, s: r.sub, cls: 't-sm t-e'});
+    nodes.push({t: 'box', k: `${k}t${i}`, x: x + lw, y: yy + 8, w: bw, h: 22, rx: 5, fill: 'line', tint: .25, stroke: 'line', sw: 1});
+    const bwid = Math.max(3, bw * Math.min(1, r.val / r.max) * e);
+    nodes.push({t: 'box', k: `${k}b${i}`, x: x + lw, y: yy + 8, w: bwid, h: 22, rx: 5, fill: r.tone || 'accent', tint: r.tint || .75, stroke: r.tone || 'accent', sw: 1});
+    nodes.push({t: 'text', k: `${k}v${i}`, x: x + lw + bwid + 8, y: yy + 24, s: r.vtxt, cls: 't-mid', o: e > .6 ? 1 : 0});
+  });
+  return nodes;
+}
+
+/* ---------- steps ---------- */
+const steps = [
+{title: '全参微调：整块 W 都要更新', dur: 4200, hold: 2000,
+ body: '<p>先看不用 LoRA 时怎么微调：在预训练权重 <b>W</b> 上加一个更新量 <span class="s">ΔW</span>。反向传播给 W 的<b>每一个</b>元素都算梯度，优化器把它们全部改一遍，64 个数都在动。</p><p>真实 MiniMind 的一个 <b>q_proj</b> 是 768×768 = <b>589,824</b> 个参数。每个可训练参数还要额外存 fp32 主权重、梯度和 AdamW 的 m、v，约 <b>16 字节</b>。64M 的模型全参微调，光这部分就 ≈ 1 GB；7B 模型就要 ≈ 112 GB。</p>',
+ f: 'W ← W + ΔW，&nbsp;ΔW ∈ ℝ<sup>d×d</sup>',
+ shapes: [['W', '[8, 8]（官方 q_proj [768, 768]）'], ['ΔW', '[8, 8]，64 个数各自独立']],
+ code: '<span class="c"># 教程 4.2 的 train()：全参微调的分支</span>\nif rank is None:\n    params = list(model.parameters())   <span class="c"># 所有参数都训练</span>\noptimizer = torch.optim.AdamW(params, lr=lr)',
+ draw(L, t) {
+  const total = 64, rev = t >= 1 ? total : Math.floor(t * total), idx = Math.min(63, rev), i = idx >> 3, j = idx & 7, on = t < 1;
+  const Wc = W0.map((rw, a) => rw.map((v, b) => a * 8 + b < rev ? WF[a][b] : v));
+  let cs, p1, p2;
+  if (!L.nar) {
+    cs = Math.min(46, (L.W - 2 * L.padX - 110) / 16, (L.H - 130) / 8);
+    const tw = 16 * cs + 110, ox = (L.W - tw) / 2, oy = (L.H - 8 * cs) / 2 - 8;
+    p1 = {x: ox, y: oy}; p2 = {x: ox + 8 * cs + 110, y: oy};
+  } else {
+    cs = Math.min(40, (L.W - 2 * L.padX) / 8, (L.H - 170) / 16);
+    const ox = (L.W - 8 * cs) / 2; p1 = {x: ox, y: 40}; p2 = {x: ox, y: 40 + 8 * cs + 92};
+  }
+  const nodes = [
+    {t: 'mat', k: 'DWF', x: p1.x, y: p1.y, data: DWF, cs, kind: 's', name: 'ΔW', label: 'ΔW（梯度给出的更新）', shape: '[8, 8]  rank = 8', reveal: rev, boxes: [on ? {r: i, c: j, h: 1, w: 1, a: true} : null]},
+    {t: 'mat', k: 'W', x: p2.x, y: p2.y, data: Wc, cs, kind: 'x', name: 'W', label: 'W ← W + ΔW', shape: '[8, 8]', vmax: 1.6, boxes: [on ? {r: i, c: j, h: 1, w: 1, a: true} : null]}];
+  if (!L.nar) nodes.push({t: 'path', k: 'ar', d: `M${p1.x + 8 * cs + 18} ${p1.y + 4 * cs}L${p2.x - 18} ${p1.y + 4 * cs}`, cls: 'arr', mk: 'ink2'},
+    {t: 'text', k: 'art', x: (p1.x + 8 * cs + p2.x) / 2, y: p1.y + 4 * cs - 12, s: '加到 W 上', cls: 't-sm t-c'});
+  else nodes.push({t: 'path', k: 'ar', d: `M${L.W / 2} ${p1.y + 8 * cs + 32}L${L.W / 2} ${p2.y - 30}`, cls: 'arr', mk: 'ink2'});
+  return {nodes, ro: `已更新 <b>${Math.min(rev, 64)}</b> / 64 个参数。真实 q_proj 有 <b>589,824</b> 个，每一个都要梯度 + Adam 状态。`};
+ }},
+{title: '假设：ΔW 其实是低秩的', dur: 2600, hold: 2600,
+ body: '<p>LoRA（Hu et al., 2021）的核心假设：微调只是在预训练模型上做<b>幅度小、方向集中</b>的调整。ΔW 虽然是 d×d，信息却只集中在少数几个方向上，也就是<b>秩很低</b>。</p><p>检验方法是对 ΔW 做 SVD，看奇异值 σ 衰减多快。右边是一个玩具 ΔW 的 8 个奇异值：前 2 个就占了几乎全部能量（σ² 之和），后面只剩噪声。</p><p>教程 4.4 节对真实训练出的 ΔW 做了同样的事：玩具模型 q_proj 的 ΔW 是 128×128，<b>前 6 个奇异值</b>就占了 90% 的能量。</p>',
+ f: '能量占比(k) = Σ<sub>i≤k</sub> σ<sub>i</sub>² / Σ<sub>i</sub> σ<sub>i</sub>²',
+ shapes: [['ΔW', '[8, 8]'], ['σ', '8 个奇异值，从大到小']],
+ code: 'S = torch.linalg.svdvals((w1[key] - w0[key]).float())\ne = S.pow(2).cumsum(0) / S.pow(2).sum()   <span class="c"># 累计能量</span>\n<span class="c"># 教程输出：达到 90% 能量需要的秩 = 6 / 128</span>',
+ draw(L, t) {
+  const nodes = [];
+  let cs, mx, my, cx0, cy0, cw, ch;
+  if (!L.nar) {
+    cs = Math.min(42, (L.W - 2 * L.padX - 420) / 8, (L.H - 140) / 8);
+    const tw = 8 * cs + 60 + 380; mx = (L.W - tw) / 2; my = (L.H - 8 * cs) / 2 - 6;
+    cx0 = mx + 8 * cs + 80; cw = 360; cy0 = my + 8 * cs - 6; ch = 8 * cs - 70;
+  } else {
+    cs = Math.min(30, (L.W - 2 * L.padX) / 8, (L.H - 320) / 8);
+    mx = (L.W - 8 * cs) / 2; my = 36; cx0 = L.padX + 8; cw = L.W - 2 * L.padX - 16; cy0 = L.H - 66; ch = L.H - 66 - (my + 8 * cs + 90);
+  }
+  nodes.push({t: 'mat', k: 'OBS', x: mx, y: my, data: OBS, cs, kind: 's', name: 'ΔW', label: 'ΔW（某次微调的更新）', shape: '[8, 8]'});
+  const bw = cw / 8, e = ease(t);
+  nodes.push({t: 'path', k: 'ax', d: `M${cx0} ${cy0}L${cx0 + cw} ${cy0}`, cls: 'pth', stroke: 'line', sw: 1.5});
+  SV.forEach((s, k) => {
+    const hgt = Math.max(2, ch * s / SV[0] * e), x = cx0 + k * bw + bw * .18;
+    nodes.push({t: 'box', k: 'sv' + k, x, y: cy0 - hgt, w: bw * .64, h: hgt, rx: 4, fill: k < 2 ? 'accent' : 'ink2', tint: k < 2 ? .8 : .3, stroke: k < 2 ? 'accent' : 'ink2', sw: 1});
+    nodes.push({t: 'text', k: 'svl' + k, x: x + bw * .32, y: cy0 + 22, s: `σ_{${k + 1}}`, cls: 't-mid t-c'});
+    nodes.push({t: 'text', k: 'svv' + k, x: x + bw * .32, y: cy0 - hgt - 8, s: SV[k] >= 1 ? SV[k].toFixed(1) : SV[k].toFixed(2), cls: 't-sm t-c', o: seg(t, .6, 1)});
+  });
+  nodes.push({t: 'text', k: 'cap', x: cx0 + cw / 2, y: cy0 - ch - 34, s: `前 2 个奇异值占 ${(CUM[1] * 100).toFixed(1)}% 能量`, cls: 't-mid t-c', fill: 'accent', o: seg(t, .7, 1)});
+  return {nodes, ro: `奇异值：${SV.map(s => s.toFixed(2)).join('、')}。累计能量：k=1 → ${pct(CUM[0])}，k=2 → <b>${(CUM[1] * 100).toFixed(1)}%</b>，k=3 → ${(CUM[2] * 100).toFixed(1)}%。用秩 2 近似几乎不丢信息。`};
+ }},
+{title: 'ΔW = B · A：两个瘦矩阵相乘', dur: 7000, hold: 2000,
+ body: '<p>既然 ΔW 的秩很低，就不去学 d×d 个数，改学两个小矩阵：<span class="k">A</span> 形状 r×d，把 d 维压到 r 维；<span class="v">B</span> 形状 d×r，再升回 d 维。用乘积 <span class="s">B·A</span> 代替 ΔW。</p><p>这里 d = 8、r = 2。看动画：ΔW 的 (i, j) 格 = B 的第 i 行 · A 的第 j 列，<b>只有 r = 2 项</b>相加。不管 d 多大，乘出来的矩阵秩最多是 r。</p><p>参数量从 d² 变成 2dr：这里 64 → 32；d = 768、r = 16 时 589,824 → 24,576，只剩 <b>4.2%</b>。</p>',
+ f: 'ΔW<sub>ij</sub> = Σ<sub>k=1</sub><sup>r</sup> B<sub>ik</sub> A<sub>kj</sub>',
+ shapes: [['A', '[r, d] = [2, 8]，即 nn.Linear(d, r).weight'], ['B', '[d, r] = [8, 2]，即 nn.Linear(r, d).weight'], ['ΔW = BA', '[8, 8]，rank ≤ 2']],
+ code: 'self.A = nn.Linear(in_features, rank, bias=False)   <span class="c"># 降维</span>\nself.B = nn.Linear(rank, out_features, bias=False)  <span class="c"># 升维</span>',
+ draw(L, t) {
+  const s = prodScene(L, t, {A: Am, B: Bm, P: DW, vA: 1.6, vB: 2, vP: 2.6, sweep: true, lP: 'ΔW', f1: 'ΔW = B · A', f2: '每格只有 r = 2 项乘加'});
+  const b = Bm[s.i], a = [Am[0][s.j], Am[1][s.j]];
+  return {nodes: s.nodes, ro: `ΔW[${s.i}, ${s.j}] = B[${s.i}, :] · A[:, ${s.j}] = ${F(b[0])}×${a[0] < 0 ? '(' + F(a[0]) + ')' : F(a[0])} + ${F(b[1])}×${a[1] < 0 ? '(' + F(a[1]) + ')' : F(a[1])} = <b>${F(DW[s.i][s.j])}</b>　（参数：A 16 个 + B 16 个 = 32，ΔW 本身 64 个）`};
+ }},
+{title: '秩 2 = 两张「格子布」叠加', dur: 2400, hold: 2800,
+ body: '<p>换个角度看矩阵乘法：B·A 等于 <b>r 个外积之和</b>。B 的第 k 列（竖条）乘 A 的第 k 行（横条），得到一张 8×8 矩阵：每一行都和横条成比例，每一列都和竖条成比例，像格子布，秩为 1。</p><p>ΔW 就是 2 张格子布叠加。所以 ΔW 的 64 个数并不自由：每一行都只是 A 两行的某种组合。<b>r 就是允许的独立方向个数</b>，r 越大，ΔW 能表达的更新越丰富。</p>',
+ f: 'BA = B<sub>:,1</sub> A<sub>1,:</sub> + B<sub>:,2</sub> A<sub>2,:</sub>',
+ shapes: [['B<sub>:,k</sub> A<sub>k,:</sub>', '[8, 1] × [1, 8] → [8, 8]，rank 1'], ['ΔW', '两者之和，rank 2']],
+ code: 'delta = lora.B.weight @ lora.A.weight   <span class="c"># [d, r] @ [r, d] → [d, d]</span>',
+ draw(L, t) {
+  const nodes = [], vm = 1.5, e2 = seg(t, .45, 1);
+  let cs1, cs2, P1, P2, PD, opx;
+  if (!L.nar) {
+    cs1 = Math.min(30, (L.W - 2 * L.padX - 110) / 26); cs2 = cs1;
+    const tw = 2 * 9 * cs1 + 8 * cs2 + 110, ox = (L.W - tw) / 2, oy = (L.H - 9 * cs1) / 2 + 4;
+    P1 = {x: ox + cs1, y: oy + cs1}; P2 = {x: ox + 9 * cs1 + 55 + cs1, y: oy + cs1}; PD = {x: ox + 18 * cs1 + 110, y: oy + cs1};
+    opx = [[ox + 9 * cs1 + 27, oy + 5 * cs1 + 8, '+'], [ox + 18 * cs1 + 82, oy + 5 * cs1 + 8, '=']];
+  } else {
+    cs1 = Math.min(19, (L.W - 2 * L.padX - 30) / 18); cs2 = Math.min(32, (L.W - 2 * L.padX) / 8, (L.H - 9 * cs1 - 150) / 8);
+    const tw = 18 * cs1 + 30, ox = (L.W - tw) / 2, oy = 40;
+    P1 = {x: ox + cs1, y: oy + cs1}; P2 = {x: ox + 9 * cs1 + 30 + cs1, y: oy + cs1}; PD = {x: (L.W - 8 * cs2) / 2, y: oy + 9 * cs1 + 74};
+    opx = [[ox + 9 * cs1 + 15, oy + 5 * cs1 + 8, '+'], [L.W / 2, oy + 9 * cs1 + 38, '=']];
+  }
+  [P1, P2].forEach((P, k) => {
+    const op = k === 0 ? 1 : .25 + .75 * e2;
+    nodes.push({t: 'mat', k: 'bc' + k, x: P.x - cs1 - 4, y: P.y, data: Bm.map(r => [r[k]]), cs: cs1, kind: 'v', name: `B[:, ${k}]`, label: '', shape: '', vmax: 2, op: () => op});
+    nodes.push({t: 'mat', k: 'ar' + k, x: P.x, y: P.y - cs1 - 4, data: [Am[k]], cs: cs1, kind: 'k', name: `A[${k}, :]`, label: '', shape: '', vmax: 1.6, op: () => op});
+    nodes.push({t: 'mat', k: 'op' + k, x: P.x, y: P.y, data: OUT[k], cs: cs1, kind: 's', name: `外积 ${k + 1}`, label: '', shape: `第 ${k + 1} 个外积 · rank 1`, vmax: vm, op: () => op});
+  });
+  opx.forEach(([x, y, s], k) => nodes.push({t: 'text', k: 'op_' + k, x, y, s, cls: 't-big t-c'}));
+  const Dm = DW.map((r, i) => r.map((v, j) => OUT[0][i][j] + e2 * OUT[1][i][j]));
+  nodes.push({t: 'mat', k: 'P', x: PD.x, y: PD.y, data: Dm, cs: cs2, kind: 's', name: 'ΔW', label: '', shape: e2 >= 1 ? 'ΔW = B·A · rank 2' : '', vmax: vm, live: true});
+  return {nodes, ro: `第 0 行：外积 1 给出 ${F(Bm[0][0])} × A[0, :]，外积 2 给出 ${F(Bm[0][1])} × A[1, :]；ΔW 第 0 行 = 两者相加 = ${vec(DW[0], 1)}`};
+ }},
+{title: '前向：主路 + 旁路，两路相加', dur: 5200, hold: 2600,
+ body: '<p>LoRA 不改 W₀，而是在它旁边<b>并联一条小路</b>。输入 x 同时走两条路：主路是冻结的原权重 W₀x；旁路先经 <span class="k">A</span> 压成 r 维的 z = Ax，再经 <span class="v">B</span> 升回 d 维，最后两路相加。</p><p>MiniMind 的实现很直接：给这个 Linear 挂一个 lora 子模块，再把它的 forward 换成 original(x) + lora(x)。旁路还乘缩放 α/r，MiniMind 默认 α = r，即乘 1。</p><p>代码里 x 是行向量，nn.Linear 算的是 x·Wᵀ，和图里的 Wx 是同一件事。</p>',
+ f: 'h = W<sub>0</sub>x + (α/r)·B(Ax)',
+ shapes: [['x', '[d] = [8]（官方 768）'], ['z = Ax', '[r] = [2]（官方 16）'], ['h', '[d] = [8]']],
+ code: 'def forward(self, x):                 <span class="c"># class LoRA</span>\n    return self.B(self.A(x)) * self.scaling\n\n<span class="c"># apply_lora 里：</span>\ndef forward_with_lora(x, layer1=original_forward, layer2=lora):\n    return layer1(x) + layer2(x)\nmodule.forward = forward_with_lora',
+ draw(L, t) {
+  const ph = t >= 1 ? 4 : Math.floor(t * 5.2);
+  const b = branch(L, {ph});
+  const ro = ['x = ' + vec(XV), 'x 同时送进两条路', `W₀x = ${vec(W0X)}；z = Ax = <b>${vec(ZV)}</b>（只有 2 维）`, `B z = ${vec(BAX)}`, `h = W₀x + BAx = <b>${vec(HV)}</b>`][Math.min(4, ph)];
+  return {nodes: b.nodes, ro};
+ }},
+{title: '初始化：B = 0，起点就是原模型', dur: 2400, hold: 2600,
+ body: '<p><span class="k">A</span> 用均值 0、标准差 0.02 的正态分布初始化，<span class="v">B</span> 全部置 0。于是一开始 ΔW = B·A = 0，旁路输出恒为 0，<b>挂上 LoRA 的模型和原模型逐位一致</b>，教程实测 logits 最大差异 0.0。</p><p>面试常问：为什么不让 A、B 都为 0？那样两个梯度都是 0（下一步看公式），永远学不动。一个随机、一个为 0，就同时满足「从原模型出发」和「有梯度」。反过来 A = 0、B 随机理论上也行，原论文选了 B = 0。</p>',
+ f: 'ΔW<sub>init</sub> = 0 · A = 0 &nbsp;⇒&nbsp; h = W<sub>0</sub>x',
+ shapes: [['A', '[2, 8] ~ N(0, 0.02²)'], ['B', '[8, 2] = 0']],
+ code: 'self.A.weight.data.normal_(mean=0.0, std=0.02)\nself.B.weight.data.zero_()',
+ draw(L, t) {
+  const P0 = Array.from({length: 8}, () => Array(8).fill(0));
+  const s = prodScene(L, t, {A: A0, B: B0, P: P0, vA: .05, vB: 1, vP: 1, sweep: true, lP: 'ΔW = 0', f1: 'B = 0 ⇒ ΔW = 0', f2: 'h = W₀x，与原模型完全相同'});
+  return {nodes: s.nodes, ro: `A 的数都很小（std 0.02），例如 A[0, :] = ${vec(A0[0])}。B 全是 0，所以 ΔW 的每一格都是 0。教程：「挂上 LoRA（B=0）后 logits 最大差异: 0.0」`};
+ }},
+{title: '反向：只有 A、B 拿到梯度', dur: 3600, hold: 3000,
+ body: '<p>训练时 W₀ 被冻结（requires_grad = False），反向传播的梯度 g = ∂L/∂h 只流进旁路，优化器也只拿 LoRA 参数。显存里只为这 2dr 个数存梯度和 Adam 状态。</p><p>看<b>第一步</b>：B = 0，所以 ∂L/∂A = Bᵀg xᵀ = 0，只有 B 在动；∂L/∂B = g(Ax)ᵀ 不为 0，因为 A 是随机的。B 一离开 0，A 的梯度也出现了，两者开始一起学。如果 A、B 都是 0，这两个梯度永远是 0。</p>',
+ f: '∂L/∂B = (α/r)·g (Ax)<sup>T</sup>， ∂L/∂A = (α/r)·B<sup>T</sup> g x<sup>T</sup>',
+ shapes: [['g = ∂L/∂h', '[d]'], ['∂L/∂B', '[d, r]'], ['∂L/∂A', '[r, d]，B = 0 时为 0']],
+ code: '<span class="c"># train_lora.py：按名字冻结</span>\nfor name, param in model.named_parameters():\n    param.requires_grad = \'lora\' in name\nlora_params = [p for n, p in model.named_parameters() if \'lora\' in n]\noptimizer = optim.AdamW(lora_params, lr=args.learning_rate)',
+ draw(L, t) {
+  const b = branch(L, {ph: 4, grad: t, init: true});
+  return {nodes: b.nodes, ro: '第 1 步：B = 0 ⇒ <b>∂L/∂A = 0</b>，A 不动；∂L/∂B = g·(Ax)ᵀ ≠ 0，B 先动。W₀ 没有梯度（虚线）。'};
+ }},
+{title: 'MiniMind 把 LoRA 挂在哪、省多少', dur: 2200, hold: 3200,
+ body: '<p>MiniMind 的 apply_lora 只挑 <b>in_features == out_features 的方阵</b>。每个 Block 里只有 q_proj 和 o_proj 是 768→768；k_proj、v_proj 因为 GQA 是 768→384，FFN 是 768↔2432，lm_head 是 768→6400，都不挂。</p><p>一个方阵挂 rank 16：2 × 768 × 16 = <b>24,576</b> 个参数，是 589,824 的 4.2%。8 层 × 2 个方阵，整个模型的 LoRA 只有 <b>0.393M</b>，占 64.31M 的 0.61%。可训练状态从 ≈ 1 GB 降到 ≈ 6 MB。</p>',
+ f: '参数量：d<sub>out</sub>·d<sub>in</sub> → r·(d<sub>in</sub> + d<sub>out</sub>)',
+ shapes: [['q_proj, o_proj', '768 → 768（挂 LoRA）'], ['k_proj, v_proj', '768 → 384（不挂）'], ['gate / up / down', '768 ↔ 2432（不挂）'], ['默认 rank', 'apply_lora(rank=16)，train_lora.py --lora_rank 16']],
+ code: 'for name, module in model.named_modules():\n    if isinstance(module, nn.Linear) and \\\n       module.in_features == module.out_features:   <span class="c"># 只挂方阵</span>\n        lora = LoRA(module.in_features, module.out_features, rank=rank)\n        setattr(module, "lora", lora)',
+ draw(L, t) {
+  const nodes = [];
+  const LIN = [['q_proj', '768 → 768', 1], ['k_proj', '768 → 384', 0], ['v_proj', '768 → 384', 0], ['o_proj', '768 → 768', 1], ['gate_proj', '768 → 2432', 0], ['up_proj', '768 → 2432', 0], ['down_proj', '2432 → 768', 0]];
+  let lx, ly, lw, bx, by, bwid, pit, bh, rh, by2;
+  const one = !L.nar && L.W < 860;
+  if (one) {
+    pit = 50; bh = 42; rh = 52; lw = 168; lx = L.padX + 6; bx = lx + lw + 40; bwid = L.W - L.padX - bx;
+    const top = Math.max(26, (L.H - 7 * pit - 30) / 2); ly = top + 30; by = ly + 20; by2 = by + 3 * rh + 56;
+  } else if (!L.nar) {
+    pit = 56; bh = 46; rh = 52; lw = Math.min(176, (L.W - 2 * L.padX - 470) / 2); lx = L.padX + 10; bx = lx + 2 * lw + 50; bwid = L.W - L.padX - bx;
+    const top = Math.max(30, (L.H - 360) / 2); ly = top + 34; by = top + 34; by2 = by + 3 * rh + 56;
+  } else {
+    pit = 48; bh = 42; rh = 38; lw = (L.W - 2 * L.padX - 12) / 2; lx = L.padX; bx = L.padX; bwid = L.W - 2 * L.padX;
+    ly = 62; by = ly + 4 * pit + 44; by2 = by + 3 * rh + 42;
+  }
+  nodes.push({t: 'text', k: 'h1', x: lx, y: ly - 34, s: '每层 Block 里的 Linear', cls: 't-ttl'});
+  if (!one) {
+    nodes.push({t: 'text', k: 'cA', x: lx + lw / 2, y: ly - 10, s: 'Attention', cls: 't-sm t-c'});
+    nodes.push({t: 'text', k: 'cF', x: lx + lw * 1.5 + 12, y: ly - 10, s: 'FFN', cls: 't-sm t-c'});
+  }
+  LIN.forEach(([nm, sh, ok], k) => {
+    const col = one ? 0 : (k < 4 ? 0 : 1), row = one ? k : (k < 4 ? k : k - 4), a = seg(t, k * .06, k * .06 + .3);
+    nodes.push({t: 'box', k: 'ln' + k, x: lx + col * (lw + 12), y: ly + row * pit, w: lw, h: bh, rx: 9, label: nm, sub: sh + (ok ? ' · 挂 LoRA' : ''), lcls: 't-mid',
+      fill: ok ? 'k' : 'x', tint: ok ? .1 + .12 * a : .04, stroke: ok ? 'k' : 'line', sw: ok ? 2 : 1.2, o: ok ? 1 : 1 - .5 * a});
+  });
+  nodes.push({t: 'text', k: 'h2', x: bx, y: by - 14, s: '一个 768×768 方阵的可训练参数', cls: 't-ttl'});
+  nodes.push(...hbars(L, 'pb', [
+    {label: '全参', val: 589824, max: 589824, vtxt: '589,824', tone: 'x', tint: .55},
+    {label: 'r = 16', val: 24576, max: 589824, vtxt: '24,576 · 4.2%', tone: 'k', tint: .8},
+    {label: 'r = 8', val: 12288, max: 589824, vtxt: '12,288 · 2.1%', tone: 'k', tint: .8}],
+    bx, by, bwid, rh, t, {lw: L.nar ? 64 : 76, vw: L.nar ? 116 : 130}));
+  nodes.push({t: 'text', k: 'h3', x: bx, y: by2 - 14, s: '整个模型（rank 16，8 层 × q、o）', cls: 't-ttl'});
+  nodes.push(...hbars(L, 'pm', [
+    {label: '全参', val: 64.31, max: 64.31, vtxt: '64.31M', tone: 'x', tint: .55},
+    {label: 'LoRA', val: .393, max: 64.31, vtxt: '0.393M · 0.61%', tone: 'k', tint: .8}],
+    bx, by2, bwid, rh, seg(t, .3, 1), {lw: L.nar ? 64 : 76, vw: L.nar ? 116 : 130}));
+  return {nodes, ro: '整模型（rank 16）：总参数 64.31M，LoRA 0.393M，占 0.61%（教程与 train_lora.py 打印的一致）。可训练状态 64M × 16 B ≈ 1 GB → 0.4M × 16 B ≈ 6 MB。'};
+ }},
+{title: 'rank 怎么选？α / r 是什么', dur: 2400, hold: 3200,
+ body: '<p>教程 4.2 节用 110 条减法对话，在只会加法的模型上训练。右边是减法正确率。<b>r = 1 不够</b>；r = 4 已经 84%，r = 16 反而 69%：小数据下收益很快饱和，几个百分点的差距里有不少随机性。</p><p><b>挂在哪些层比 rank 更重要</b>：同样 r = 4，挂到所有 Linear 后到 96%，参数只多了 1/4。</p><p>缩放 α/r：旁路输出乘 α/r，改 rank 时更新的量级不变，不用重调学习率。MiniMind 默认 lora_alpha = None，即 α = r，缩放就是 1。</p>',
+ f: 'scaling = α / r &nbsp;<span class="n">（MiniMind：α = r → 1）</span>',
+ shapes: [['r = 1 / 4 / 16', '只挂 q_proj、o_proj（官方）'], ['全部 Linear', '教程加的对照（除 lm_head）']],
+ code: 'scaling = (rank if lora_alpha is None else lora_alpha) / rank\nself.register_buffer("scaling", torch.tensor(scaling, dtype=torch.float32))',
+ draw(L, t) {
+  const rows = [
+    {label: 'r = 1', sub: '2,048 参数', val: .20, vtxt: '20%'},
+    {label: 'r = 4', sub: '8,192 参数', val: .84, vtxt: '84%'},
+    {label: 'r = 16', sub: '32,768 参数', val: .69, vtxt: '69%'},
+    {label: 'r = 4 全部 Linear', sub: '41,984 参数', val: .96, vtxt: '96%', tone: 'v'},
+    {label: '全参微调', sub: '1,705,344 参数', val: 1, vtxt: '100%', tone: 'x', tint: .55}].map(r => Object.assign({max: 1, tone: 'k', tint: .8}, r));
+  const x = L.padX + (L.nar ? 0 : 20), w = L.W - 2 * L.padX - (L.nar ? 0 : 40), rowH = L.nar ? 58 : 64, y0 = L.nar ? 70 : Math.max(70, (L.H - 5 * rowH) / 2 + 10);
+  const nodes = [{t: 'text', k: 'h', x: x, y: y0 - 26, s: '减法正确率（新任务）', cls: 't-ttl'}];
+  nodes.push(...hbars(L, 'rb', rows, x, y0, w, rowH, t, {lw: L.nar ? 136 : 200, vw: 56}));
+  return {nodes, ro: '面试答法：数据少、任务离预训练分布近 → 小 rank（4~16）够用；学全新领域知识 → 大 rank、挂更多层或全参。rank 过大在小数据上容易过拟合，也失去参数效率。'};
+ }},
+{title: '合并：W′ = W₀ + BA，推理零开销', dur: 3000, hold: 3000,
+ body: '<p>训练完，旁路就是一个固定的 d×d 矩阵 (α/r)·BA。把它直接加进主权重：W′ = W₀ + (α/r)·BA，再删掉旁路。结果是一个普通 Linear，<b>推理速度和原模型完全一样</b>。</p><p>看右边：合并后的单条路径算出的 W′x，和原来两路相加的 h 数值相同。教程实测「存 → 读 → 合并」前后 logits 最大差异 4.3×10⁻⁶，来自存盘转 fp16 的舍入。代价：合并后就不能按需切换 adapter 了。</p>',
+ f: 'W′ = W<sub>0</sub> + (α/r)·BA &nbsp;⇒&nbsp; W′x = W<sub>0</sub>x + (α/r)·BAx',
+ shapes: [['W′', '[d, d]，和 W₀ 同形状'], ['推理', '只剩一次矩阵乘']],
+ code: 'delta = (module.lora.B.weight.data.float() @ module.lora.A.weight.data.float()) \\\n        * module.lora.scaling.float()\nstate_dict[f\'{name}.weight\'] += delta.cpu()   <span class="c"># W = W0 + scaling · B @ A</span>',
+ draw(L, t) {
+  const mg = t < .3 ? 0 : (t < .62 ? 1 : 2);
+  const b = branch(L, {ph: 4, merge: mg});
+  return {nodes: b.nodes, ro: mg < 2 ? `合并前：h = W₀x + BAx = ${vec(HV)}` : `合并后：W′x = <b>${vec(HV)}</b>，与合并前一致`};
+ }},
+{title: '插拔 adapter：一个基座，多种技能', dur: 5400, hold: 2400,
+ body: '<p>基座权重一个数都没动过，所以 adapter 可以插拔。教程在只会加法的 full_sft 模型上训了一个减法 LoRA：插上后减法 69%，但加法掉到 0%，因为训练数据里只有减法，这叫<b>灾难性遗忘</b>；拔掉（scaling 置 0）后，加法<b>精确地</b>回到 66%。</p><p>LoRA 文件只有 72 KB，整个玩具模型 6676 KB。同一个基座可以配多个 adapter（MiniMind 示例里的 lora_identity、lora_medical）按任务切换；全参微调的遗忘则是永久的。</p>',
+ f: '拔掉：scaling = 0 ⇒ h = W<sub>0</sub>x',
+ shapes: [['基座', 'full_sft_toy.pth，6676 KB'], ['减法 adapter', 'lora_sub_toy.pth，r = 16，72 KB']],
+ code: 'def set_lora_scale(model, s):\n    for mod in model.modules():\n        if isinstance(mod, LoRA): mod.scaling.fill_(s)\nset_lora_scale(lm, 0.0)   <span class="c"># 拔掉：加法 66%，减法 0%</span>\nset_lora_scale(lm, 1.0)   <span class="c"># 插上：加法 0%，减法 69%</span>',
+ draw(L, t) {
+  const plug = t >= .25 && t < .72, nodes = [];
+  const acc = plug ? [0, .69] : [.66, 0];
+  let bx, by, bw, bh, ax, ay, aw, ah, gy, slotX, slotY, slotW;
+  if (!L.nar) {
+    aw = 190; ah = 70; bw = Math.min(300, L.W * .34, L.W - 2 * L.padX - 2 * aw - 60); bh = 150; by = Math.max(40, (L.H - 400) / 2); bx = (L.W - (bw + 8 + aw + 40 + aw)) / 2;
+    slotX = bx + bw + 8; slotY = by + (bh - ah) / 2; slotW = aw; ax = slotX + aw + 40; ay = slotY; gy = by + bh + 92;
+  } else {
+    bw = L.W - 2 * L.padX - 120; bh = 110; aw = 150; ah = 60; by = Math.max(40, (L.H - 420) / 2); bx = L.padX;
+    slotX = bx + bw + 8; slotY = by + (bh - ah) / 2; slotW = L.W - L.padX - slotX; ax = L.W - L.padX - aw; ay = by + bh + 26; gy = ay + ah + 74;
+  }
+  nodes.push({t: 'box', k: 'base', x: bx, y: by, w: bw, h: bh, rx: 14, fill: 'x', tint: .08, stroke: 'x', label: '基座 full_sft', sub: '冻结 · 只学过加法', lcls: 't-ttl'});
+  nodes.push({t: 'box', k: 'slot', x: slotX, y: slotY, w: slotW, h: ah, rx: 10, dash: true, stroke: 'line', label: plug ? '' : '空槽', lcls: 't-sm', tc: 'ink2'});
+  nodes.push({t: 'box', k: 'adp', x: plug ? slotX : ax, y: plug ? slotY : ay, w: plug ? slotW : aw, h: ah, rx: 10, fill: 'k', tint: plug ? .3 : .12, stroke: 'k', sw: plug ? 2.4 : 1.5,
+    label: '减法 LoRA', sub: plug ? '已插上' : 'r=16 · 72 KB', lcls: 't-mid'});
+  nodes.push({t: 'text', k: 'st', x: L.W / 2, y: gy - 30, s: plug ? '插上 adapter（scaling = 1）' : (t < .25 ? '基座本身' : '拔掉 adapter（scaling = 0）'), cls: 't-ttl t-c', fill: plug ? 'k' : 'ink'});
+  const rows = [{label: '加法（旧任务）', val: acc[0], vtxt: pct(acc[0]), tone: 'x', tint: .6}, {label: '减法（新任务）', val: acc[1], vtxt: pct(acc[1]), tone: 'k', tint: .8}].map(r => Object.assign({max: 1}, r));
+  const hx = L.nar ? L.padX : L.W / 2 - 280, hw = L.nar ? L.W - 2 * L.padX : 560;
+  nodes.push(...hbars(L, 'ab', rows, hx, gy, hw, 54, 1, {lw: L.nar ? 124 : 150, vw: 56}));
+  return {nodes, ro: plug ? '插上：加法 0%，减法 69%（只训了减法，旧能力被盖住）' : '拔掉：加法 66%，减法 0%，与基座一模一样。全参微调没有这个选项。'};
+ }}
+];
+const P = VZ.player({steps, layout, state: {}});
+
+}
+</script>
+</body>
+</html>

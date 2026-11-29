@@ -1,0 +1,998 @@
+##MD
+# 进阶专题 01：MoE 混合专家（Mixture of Experts）
+
+> 学习顺序里的第 1 个进阶专题。后面的 MLA、MTP、DeepSeek-R1、Kimi Linear（KDA）都建立在 MoE 主干上：DeepSeek-V3/R1 是 671B 总参、每个 token 只激活 37B 的 MoE，Kimi-Linear-48B-A3B 也是 MoE。
+
+**本章目标**
+
+1. 说清楚 MoE 解决什么问题：**总参数**（模型能存多少知识）和**激活参数**（每个 token 花多少算力）怎么被解耦。
+2. 手写路由器（softmax / sigmoid 打分 → top-k → 归一化）和 **dispatch / combine**，朴素循环版和按专家分组的向量化版逐元素对上，再和 MiniMind 的 `MOEFeedForward` 对上。
+3. 亲眼看到**负载不均衡**，理解它为什么伤害训练和推理（最忙的专家决定耗时；有容量上限时直接丢 token）。
+4. 推导 Switch / GShard / DeepSeekMoE 的**辅助负载均衡损失** $\sum_i f_iP_i$：为什么 $f_i$ 不可导、$P_i$ 可导，乘起来却能起作用。
+5. DeepSeekMoE 的**细粒度专家 + 共享专家**；DeepSeek-V3 的 **sigmoid 亲和度、无辅助损失的 bias 负载均衡、节点受限路由**。
+6. 在一个 CPU 上几秒能训完的玩具任务上，对比「不均衡 / 辅助损失 / V3 bias」三种做法。
+7. 用 DeepSeek-V3 和 DeepSeekMoE 16B 的真实配置，自己算出 671B / 37B 与 16.4B / 2.8B。
+
+**前置知识**：MiniMind 教程第 1 章（`minimind-tutorial/01_模型结构逐行精读.ipynb`）的 SwiGLU FFN 与 **1.6 节 MoE**；第 2 章的训练循环。会 `topk`、`gather`、`scatter`、`index_add_`。
+
+| 节 | 内容 | 对照 / 验证 |
+|---|---|---|
+| 1 | 为什么要 MoE：总参数 vs 激活参数；和 MiniMind 的 MoE 对照 | MiniMind-3-MoE 198M-A64M |
+| 2 | 门控与 Top-K 路由；dispatch / combine 的两种写法；**动画** | 朴素循环 = 分组向量化 = 稠密参考 = MiniMind |
+| 3 | 负载不均衡：一个玩具任务上的专家「偏科」 | 负载曲线 |
+| 4 | 辅助负载均衡损失、它的梯度；容量因子与 token dropping | 手推梯度 = autograd |
+| 5 | DeepSeekMoE：细粒度切分 + 共享专家 | $C(64,8)=4{,}426{,}165{,}368$；等参数对比实验 |
+| 6 | DeepSeek-V3：sigmoid 门控、bias 只管选择、节点受限路由 | 性质检查 |
+| 7 | 实验：无均衡 / 辅助损失 / V3 bias | 负载、loss、容量上限下的 loss |
+| 8 | 真实规模：DeepSeek-V3 671B-A37B、DeepSeekMoE 16B | 逐项参数账 |
+| 9 | 专家并行与 all-to-all（概念） | 指向分布式教程第 4 章 |
+| 10 | 练习、面试题、延伸阅读 | |
+
+**符号约定**（和 DeepSeekMoE / DeepSeek-V3 论文一致）：
+
+```text
+u_t        [d]          第 t 个 token 进入 MoE 层的隐藏向量（一个 batch 拉平后共 T 个 token：u 是 [T, d]）
+N_r, N_s                路由专家数、共享专家数；K_r（或 K）= 每个 token 激活的路由专家数
+e_i        [d]          第 i 个路由专家的「质心」（路由器权重的第 i 行，W_g = [e_1 … e_N]^T 形状 [N, d]）
+s_{i,t}    [T, N]       亲和度（affinity）：softmax(u_t^T e_i) 或 sigmoid(u_t^T e_i)
+g_{i,t}    [T, N]       门控值：只在 top-K 的位置非零，其余为 0（稀疏）
+idx        [T, K]       每个 token 选中的专家编号；w [T, K] 是对应的门控值
+f_i, P_i   [N]          专家 i 实际接收的 token 比例（不可导）、路由器给它的平均概率（可导）
+```
+
+##CODE
+import sys, os; sys.path.insert(0, ".")
+import math, time, itertools
+import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt
+from adv_utils import setup_plot, check, exercise, show_anim
+torch.set_num_threads(2)               # 和其它专题共享 4 核 CPU
+setup_plot()
+torch.manual_seed(0); np.random.seed(0)
+T0 = time.time()                       # 记录整本 notebook 的运行时间
+print("torch", torch.__version__)
+
+##MD
+---
+## 1 为什么要 MoE
+
+### 1.1 稠密 FFN：算力和参数绑死
+
+Transformer 每层的 FFN（MiniMind 用 SwiGLU）有 3 个矩阵，参数 $3\,d\,d_{ff}$。前向时**每个 token 都要和全部参数相乘**，一次乘加算 2 FLOPs，所以每个 token 的 FFN 前向算力约 $2\times 3\,d\,d_{ff}$ FLOPs：**参数翻倍，每个 token 的算力也翻倍**。
+
+而 scaling law 告诉我们：参数越多（存得下的知识越多）效果越好。能不能**参数变多、每个 token 的算力不变**？
+
+### 1.2 条件计算：总参数 vs 激活参数
+
+MoE 把一个 FFN 换成 $N$ 个「专家」FFN 加一个很小的**路由器**（gate）。每个 token 由路由器挑 $K \ll N$ 个专家，只算这 $K$ 个：
+
+$$y_t=\sum_{i=1}^{N} g_{i,t}\,\mathrm{FFN}_i(u_t),\qquad g_{i,t}\neq 0 \text{ 只对 } K \text{ 个专家成立}$$
+
+- **总参数**（total）≈ $N\times$ 单个专家，决定模型容量、显存占用；
+- **激活参数**（activated / active）≈ $K\times$ 单个专家，决定每个 token 的 FLOPs。
+
+这就是模型名里「A」的意思：MiniMind-3-MoE 是 198M-A64M，DeepSeek-V3 是 671B-A37B，Kimi-Linear 是 48B-A3B。代价：**显存要装下全部专家**（推理时显存 ∝ 总参数，算力 ∝ 激活参数），再加上路由带来的负载均衡与通信问题（第 3、4、9 节）。
+
+先用 MiniMind 自己的配置验证一下「总参 / 激活」的账（`minimind-tutorial/mm_lite.py` 和官方 `model_minimind.py` 逐行一致）：
+
+##CODE
+# 读 MiniMind 教程里的轻量版模型代码（只读、不修改）；找不到就跳过这一格
+MM_DIR = os.path.abspath("../minimind-tutorial")
+try:
+    sys.path.insert(0, MM_DIR); import mm_lite as MM; HAVE_MM = True
+except Exception as e:
+    HAVE_MM = False; print("没找到 minimind-tutorial/mm_lite.py，跳过 MiniMind 对照：", e)
+
+if HAVE_MM:
+    for use_moe in [False, True]:
+        cfg = MM.MiniMindConfig(use_moe=use_moe)              # 官方默认：hidden 768、8 层、MoE 时 4 专家 top-1
+        m = MM.MiniMindForCausalLM(cfg)
+        total = sum(p.numel() for p in m.parameters())
+        expert = sum(p.numel() for n, p in m.named_parameters() if ".experts." in n)
+        # 每个 token 只走 num_experts_per_tok 个专家：激活参数 = 总参数 − 没被选中的专家
+        active = total - expert * (1 - cfg.num_experts_per_tok / cfg.num_experts) if use_moe else total
+        print(f"use_moe={use_moe!s:5}  总参数 {total/1e6:6.1f}M   激活参数 {active/1e6:5.1f}M"
+              + (f"   （{cfg.num_experts} 个专家 top-{cfg.num_experts_per_tok}，专家参数 {expert/1e6:.1f}M）" if use_moe else ""))
+    del m
+
+##MD
+**怎么读：** 稠密版 63.9M；换成 4 个专家 top-1 后总参数变成 198.4M（专家占 179.3M），但每个 token 只走 1 个专家，激活参数 63.9M，和稠密版几乎一样（多出的只是路由器 $4\times768$ 个参数）。这就是第 1 章 1.6 节说的「198M-A64M」。
+
+下面再实测一下：专家数从 1 加到 16、每个 token 只走 1 个专家时，参数和前向耗时怎么变（用第 2 节会写的「按专家分组」实现，这里先直接用）。
+
+##CODE
+class SwiGLU(nn.Module):
+    """和 MiniMind 的 FeedForward 一样：down( silu(gate(x)) * up(x) )，无 bias。"""
+    def __init__(self, d, d_ff):
+        super().__init__()
+        self.gate_proj = nn.Linear(d, d_ff, bias=False)
+        self.up_proj = nn.Linear(d, d_ff, bias=False)
+        self.down_proj = nn.Linear(d_ff, d, bias=False)
+    def forward(self, x):
+        return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
+
+def time_fn(fn, reps=9):
+    fn(); best = 1e9
+    for _ in range(reps):
+        t = time.perf_counter(); fn(); best = min(best, time.perf_counter() - t)
+    return best * 1e3
+
+d, d_ff, T_tok = 256, 512, 4096
+x_bench = torch.randn(T_tok, d)
+rows = []
+with torch.no_grad():
+    for n_exp in [1, 2, 4, 8, 16]:
+        torch.manual_seed(0)
+        experts = nn.ModuleList(SwiGLU(d, d_ff) for _ in range(n_exp))
+        gate = nn.Linear(d, n_exp, bias=False)
+        def fwd():
+            idx = gate(x_bench).argmax(-1)                     # top-1 路由
+            order = idx.argsort(); counts = torch.bincount(idx, minlength=n_exp).tolist()
+            xs, out, st = x_bench[order], torch.empty_like(x_bench), 0
+            for e, c in enumerate(counts):                     # 每个专家只算分给它的 token
+                if c: out[order[st:st + c]] = experts[e](xs[st:st + c]); st += c
+            return out
+        rows.append((n_exp, sum(p.numel() for p in experts.parameters()), time_fn(fwd)))
+dense_ms = time_fn(lambda: SwiGLU(d, d_ff)(x_bench))
+fig, ax = plt.subplots(1, 2, figsize=(10, 3.2))
+ax[0].bar([str(r[0]) for r in rows], [r[1] / 1e6 for r in rows], color="#3b4a6b"); ax[0].set_xlabel("专家数 N（top-1）"); ax[0].set_ylabel("FFN 总参数（M）"); ax[0].set_title("总参数 ∝ N")
+ax[1].plot([r[0] for r in rows], [r[2] for r in rows], "o-", label="MoE top-1（分组实现）"); ax[1].axhline(dense_ms, ls="--", c="gray", label="单个稠密 FFN")
+ax[1].set_xscale("log", base=2); ax[1].set_xlabel("专家数 N"); ax[1].set_ylabel("前向耗时（ms，取 9 次最小）"); ax[1].set_title(f"{T_tok} 个 token 的前向耗时"); ax[1].legend()
+plt.tight_layout(); plt.show()
+for n_exp, p, ms in rows: print(f"N={n_exp:2d}  总参数 {p/1e6:5.2f}M  耗时 {ms:6.2f} ms")
+print(f"稠密 FFN（N=1 的参数量）: {dense_ms:.2f} ms；N=16 的参数是它的 16 倍，耗时是它的 {rows[-1][2] / dense_ms:.1f} 倍")
+
+##MD
+**怎么读：** 总参数随 $N$ 线性增长（N=16 时是 N=1 的 16 倍），前向耗时却始终和单个稠密 FFN 在同一量级（最后一行打印了 N=16 与稠密 FFN 的耗时比；共享 CPU 上计时有几毫秒的噪声，曲线不一定单调）。每个 token 的矩阵乘总量不变，多出来的只是路由、排序、把 token 切成更多小块的开销（小矩阵在 CPU 上效率更低）。GPU 上这部分开销靠 grouped GEMM 之类的融合 kernel 解决，但「参数涨、算力不涨」这一点是 MoE 的本质。
+
+### 1.3 和 MiniMind 第 1 章的 MoE 对照
+
+MiniMind 的 `MOEFeedForward`（`mm_lite.py` 第 185 行起）是一个**教科书式的 Switch/GShard 风格 MoE**：
+
+```python
+scores = F.softmax(self.gate(x_flat), dim=-1)                       # softmax 打分
+topk_weight, topk_idx = torch.topk(scores, k=num_experts_per_tok)   # 默认 4 个专家、top-1
+if norm_topk_prob: topk_weight /= topk_weight.sum(-1, keepdim=True) # top-k>1 时重新归一化
+for i, expert in enumerate(self.experts):                           # 按专家循环
+    token_idx = (topk_idx == i).any(-1).nonzero().flatten()
+    y.index_add_(0, token_idx, expert(x_flat[token_idx]) * weight)  # combine
+aux_loss = (load * scores.mean(0)).sum() * num_experts * router_aux_loss_coef   # Switch 式，α=5e-4
+```
+
+| | MiniMind | 本章要讲的 DeepSeek 系列 |
+|---|---|---|
+| 打分 | softmax | DeepSeekMoE / V2：softmax；**V3：sigmoid** |
+| 专家粒度 | 4 个与稠密 FFN 同样大的专家 | **细粒度**：很多个小专家（V3 每层 256 个，每个中间维 2048） |
+| 共享专家 | 无 | **有**（DeepSeekMoE 16B 2 个，V3 1 个），所有 token 都走 |
+| top-1 的门控 | `top1 - top1.detach() + 1.0`：数值恒为 1，但梯度能流回路由器（直通估计） | V3 只在选中专家上归一化 |
+| 负载均衡 | 辅助损失 $\alpha N\sum f_iP_i$ | V2：三个辅助损失 + token dropping；**V3：无辅助损失的 bias + 极小的序列级损失** |
+| 实现 | 按专家循环 + `index_add_` | 同样思路；大规模时再加专家并行（all-to-all） |
+
+一个容易忽略的细节：top-1 再归一化后权重恒等于 1，`topk_weight` 对路由器**没有梯度**，路由器就学不到东西。MiniMind 用 `top1 - top1.detach() + 1.0` 让前向数值是 1、反向梯度等于 top1 概率的梯度，这是直通估计（straight-through）的常见写法。
+
+##MD
+---
+## 2 门控与 Top-K 路由
+
+### 2.1 公式
+
+DeepSeekMoE（arXiv 2401.06066，§2 式 (3)–(5)）把一个 MoE 层写成（这里先不看共享专家）：
+
+$$
+h_t=\sum_{i=1}^{N}\big(g_{i,t}\,\mathrm{FFN}_i(u_t)\big)+u_t,\qquad
+g_{i,t}=\begin{cases}s_{i,t}, & s_{i,t}\in\mathrm{Topk}(\{s_{j,t}\mid 1\le j\le N\},K)\\0,&\text{otherwise}\end{cases},\qquad
+s_{i,t}=\mathrm{Softmax}_i\big(u_t^{\top}e_i\big)
+$$
+
+- $e_i$ 是专家 $i$ 的**质心**，$u_t^\top e_i$ 就是一个无 bias 的 `nn.Linear(d, N)`。亲和度 = token 和质心的点积。
+- 只保留 top-$K$ 的门控值，其余置 0：**稀疏**。
+- **要不要重新归一化？** DeepSeekMoE 和 V2 不归一化（HF 上 deepseek-moe-16b 的 config 是 `norm_topk_prob: false`），保留的门控值之和小于 1；Mixtral、Qwen-MoE、MiniMind 在 top-k 上重新归一化；V3 用 sigmoid，必须归一化（第 6 节）。
+- 最后的 $+u_t$ 是残差。
+
+实现上分两步：**dispatch**（把每个 token 复制 $K$ 份，送到它选中的专家）和 **combine**（专家输出乘门控值，加回原 token 的位置）。
+
+##CODE
+def route_softmax(logits, k, norm_topk=True):
+    """logits: [T, N] = u @ W_g^T。返回 s [T,N]（完整亲和度）、w [T,k]（门控值）、idx [T,k]（专家编号）。"""
+    s = logits.softmax(dim=-1)                       # s_{i,t}：每行加起来是 1
+    w, idx = s.topk(k, dim=-1)                       # 每个 token 取分数最高的 k 个专家
+    if norm_topk:
+        w = w / w.sum(dim=-1, keepdim=True)          # 在选中的 k 个上重新归一化（DeepSeekMoE 原文不做这步）
+    return s, w, idx
+
+def moe_naive(x, experts, w, idx):
+    """最朴素的写法：逐个 token、逐个槽位地算。只用来当参考答案。"""
+    T, k = idx.shape
+    y = torch.zeros(T, experts[0].down_proj.out_features)
+    for t in range(T):
+        for j in range(k):
+            e = idx[t, j].item()
+            y[t] += w[t, j] * experts[e](x[t:t + 1])[0]
+    return y
+
+def moe_grouped(x, experts, w, idx):
+    """按专家分组：同一个专家的 token 排在一起，一次矩阵乘算完。"""
+    T, k = idx.shape
+    flat_e = idx.reshape(-1)                         # [T*k]：每个「槽位」去哪个专家
+    order = flat_e.argsort(stable=True)              # 按专家编号排序，同一专家的槽位变成连续的一段
+    tok = order // k                                 # 排序后第 j 个槽位来自哪个 token（reshape 是行优先，所以整除 k）
+    counts = torch.bincount(flat_e, minlength=len(experts)).tolist()   # 每个专家收到几个槽位 = 负载
+    xs = x[tok]                                      # dispatch：[T*k, d]，按专家分好组
+    outs, st = [], 0
+    for e, c in enumerate(counts):
+        if c:                                        # 没分到 token 的专家直接跳过
+            outs.append(experts[e](xs[st:st + c])); st += c
+    out = torch.cat(outs) * w.reshape(-1)[order].unsqueeze(-1)          # 乘门控值
+    return torch.zeros(T, out.size(-1)).index_add_(0, tok, out)         # combine：加回原 token 的位置
+
+def moe_dense_ref(x, experts, w, idx):
+    """稠密参考：所有专家都算一遍，再用门控把没选中的乘 0。浪费算力，但最不容易写错。"""
+    allo = torch.stack([e(x) for e in experts], dim=1)                  # [T, N, d]
+    G = torch.zeros(x.size(0), len(experts)).scatter(1, idx, w)         # 稀疏门控 g_{i,t} 写成稠密 [T, N]
+    return (G.unsqueeze(-1) * allo).sum(1)
+
+torch.manual_seed(0)
+T, d, N, K = 24, 16, 8, 2
+experts = nn.ModuleList(SwiGLU(d, 32) for _ in range(N))
+W_g = nn.Linear(d, N, bias=False)                   # 路由器 = N 个质心 e_i
+x = torch.randn(T, d)
+with torch.no_grad():
+    s, w, idx = route_softmax(W_g(x), K)
+    y_naive, y_group, y_dense = moe_naive(x, experts, w, idx), moe_grouped(x, experts, w, idx), moe_dense_ref(x, experts, w, idx)
+check("分组向量化 == 逐 token 循环", y_group, y_naive)
+check("稠密参考 == 逐 token 循环", y_dense, y_naive)
+print("每个专家收到的槽位数（负载）:", torch.bincount(idx.flatten(), minlength=N).tolist(), " 合计", T * K, "= T·K")
+print("token 0 选了专家", idx[0].tolist(), "门控值", [round(v, 3) for v in w[0].tolist()], "（和为 1）")
+
+##MD
+### 2.2 和 MiniMind 的 `MOEFeedForward` 逐元素对上
+
+把 MiniMind 的路由器和专家直接拿来用：它的打分、top-k、重新归一化、`index_add_` 合并和上面的 `route_softmax + moe_grouped` 是同一回事。
+
+##CODE
+if HAVE_MM:
+    torch.manual_seed(0)
+    mcfg = MM.toy_config(use_moe=True, num_experts=4, num_experts_per_tok=2)   # hidden 128、4 专家、top-2
+    mm_moe = MM.MOEFeedForward(mcfg).eval()
+    xm = torch.randn(2, 9, mcfg.hidden_size)
+    with torch.no_grad():
+        ref = mm_moe(xm).view(-1, mcfg.hidden_size)
+        s_, w_, idx_ = route_softmax(mm_moe.gate(xm.view(-1, mcfg.hidden_size)), 2, norm_topk=True)
+        mine = moe_grouped(xm.view(-1, mcfg.hidden_size), mm_moe.experts, w_, idx_)
+    check("moe_grouped == MiniMind MOEFeedForward", mine, ref)
+
+##MD
+### 2.3 实现要点（面试手撕常考）
+
+- **排序 + 切段**是向量化 dispatch 的核心：`argsort` 之后同一专家的 token 连续，每个专家做一次大矩阵乘。GPU 上再进一步，用一个 grouped GEMM kernel 一次算完所有专家（各段长度不同）。
+- `order // k` 能还原 token 编号，是因为 `idx.reshape(-1)` 按行展开：第 $t$ 个 token 的 $k$ 个槽位在 $[tk, tk+k)$。
+- **combine 必须用 `index_add_`（或 `scatter_add`）**：同一个 token 的 $k$ 个输出要加到同一行，普通的赋值 `y[tok] = out` 会互相覆盖。
+- 训练时，没分到 token 的专家这一步没有梯度；分布式 DDP 下要注意「有参数没参与反向」的问题（MiniMind 用 `y[0,0] += 0 * sum(p.sum())` 绕过）。
+- 本章后面的玩具实验专家很小，为了在 CPU 上快，会用 `moe_dense_ref` 的稠密写法（所有专家都算再乘门控），数学上和 dispatch 版完全等价（上面 check 过），梯度也一样：没选中的位置门控为 0，梯度为 0。
+
+### 2.4 动画：一个 MoE 层从路由到负载均衡
+
+下面的动画用 5 个 token、8 个路由专家 + 1 个共享专家、top-2 的玩具，把整个过程一步步画出来（格子里的数都是 JS 里用固定种子真实算出来的）：
+
+1. token 和 8 个质心点积得到**亲和度 logits** → softmax / sigmoid → 选 **top-2**（高亮）→ 在选中的 2 个上**归一化**门控值；
+2. **dispatch**：token 卡片移动到各自的专家；**combine**：专家输出加权求和 + 共享专家 + 残差；
+3. 统计各专家的**负载**（柱状图），算**辅助损失** $f_i\cdot P_i$；
+4. **V3 的 bias**：过载专家 bias 下降、欠载专家 bias 上升，模拟几轮后负载变均匀；并对比同一个 token 加 bias 前后的**门控权重不变**（bias 只影响选择）；
+5. **细粒度切分 + 共享专家**的对比图。
+
+操作：点「播放」自动走；← → 键或按钮翻页；拖动进度条跳到任意一步；右侧有每步的公式、形状和对应代码（和本 notebook 的实现一致）。鼠标悬停在矩阵格子上可以看精确数值。
+
+##CODE tags=anim:moe
+show_anim("moe", height=820)
+
+##MD
+---
+## 3 负载不均衡：专家会「偏科」
+
+### 3.1 为什么会不均衡
+
+路由器是和模型一起训的，它只想让**任务 loss** 变小，完全不关心各专家忙闲：
+
+- **富者愈富**：某个专家早期碰巧多分到一些 token → 它被训练得更多、变得更好 → 路由器更愿意选它 → 它分到更多 token。其余专家「饿着」，参数几乎白占显存（极端情况叫**专家坍缩 / routing collapse**）。
+- **隐藏状态有公共方向**：真实模型的 hidden states 往往有一个很大的公共分量（各向异性），点积 $u_t^\top e_i$ 被这个公共分量主导时，几乎所有 token 都偏爱同一批专家。MiniMind 第 1 章 1.6 节的小例子就是给所有 token 加了 +0.5 的偏移。
+
+不均衡的代价：
+
+1. **算力浪费**：专家分布在不同 GPU 上并行时，一步的耗时由**最忙的专家（设备）**决定；其它卡在等。
+2. **丢 token**：工程上常给每个专家设容量上限（第 4.3 节），超了就丢，丢掉的 token 只剩残差。
+3. **参数没用上**：总参数是买来了，有效容量没有。
+
+### 3.2 玩具任务
+
+为了能在 CPU 上几秒钟训完、又能看出差别，我们设计一个「多簇回归」任务：
+
+- 输入 $x\in\mathbb R^{16}$ 来自 16 个簇：$x=\mu+c_k+0.5\,\epsilon$，簇中心 $\|c_k\|=3$；$\mu$ 是所有 token **共享的公共方向**，$\|\mu\|=3$（模拟隐藏状态的各向异性）。
+- 目标 $y=(x-\mu)A_k\in\mathbb R^{8}$：每个簇有自己的线性映射 $A_k$。一个理想的 MoE 应该让不同专家负责不同的簇。
+- 模型：8 个路由专家，top-2，每个专家是 16→8→8 的小 MLP（SiLU，无 bias）。专家很小，单个专家装不下所有簇，所以**专家分工**有意义。
+- 路由器统一用 DeepSeek-V3 式（sigmoid 亲和度 + 在选中的 2 个上归一化，第 6 节），这样第 7 节对比时三种方法只差「怎么做负载均衡」。
+- 每步 512 个 token，Adam lr=1e-2，训 600 步；在 4096 个新 token 上评估。
+
+##CODE
+D_IN, D_OUT, N_CLU = 16, 8, 16
+_g = torch.Generator().manual_seed(0)
+CENTERS = F.normalize(torch.randn(N_CLU, D_IN, generator=_g), dim=-1) * 3.0     # 16 个簇中心，范数 3
+MAPS = torch.randn(N_CLU, D_IN, D_OUT, generator=_g) / math.sqrt(D_IN)         # 每个簇自己的线性映射 A_k
+MU = F.normalize(torch.randn(D_IN, generator=_g), dim=0) * 3.0                  # 所有 token 共享的公共方向
+
+def make_batch(n, gen):
+    c = torch.randint(0, N_CLU, (n,), generator=gen)                            # 簇编号
+    x = MU + CENTERS[c] + 0.5 * torch.randn(n, D_IN, generator=gen)
+    y = torch.einsum("nd,ndo->no", x - MU, MAPS[c])
+    return x, y, c
+
+class ToyMoE(nn.Module):
+    """玩具 MoE：n_exp 个路由专家（+ n_shared 个共享专家），每个 token 选 k 个。
+    专家是无 bias 的两层 MLP（d_in→h→d_out，SiLU）。所有专家的权重堆成一个张量，
+    用 2.3 节的稠密写法（全算再乘门控）——小专家在 CPU 上这样最快，结果与 dispatch 版等价（下面 check）。"""
+    def __init__(self, n_exp=8, k=2, h=8, n_shared=0):
+        super().__init__()
+        self.n_exp, self.k = n_exp, k
+        self.gate = nn.Linear(D_IN, n_exp, bias=False)                          # 质心 e_i
+        self.W1 = nn.Parameter(torch.randn(n_exp, D_IN, h) / math.sqrt(D_IN))
+        self.W2 = nn.Parameter(torch.randn(n_exp, h, D_OUT) / math.sqrt(h))
+        self.S1 = nn.Parameter(torch.randn(n_shared, D_IN, h) / math.sqrt(D_IN))   # 共享专家（第 5 节用）
+        self.S2 = nn.Parameter(torch.randn(n_shared, h, D_OUT) / math.sqrt(h))
+        self.register_buffer("b", torch.zeros(n_exp))                           # V3 的 bias（第 6、7 节用），不是参数
+
+    def forward(self, x, use_bias=False, cf=None):
+        s = torch.sigmoid(self.gate(x))                                         # [T, N] 亲和度
+        idx = (s + self.b if use_bias else s).topk(self.k, dim=-1).indices      # bias 只参与「选谁」
+        w = s.gather(-1, idx); w = w / w.sum(-1, keepdim=True)                  # 门控值用原始 s，在选中的上归一化
+        G = torch.zeros_like(s).scatter(-1, idx, w)                             # [T, N] 稀疏门控
+        if cf is not None:                                                      # 容量上限（4.3 节）：每个专家只收前 cap 个
+            sel = G > 0
+            cap = math.ceil(cf * x.size(0) * self.k / self.n_exp)
+            G = G * (sel & (sel.cumsum(0) <= cap))
+        y = self.experts_out(x, G, self.W1, self.W2)                            # Σ_i g_{i,t} FFN_i(x_t)
+        if self.S1.size(0):                                                     # 共享专家：所有 token 都走，权重 1
+            y = y + self.experts_out(x, torch.ones(x.size(0), self.S1.size(0)), self.S1, self.S2)
+        return y, s, idx
+
+    @staticmethod
+    def experts_out(x, G, W1, W2):
+        """Σ_e G[t,e]·W2[e]^T silu(W1[e]^T x_t)，写成两次普通矩阵乘：
+        第一层把 E 个专家的 W1 拼成 [d_in, E·h] 一次算完；第二层先乘门控再和拼起来的 W2 [E·h, d_out] 相乘。"""
+        E, d_in, h = W1.shape
+        hid = F.silu(x @ W1.permute(1, 0, 2).reshape(d_in, E * h)).view(-1, E, h)   # [T, E, h]
+        return (G.unsqueeze(-1) * hid).reshape(-1, E * h) @ W2.reshape(E * h, -1)
+
+def train_toy(method="none", seed=0, steps=600, alpha=0.1, gamma=0.001, lr=1e-2, B=512, **kw):
+    """method: none（不均衡）/ aux（辅助损失 α·Σf_iP_i）/ bias（V3 无辅助损失）。返回训练过程和评估结果。"""
+    torch.manual_seed(seed); m = ToyMoE(**kw)
+    opt = torch.optim.Adam(m.parameters(), lr)
+    gen = torch.Generator().manual_seed(1000 + seed); loads, biases = [], []
+    for step in range(steps):
+        x, y, _ = make_batch(B, gen)
+        out, s, idx = m(x, use_bias=(method == "bias"))
+        loss = F.mse_loss(out, y)
+        if method == "aux":
+            loss = loss + alpha * balance_loss(s, idx, m.n_exp, m.k)            # 4.1 节定义
+        opt.zero_grad(); loss.backward(); opt.step()
+        cnt = torch.bincount(idx.flatten(), minlength=m.n_exp).float()          # 这一步各专家的负载
+        if method == "bias":
+            with torch.no_grad():
+                m.b += gamma * torch.sign(cnt.mean() - cnt)                     # 过载 −γ、欠载 +γ（6.2 节）
+        loads.append((cnt / cnt.sum()).numpy()); biases.append(m.b.clone().numpy())
+    x, y, _ = make_batch(4096, torch.Generator().manual_seed(999))              # 固定的评估集
+    with torch.no_grad():
+        out, s, idx = m(x, use_bias=(method == "bias"))
+        out_cf, _, _ = m(x, use_bias=(method == "bias"), cf=1.0)                # 容量因子 1.0：超出的 token 丢掉
+    fr = (torch.bincount(idx.flatten(), minlength=m.n_exp).float() / idx.numel()).numpy()
+    return dict(model=m, loads=np.array(loads), biases=np.array(biases), load=fr,
+                loss=F.mse_loss(out, y).item(), loss_cf=F.mse_loss(out_cf, y).item(),
+                maxload=fr.max() * m.n_exp, cv=fr.std() / fr.mean(), eval_idx=idx)
+
+def balance_loss(s, idx, n_exp, k):
+    """DeepSeekMoE / V3 式 Σ f_i P_i（详见 4.1 节）。s 是 sigmoid 时先在每行归一化（V3 式 (19)）。"""
+    T = s.size(0)
+    f = torch.bincount(idx.flatten(), minlength=n_exp).float() * n_exp / (k * T)   # 不可导
+    P = (s / s.sum(-1, keepdim=True)).mean(0)                                      # 可导
+    return (f * P).sum()
+
+# 检查：上面的「拼接矩阵乘」写法 == 逐个专家显式计算
+_m = ToyMoE(n_exp=8, k=2, h=8, n_shared=1); _x = make_batch(64, torch.Generator().manual_seed(7))[0]
+with torch.no_grad():
+    _y, _s, _idx = _m(_x)
+    _w = _s.gather(-1, _idx); _w = _w / _w.sum(-1, keepdim=True)
+    _ref = torch.zeros(64, D_OUT)
+    for t_ in range(64):
+        _ref[t_] += F.silu(_x[t_] @ _m.S1[0]) @ _m.S2[0]                       # 共享专家
+        for j in range(2):
+            e = _idx[t_, j]; _ref[t_] += _w[t_, j] * (F.silu(_x[t_] @ _m.W1[e]) @ _m.W2[e])
+check("ToyMoE 前向 == 逐 token 逐专家显式计算", _y, _ref)
+
+t = time.time()
+SEEDS = [0, 1, 2]
+runs = {"none": [train_toy("none", s) for s in SEEDS]}
+print(f"3 个种子 × 600 步，用时 {time.time() - t:.1f}s")
+for s_, r in zip(SEEDS, runs["none"]):
+    print(f"seed {s_}: 评估 loss {r['loss']:.4f}   各专家负载 {np.round(r['load'], 3)}   最大负载/平均 {r['maxload']:.2f}   变异系数 CV {r['cv']:.2f}")
+
+##CODE
+def smooth(a, w=15):
+    k = np.ones(w) / w
+    return np.array([np.convolve(col, k, mode="valid") for col in a.T]).T
+
+r = runs["none"][0]
+fig, ax = plt.subplots(1, 2, figsize=(11, 3.4), gridspec_kw=dict(width_ratios=[2, 1]))
+L_ = smooth(r["loads"])
+ax[0].stackplot(np.arange(len(L_)), L_.T, labels=[f"专家 {i}" for i in range(8)], alpha=.9)
+ax[0].axhline(.5, c="w", lw=.6); ax[0].set_xlim(0, len(L_)); ax[0].set_ylim(0, 1)
+ax[0].set_xlabel("训练步"); ax[0].set_ylabel("token 槽位占比（堆叠）"); ax[0].set_title("不加均衡：各专家负载随训练的变化（seed 0，滑动平均 15 步）")
+ax[0].legend(ncol=4, fontsize=7, loc="upper right")
+ax[1].bar(range(8), r["load"] * 8, color="#d9480f"); ax[1].axhline(1, ls="--", c="gray")
+ax[1].set_xticks(range(8)); ax[1].set_xlabel("专家"); ax[1].set_ylabel("负载 / 平均负载"); ax[1].set_title("评估集上的负载")
+plt.tight_layout(); plt.show()
+print("第 0 步各专家负载 / 平均:", np.round(r["loads"][0] * 8, 2))
+
+##MD
+**怎么读：** 第 0 步（随机初始化）负载就已经很不均：专家 1 只拿到平均的 0.02 倍，专家 3 拿到 1.85 倍。这来自公共方向 $\mu$：所有 token 的 $u_t^\top e_i$ 都被同一个 $\mu^\top e_i$ 主导。训练 600 步后有一点自发的调整（专家 1、0 多分到了一些），但路由器没有任何「要均衡」的动机，不均衡一直保持：评估集上专家 4 拿到平均的 1.87 倍，专家 0、1 只有 0.35～0.46 倍。3 个种子的最大负载 / 平均在 1.65～2.05，CV 0.37～0.52。
+
+这个玩具里没有出现「全部塌到一两个专家」的极端坍缩（专家很小、任务需要多个专家分工），看到的是更常见的情况：**初始的偏好不会被自动纠正**。专家数越多、训练越长、路由器学习率越大，富者愈富越明显。
+
+##MD
+---
+## 4 辅助负载均衡损失
+
+### 4.1 公式
+
+**Switch Transformer**（arXiv 2101.03961，§2.2 式 (4)–(6)；GShard 2006.16668 也是同一思路）：
+
+$$\mathcal L_{aux}=\alpha\cdot N\cdot\sum_{i=1}^{N}f_i\,P_i,\qquad f_i=\frac1T\sum_{x\in\mathcal B}\mathbb 1\{\arg\max p(x)=i\},\qquad P_i=\frac1T\sum_{x\in\mathcal B}p_i(x)$$
+
+$f_i$ = 实际被路由到专家 $i$ 的 token 比例，$P_i$ = 路由器给专家 $i$ 的平均概率。论文：均匀分布时最小，全文用 $\alpha=10^{-2}$。
+
+**DeepSeekMoE**（2401.06066，§3.3 专家级均衡损失）把它推广到 top-$K'$ 和细粒度专家：
+
+$$\mathcal L_{\text{ExpBal}}=\alpha_1\sum_{i=1}^{N'}f_iP_i,\qquad f_i=\frac{N'}{K'T}\sum_{t=1}^{T}\mathbb 1(\text{token } t \text{ 选了专家 } i),\qquad P_i=\frac1T\sum_{t=1}^{T}s_{i,t}$$
+
+其中 $N'=mN-K_s$（路由专家数）、$K'=mK-K_s$（每 token 激活的路由专家数）。$\frac{N'}{K'T}$ 这个系数让完全均衡时 $f_i=1$，从而 $\sum f_iP_i=1$，和专家数无关。DeepSeek-V2 用 $\alpha_1=0.003$（另有设备级 $\alpha_2=0.05$、通信均衡 $\alpha_3=0.02$）；V3 的「序列级」版本同样形式，$\alpha=0.0001$（第 6 节）。
+
+两者其实是一回事：$K=1$ 时 DeepSeekMoE 的 $f_i$ 正好是 Switch 的 $N\cdot f_i$，系数 $N$ 被吸收进了 $f_i$。
+
+##CODE
+def aux_loss_switch(s, idx, n_exp):
+    """Switch 式（top-1）：α·N·Σ f_i P_i（这里不乘 α）。s: [T,N] softmax 概率；idx: [T,1]。"""
+    f = torch.bincount(idx[:, 0], minlength=n_exp).float() / s.size(0)     # 比例，加起来 = 1
+    return n_exp * (f * s.mean(0)).sum()
+
+def expbal_loss_ref(s, idx, n_exp, k):
+    """DeepSeekMoE 式 L_ExpBal / α1。s: [T,N] 亲和度；idx: [T,k]。"""
+    T = s.size(0)
+    f = torch.bincount(idx.flatten(), minlength=n_exp).float() * n_exp / (k * T)   # 均衡时每个 f_i = 1
+    P = s.mean(0)
+    return (f * P).sum()
+
+torch.manual_seed(1)
+lg = torch.randn(256, 8)
+s1, _, i1 = route_softmax(lg, 1)
+check("K=1 时 DeepSeekMoE 式 == Switch 式", expbal_loss_ref(s1, i1, 8, 1), aux_loss_switch(s1, i1, 8))
+if HAVE_MM:   # MiniMind 的写法：load = one_hot(topk_idx).mean(0)，aux = (load * scores.mean(0)).sum() * N
+    load = F.one_hot(i1, 8).float().mean(0)
+    check("Switch 式 == MiniMind 的 aux_loss / α", (load * s1.mean(0)).sum() * 8, aux_loss_switch(s1, i1, 8))
+# 完全均衡：每个专家正好分到 T·K/N 个槽位、P_i = 1/N → 损失 = 1
+idx_bal = torch.arange(256 * 2).view(256, 2) % 8
+print("完全均衡时 Σf_iP_i =", expbal_loss_ref(torch.full((256, 8), 1 / 8), idx_bal, 8, 2).item())
+# 全部塌到专家 0、1：
+idx_col = torch.tensor([[0, 1]]).repeat(256, 1); s_col = torch.zeros(256, 8); s_col[:, :2] = .5
+print("全部塌到 2 个专家时 Σf_iP_i =", expbal_loss_ref(s_col, idx_col, 8, 2).item(), "（= N/K）")
+
+##MD
+### 4.2 $f_i$ 不可导，乘积为什么还能起作用？
+
+$f_i$ 来自 `topk` / `argmax` 的计数，对路由器参数**不可导**（是分段常数）；$P_i$ 是 softmax 概率的平均，**可导**。所以反向传播时 $f_i$ 就是一个常数**权重**：
+
+$$\frac{\partial}{\partial z_{i,t}}\sum_j f_jP_j=\frac1T\sum_j f_j\,\frac{\partial s_{j,t}}{\partial z_{i,t}}=\frac1T\,s_{i,t}\Big(f_i-\sum_j f_j\,s_{j,t}\Big)$$
+
+（$z_{i,t}=u_t^\top e_i$ 是 logit，用了 softmax 的导数 $\partial s_j/\partial z_i=s_j(\delta_{ij}-s_i)$。）括号里是「专家 $i$ 的负载」减去「这个 token 眼里的平均负载」：
+
+- **过载**的专家（$f_i$ 大）梯度为正，梯度下降会**压低**它的 logit；欠载的被抬高。
+- 越过载压得越狠：相当于「按当前负载给每个专家的概率加一个惩罚系数」。
+- 只惩罚 $P_i$（概率）而不是直接惩罚 $f_i$：概率降下去，下一步的 top-k 选择就会变，$f_i$ 随之下降。
+
+下面用一组偏向专家 0 的 logits 验证这个手推梯度。
+
+##CODE
+torch.manual_seed(2)
+z = (torch.randn(512, 8) + torch.tensor([1.5, .8, 0, 0, 0, 0, -.5, -.5])).requires_grad_(True)   # 偏爱专家 0、1
+s, _, idx = route_softmax(z, 2, norm_topk=False)
+L = expbal_loss_ref(s, idx, 8, 2)
+L.backward()
+with torch.no_grad():
+    f = torch.bincount(idx.flatten(), minlength=8).float() * 8 / (2 * 512)
+    grad_hand = s * (f - (s * f).sum(-1, keepdim=True)) / 512        # 上面的公式
+check("手推梯度 == autograd", z.grad, grad_hand)
+print("专家      :", list(range(8)))
+print("f_i       :", np.round(f.numpy(), 2), "（均衡时全是 1）")
+print("P_i       :", np.round(s.mean(0).detach().numpy(), 3))
+print("Σ_t ∂L/∂z :", np.round(z.grad.sum(0).numpy() * 1e3, 2), "×1e-3（正 = 梯度下降会压低）")
+
+##MD
+**怎么读：** 手推公式和 autograd 完全一致。专家 0 的负载是平均的 3.04 倍，它的 logit 梯度之和最大（+0.397），梯度下降会把它压得最狠；6 个欠载的专家梯度都是负的，会被抬高。注意专家 1 的负载也有 1.81 倍，梯度却只有 +0.036：公式里比的是 $f_i$ 和「这个 token 眼里的平均负载」$\sum_j f_js_{j,t}$，而大多数 token 的概率都压在专家 0（$f_0=3.04$）上，这个加权平均本身就很高，专家 1 相对它并不算过载。损失会先处理最过载的那个。
+
+### 4.3 容量因子与 token dropping
+
+真实系统里专家放在不同的 GPU 上，每个专家的输入 buffer 要**预先分配好固定大小**（静态形状对 TPU/GPU 编译和通信都友好）。Switch Transformer 定义
+
+$$\text{expert capacity}=\frac{\text{每个 batch 的 token 数}}{\text{专家数}}\times\text{capacity factor}$$
+
+（top-$K$ 时 token 数换成槽位数 $T\cdot K$。）capacity factor $>1$ 留出余量；超出容量的 token **跳过这个专家**，只通过残差连接直接进入下一层（Switch §2.2 原文）。
+
+- DeepSeek-V2：训练时用 token dropping，每台设备的容量因子 1.0，但约 10% 的训练序列保证不丢 token；评测时不丢。
+- DeepSeek-V3：负载均衡做得足够好，**训练和推理都不丢 token**（§2.1.2 "No Token-Dropping"）。
+
+用第 3 节训练好的（不均衡的）模型的路由结果，算一下不同容量因子下会丢多少：
+
+##CODE
+def drop_rate(idx, n_exp, cf):
+    """按 token 顺序先到先得，每个专家最多收 ceil(cf·T·K/N) 个槽位，返回被丢掉的槽位比例。"""
+    T, k = idx.shape
+    cap = math.ceil(cf * T * k / n_exp)
+    sel = torch.zeros(T, n_exp, dtype=torch.bool).scatter(1, idx, True)
+    keep = sel & (sel.cumsum(0) <= cap)
+    return 1 - keep.sum().item() / (T * k)
+
+idx_none = runs["none"][0]["eval_idx"]                                 # 不均衡模型在评估集上的路由
+idx_rand = torch.rand(4096, 8).topk(2, dim=-1).indices                  # 对照：随机（期望上均衡）的路由
+cfs = [1.0, 1.25, 1.5, 2.0, 2.5]
+d_none, d_rand = [drop_rate(idx_none, 8, c) for c in cfs], [drop_rate(idx_rand, 8, c) for c in cfs]
+fig, ax = plt.subplots(figsize=(6.5, 3))
+ax.plot(cfs, np.array(d_none) * 100, "o-", label="第 3 节不均衡模型的路由"); ax.plot(cfs, np.array(d_rand) * 100, "s-", label="随机路由（期望均衡）")
+ax.set_xlabel("capacity factor"); ax.set_ylabel("被丢掉的槽位 %"); ax.set_title("容量上限下的 token dropping"); ax.legend(); plt.tight_layout(); plt.show()
+for c, a, b in zip(cfs, d_none, d_rand): print(f"CF={c:4.2f}: 不均衡 {a*100:5.1f}%   随机 {b*100:5.1f}%")
+r = runs["none"][0]
+print(f"不均衡模型：不限容量 loss {r['loss']:.4f}  →  CF=1.0 丢 token 后 loss {r['loss_cf']:.4f}")
+
+##MD
+**怎么读：** 第 3 节那个不均衡模型在容量因子 1.0 下有 20.3% 的槽位被丢掉，随机路由只丢 1.0%（随机波动）。不均衡模型要把容量因子开到 2.0（最大负载是平均的 1.87 倍）才不丢，代价是每个专家的 buffer 和通信量都翻倍。丢掉的 token 只剩残差：同一个模型在评估集上的 loss 从 0.1371 涨到 0.2569。
+
+##MD
+### 练习 1：实现 DeepSeekMoE 的专家级均衡损失
+
+给定亲和度 `s [T, N]`（softmax 概率）和每个 token 选中的专家 `idx [T, K]`，返回 $\sum_i f_iP_i$（不乘 $\alpha_1$）。要求：$f_i$ 用 $\frac{N}{KT}\sum_t\mathbb 1(\cdot)$，梯度只能通过 $P_i$ 流回 `s`。提示：`torch.bincount` 或 `F.one_hot(...).sum`。
+
+##CODE
+def my_expbal_loss(s, idx):
+    # s: [T, N] 亲和度（可导）；idx: [T, K] 选中的专家编号
+    # 返回标量 Σ_i f_i · P_i
+    raise NotImplementedError
+
+print("写完后运行下一格的测试")
+
+##CODE
+def _test_expbal():
+    torch.manual_seed(5)
+    for T_, N_, K_ in [(64, 8, 2), (100, 16, 4), (37, 6, 1)]:
+        z_ = torch.randn(T_, N_, requires_grad=True)
+        s_, _, i_ = route_softmax(z_, K_, norm_topk=False)
+        got = my_expbal_loss(s_, i_)
+        check(f"L_ExpBal T={T_} N={N_} K={K_}", got, expbal_loss_ref(s_, i_, N_, K_))
+        g1, = torch.autograd.grad(got, z_, retain_graph=True)
+        g2, = torch.autograd.grad(expbal_loss_ref(s_, i_, N_, K_), z_)
+        check(f"梯度 T={T_} N={N_} K={K_}", g1, g2)
+exercise("DeepSeekMoE 专家级均衡损失", _test_expbal)
+
+##MD
+---
+## 5 DeepSeekMoE：细粒度专家 + 共享专家
+
+DeepSeekMoE（arXiv 2401.06066）认为传统 MoE（如 GShard 的 N 个大专家、top-2）有两个问题：**知识混杂**（专家少，一个专家被迫学很多不相干的东西）和**知识冗余**（每个专家都要重复学一些通用知识）。对应两个改动：
+
+### 5.1 细粒度专家切分（fine-grained expert segmentation）
+
+把每个专家的 FFN 中间维切成 $1/m$，专家数变成 $mN$、激活数变成 $mK$：**总参数和激活参数都不变**，但组合方式多得多。论文的例子：$N=16$、top-2 只有 $\binom{16}{2}=120$ 种组合；切 4 份后 64 个专家选 8 个，有 $\binom{64}{8}=4{,}426{,}165{,}368$ 种。
+
+### 5.2 共享专家隔离（shared expert isolation）
+
+拿出 $K_s$ 个专家做**共享专家**，每个 token 都走、不经过路由器，负责通用知识；路由专家变成 $mN-K_s$ 个、每 token 激活 $mK-K_s$ 个（总激活数不变）：
+
+$$h_t=\sum_{i=1}^{K_s}\mathrm{FFN}_i(u_t)+\sum_{i=K_s+1}^{mN}\big(g_{i,t}\,\mathrm{FFN}_i(u_t)\big)+u_t$$
+
+（2401.06066 §3.2 式 (9)–(11)，$g_{i,t}$ 是 softmax 亲和度、只保留 top-$(mK-K_s)$。）DeepSeekMoE 16B：每层 2 个共享 + 64 个路由专家（每个是标准 FFN 的 0.25 倍），每 token 激活 2 共享 + 6 路由。
+
+##CODE
+print(f"C(16, 2) = {math.comb(16, 2):,}")
+print(f"C(64, 8) = {math.comb(64, 8):,}")
+print(f"C(256, 8)（V3 每层的路由组合数）= {math.comb(256, 8):.3e}")
+
+def toy_params(n_exp, k, h, n_shared=0, d_in=D_IN, d_out=D_OUT):
+    per = d_in * h + h * d_out                                   # 每个小专家（无 bias）
+    return dict(专家总参数=(n_exp + n_shared) * per, 每token激活=(k + n_shared) * per, 路由器=d_in * n_exp)
+CFG5 = {"粗粒度 8 专家 top-2 (h=8)": dict(n_exp=8, k=2, h=8),
+        "细粒度 32 专家 top-8 (h=2)": dict(n_exp=32, k=8, h=2),
+        "细粒度+共享 1 共享 + 31 路由 top-7 (h=2)": dict(n_exp=31, k=7, h=2, n_shared=1)}
+for name, c in CFG5.items():
+    print(f"{name:34s}", toy_params(**c), f" 组合数 C({c['n_exp']},{c['k']}) = {math.comb(c['n_exp'], c['k']):,}")
+
+##MD
+三种配置的专家总参数和每 token 激活参数**完全一样**（1536 / 384），只是切法不同。在第 3 节的玩具任务上各训 3 个种子（都加 $\alpha=0.1$ 的辅助损失，免得负载不均衡干扰对比）：
+
+##CODE
+t = time.time()
+res5 = {name: [train_toy("aux", s, alpha=0.1, **c) for s in SEEDS] for name, c in CFG5.items()}
+print(f"9 次训练用时 {time.time() - t:.1f}s")
+for name, rs in res5.items():
+    ls = np.array([r["loss"] for r in rs])
+    print(f"{name:34s} 评估 loss {ls.mean():.4f} ± {ls.std():.4f}   各种子 {np.round(ls, 4)}")
+
+##MD
+**怎么读：** 三种切法参数完全相同。细粒度（32 个小专家选 8 个）的平均 loss 0.1241，比粗粒度（8 个选 2 个）的 0.1337 低约 7%，方向和 DeepSeekMoE 论文一致；但差距只有两倍左右的种子标准差，单看第 0 个种子细粒度（0.1299）反而比粗粒度（0.1267）差，不能算显著。加 1 个共享专家（0.1278 ± 0.0020）在这里没有比纯细粒度更好：这个任务的 16 个簇各有独立的映射 $A_k$，没有「所有 token 都需要的公共知识」，共享专家的价值体现不出来。真实语言模型里，语法、常用词这类通用知识才是共享专家要承担的。
+
+##MD
+---
+## 6 DeepSeek-V3 的路由
+
+### 6.1 sigmoid 亲和度 + 只在选中的专家上归一化
+
+DeepSeek-V3（arXiv 2412.19437，§2.1.2 式 (12)–(16)）：
+
+$$
+h'_t=u_t+\sum_{i=1}^{N_s}\mathrm{FFN}^{(s)}_i(u_t)+\sum_{i=1}^{N_r}g_{i,t}\,\mathrm{FFN}^{(r)}_i(u_t),\qquad
+s_{i,t}=\mathrm{Sigmoid}(u_t^\top e_i)
+$$
+$$
+g'_{i,t}=\begin{cases}s_{i,t}, & s_{i,t}+b_i\in\mathrm{Topk}(\{s_{j,t}+b_j\mid 1\le j\le N_r\},K_r)\\0,&\text{otherwise}\end{cases},\qquad
+g_{i,t}=\frac{g'_{i,t}}{\sum_{j=1}^{N_r}g'_{j,t}}
+$$
+
+- **sigmoid 而不是 softmax**：每个专家的亲和度独立在 (0,1)，不再是「256 个专家抢 1 的概率质量」。sigmoid 的和不是 1，所以必须在选中的 $K_r$ 个上**归一化**。
+- **$b_i$ 只用于路由**（选谁），门控值 $g$ 仍然用原始的 $s_{i,t}$（论文原话：bias 只用于 routing）。bias 改变的是「哪些专家进入 top-$K$」，不改变「进入之后各占多少权重」。
+- HF 上 DeepSeek-V3 的 config 还有 `routed_scaling_factor: 2.5`（归一化后的门控再乘 2.5），论文正文里没有展开，这里只提一句。
+
+### 6.2 无辅助损失的负载均衡（auxiliary-loss-free）
+
+辅助损失的问题：$\alpha$ 小了管不住，大了它的梯度会和任务 loss 打架、伤害效果。V3（沿用 Wang et al. 2024, arXiv 2408.15664）改成**每个训练步结束后**看这一步各专家的负载：
+
+$$b_i \leftarrow b_i-\gamma\ \ (\text{专家 } i \text{ 过载}),\qquad b_i\leftarrow b_i+\gamma\ \ (\text{欠载})$$
+
+$\gamma$ 叫 bias update speed：前 14.3T token 用 $\gamma=0.001$，最后 500B token 设为 0。bias **不是梯度学出来的**，不进入 loss，所以不会给主任务带来任何干扰梯度。
+
+另外 V3 还保留一个**极小的序列级均衡损失** $\mathcal L_{\text{Bal}}=\alpha\sum_{i=1}^{N_r}f_iP_i$，$\alpha=0.0001$：形式同 4.1 节，但 $f_i,P_i$ 在**每条序列内**统计，$P_i$ 用的是每行归一化后的 $s'_{i,t}=s_{i,t}/\sum_j s_{j,t}$（式 (17)–(20)），防止单条序列内极端不均衡。
+
+##CODE
+def route_v3(u, centroids, b, k):
+    """DeepSeek-V3 路由。u: [T,d]，centroids: [N,d]（e_i），b: [N]。返回稠密门控 g [T,N] 和 idx [T,k]。"""
+    s = torch.sigmoid(u @ centroids.T)                  # s_{i,t}，每个独立在 (0,1)
+    idx = (s + b).topk(k, dim=-1).indices               # 选择：用 s + b
+    g = torch.zeros_like(s).scatter(1, idx, s.gather(1, idx))   # g'：值用原始 s
+    return g / g.sum(-1, keepdim=True), idx             # 在选中的 k 个上归一化
+
+def update_bias(b, idx, n_exp, gamma):
+    """一个训练步之后：负载高于平均的 −γ，低于平均的 +γ（等于平均不动）。"""
+    load = torch.bincount(idx.flatten(), minlength=n_exp).float()
+    return b + gamma * torch.sign(load.mean() - load)
+
+torch.manual_seed(3)
+T, d, N, K = 2000, 16, 8, 2
+u = torch.randn(T, d) + 0.6 * torch.randn(d)            # 带公共方向的 token → 天然不均衡
+cent = torch.randn(N, d) * 0.5
+b = torch.zeros(N)
+g0, idx0 = route_v3(u, cent, b, K)
+hist = [torch.bincount(idx0.flatten(), minlength=N).float() / (T * K) * N]
+for it in range(300):                                    # 只模拟 bias 更新（不训练任何参数）
+    _, idx_ = route_v3(u, cent, b, K)
+    b = update_bias(b, idx_, N, gamma=0.01)
+    hist.append(torch.bincount(idx_.flatten(), minlength=N).float() / (T * K) * N)
+g1, idx1 = route_v3(u, cent, b, K)
+hist = torch.stack(hist)
+print("负载/平均  更新前:", np.round(hist[0].numpy(), 2))
+print("负载/平均 300 轮后:", np.round(hist[-1].numpy(), 2))
+print("学到的 bias      :", np.round(b.numpy(), 3))
+# 性质 1：选择没变的 token，门控权重一模一样（bias 不进入门控值）
+same = (idx0.sort(-1).values == idx1.sort(-1).values).all(-1)
+check("选择没变的 token：加 bias 前后门控权重相同", g1[same], g0[same])
+print(f"有 {(~same).sum().item()} / {T} 个 token 的选择被 bias 改变了；它们的权重仍然只由原始 s 决定：")
+t_ = (~same).nonzero()[0].item()
+print(f"  token {t_}: 之前选 {idx0[t_].tolist()} 权重 {np.round(g0[t_][idx0[t_]].numpy(), 3)}  →  之后选 {idx1[t_].tolist()} 权重 {np.round(g1[t_][idx1[t_]].numpy(), 3)}")
+s_t = torch.sigmoid(u[t_] @ cent.T)
+check("  新权重 = 原始 s 在新选择上归一化", g1[t_][idx1[t_]], s_t[idx1[t_]] / s_t[idx1[t_]].sum())
+
+##CODE
+fig, ax = plt.subplots(1, 2, figsize=(11, 3.2))
+ax[0].plot(hist.numpy()); ax[0].axhline(1, ls="--", c="gray"); ax[0].set_xlabel("bias 更新轮数"); ax[0].set_ylabel("负载 / 平均"); ax[0].set_title("只调 bias（γ=0.01），8 个专家的负载")
+ax[1].plot(hist.max(1).values.numpy(), label="最大负载 / 平均"); ax[1].plot(hist.min(1).values.numpy(), label="最小负载 / 平均"); ax[1].axhline(1, ls="--", c="gray")
+ax[1].set_xlabel("bias 更新轮数"); ax[1].legend(); ax[1].set_title("最忙 / 最闲的专家")
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 只调 bias、不训练任何参数：一开始专家 5 拿到平均的 2.51 倍、专家 0 只有 0.17 倍；300 轮后所有专家都在 0.98～1.03 之间。学到的 bias 正好反过来：最过载的专家 5 是 −0.32，最欠载的专家 0 是 +0.36。2000 个 token 里有 1178 个的选择被 bias 改变了，但 check 证明：选择没变的 token 门控权重一模一样；选择变了的 token（例如 token 0 从 [7, 6] 换成 [7, 0]），新权重也只是原始 sigmoid 分数在新选择上的归一化，bias 的数值没有混进去。
+
+### 6.3 节点受限路由（node-limited routing）
+
+V3 的 256 个路由专家分布在多台机器（节点）上，跨节点走 InfiniBand，比节点内的 NVLink 慢得多。V3 规定**每个 token 最多发往 $M=4$ 个节点**：先按「每个节点上亲和度最高的 $K_r/M$ 个专家的分数之和」给节点打分，选出前 $M$ 个节点，再只在这些节点的专家里选 top-$K_r$（§2.1.2）。V2 是「设备受限路由」，$M=3$（路由专家分布在 $D=8$ 台设备上）。
+
+HF 的 V3 实现把这一步写成「分组受限」：`n_group: 8`、`topk_group: 4`，即 256 个专家分 8 组、每个 token 只在 4 个组里选。
+
+##CODE
+def node_limited_topk(s_sel, k, n_nodes, M):
+    """s_sel: [T,N] 用于选择的分数（V3 里是 s + b）。专家按编号连续地分到 n_nodes 个节点。"""
+    T, N = s_sel.shape
+    grp = s_sel.view(T, n_nodes, N // n_nodes)                       # [T, 节点, 每节点专家数]
+    node_score = grp.topk(k // M, dim=-1).values.sum(-1)             # 每个节点：最高 K_r/M 个分数之和
+    top_nodes = node_score.topk(M, dim=-1).indices                   # 选 M 个节点
+    ok = torch.zeros(T, n_nodes, dtype=torch.bool).scatter(1, top_nodes, True)
+    masked = grp.masked_fill(~ok.unsqueeze(-1), float("-inf")).view(T, N)
+    return masked.topk(k, dim=-1).indices
+
+torch.manual_seed(4)
+s_big = torch.sigmoid(torch.randn(1000, 256))            # V3 规模：256 个路由专家、8 个节点、K_r=8、M=4
+idx_free = s_big.topk(8, dim=-1).indices
+idx_lim = node_limited_topk(s_big, 8, n_nodes=8, M=4)
+nodes = lambda ix: torch.stack([torch.unique(r // 32).numel() * torch.ones(()) for r in ix])
+print(f"不限制：每个 token 平均涉及 {nodes(idx_free).mean():.2f} 个节点，最多 {nodes(idx_free).max():.0f} 个")
+print(f"M = 4 ：每个 token 平均涉及 {nodes(idx_lim).mean():.2f} 个节点，最多 {nodes(idx_lim).max():.0f} 个")
+assert nodes(idx_lim).max() <= 4
+check("M = 节点数时退化为普通 top-k", node_limited_topk(s_big, 8, 8, 8).sort(-1).values, idx_free.sort(-1).values)
+kept = torch.gather(s_big, 1, idx_lim).sum(-1) / torch.gather(s_big, 1, idx_free).sum(-1)
+print(f"受限后选中专家的亲和度之和 / 不受限：平均 {kept.mean():.4f}（几乎不损失）")
+
+##MD
+### 练习 2：实现 DeepSeek-V3 的路由
+
+输入 token 向量 `u [T,d]`、质心 `centroids [N,d]`、bias `b [N]`、`k`，返回**稠密**门控 `g [T,N]`：sigmoid 亲和度；用 $s+b$ 选 top-$k$；门控值用原始 $s$；在选中的 $k$ 个上归一化。测试会检查：和参考实现一致、每行恰好 $k$ 个非零且和为 1、把 bias 整体加一个常数结果不变。
+
+##CODE
+def my_route_v3(u, centroids, b, k):
+    # 返回 g: [T, N]
+    raise NotImplementedError
+
+print("写完后运行下一格的测试")
+
+##CODE
+def _test_v3():
+    torch.manual_seed(6)
+    u_, c_, b_ = torch.randn(50, 12), torch.randn(16, 12), torch.randn(16) * .3
+    g = my_route_v3(u_, c_, b_, 4)
+    check("my_route_v3 == route_v3", g, route_v3(u_, c_, b_, 4)[0])
+    assert ((g > 0).sum(-1) == 4).all(), "每行应恰好 4 个非零"
+    check("每行门控之和为 1", g.sum(-1), torch.ones(50))
+    check("bias 整体平移不改变结果", my_route_v3(u_, c_, b_ + 5.0, 4), g)
+exercise("DeepSeek-V3 路由", _test_v3)
+
+##MD
+---
+## 7 实验：三种负载均衡策略对比
+
+在第 3 节的玩具任务上对比（每种 3 个种子，模型初始化、数据顺序在不同方法间完全相同）：
+
+| 方法 | 做法 |
+|---|---|
+| ① none | 不做均衡（第 3 节已经训好） |
+| ② aux | 加 $\alpha\sum f_iP_i$（4.1 节，$P_i$ 用归一化后的 sigmoid 亲和度），$\alpha\in\{0.01, 0.3, 3\}$ |
+| ③ bias | V3 无辅助损失：每步 $b_i\mathrel{-}=\gamma\,\mathrm{sign}(\text{load}_i-\overline{\text{load}})$，$\gamma\in\{0.001, 0.01\}$ |
+
+指标：评估集上的任务 loss（MSE）；**容量因子 1.0 下的 loss**（超容量的槽位被丢弃，模拟有容量上限的系统）；评估集负载的最大值 / 平均值、变异系数 CV（标准差 / 均值）；最后 100 步**每个 batch** 的最大负载 / 平均（真实系统每一步都要等最忙的专家）。
+
+注意玩具任务只有 600 步，$\alpha$、$\gamma$ 的合适取值和论文（$\alpha_1=0.003$、$\gamma=0.001$ 训 14.3T token）不可直接类比。
+
+##CODE
+t = time.time()
+CFG7 = {"aux α=0.01": ("aux", dict(alpha=0.01)), "aux α=0.3": ("aux", dict(alpha=0.3)), "aux α=3": ("aux", dict(alpha=3.0)),
+        "bias γ=0.001": ("bias", dict(gamma=0.001)), "bias γ=0.01": ("bias", dict(gamma=0.01))}
+for name, (mth, kw) in CFG7.items():
+    runs[name] = [train_toy(mth, s, **kw) for s in SEEDS]
+print(f"15 次训练用时 {time.time() - t:.1f}s\n")
+summary = {}
+print(f"{'方法':14s} {'评估 loss':>16s} {'CF=1.0 时 loss':>16s} {'最大负载/平均':>12s} {'CV':>6s} {'每步最大负载':>10s}")
+for name, rs in runs.items():
+    ls, lc = np.array([r["loss"] for r in rs]), np.array([r["loss_cf"] for r in rs])
+    mx, cv = np.array([r["maxload"] for r in rs]), np.array([r["cv"] for r in rs])
+    inst = np.array([(r["loads"][-100:].max(1) * 8).mean() for r in rs])
+    summary[name] = (ls.mean(), lc.mean(), mx.mean(), cv.mean(), inst.mean())
+    print(f"{name:14s} {ls.mean():.4f} ± {ls.std():.4f} {lc.mean():8.4f} ± {lc.std():.4f} {mx.mean():10.2f} {cv.mean():8.2f} {inst.mean():10.2f}")
+
+##CODE
+fig, ax = plt.subplots(1, 3, figsize=(14, 3.6))
+show = ["none", "aux α=0.3", "aux α=3", "bias γ=0.001", "bias γ=0.01"]
+cols = dict(zip(show, ["#d9480f", "#1d2bd8", "#8b96ff", "#0b8a64", "#b7791f"]))
+for name in show:
+    ax[0].plot(smooth(runs[name][0]["loads"].max(1, keepdims=True) * 8, 15)[:, 0], label=name, c=cols[name])
+ax[0].axhline(1, ls="--", c="gray"); ax[0].set_xlabel("训练步"); ax[0].set_ylabel("每个 batch 的最大负载 / 平均"); ax[0].set_title("最忙专家的负载（seed 0，滑动平均 15 步）"); ax[0].legend(fontsize=8)
+wbar = .16
+for j, name in enumerate(["none", "aux α=0.3", "bias γ=0.001"]):
+    ax[1].bar(np.arange(8) + (j - 1) * wbar * 1.6, runs[name][0]["load"] * 8, wbar * 1.6, label=name, color=cols[name])
+ax[1].axhline(1, ls="--", c="gray"); ax[1].set_xticks(range(8)); ax[1].set_xlabel("专家"); ax[1].set_ylabel("负载 / 平均"); ax[1].set_title("评估集负载（seed 0）"); ax[1].legend(fontsize=8)
+for name, (ls, lc, mx, cv, inst) in summary.items():
+    c = cols.get(name, "#5d5a66")
+    ax[2].scatter(inst, ls, c=c, marker="o", s=50); ax[2].scatter(inst, lc, c=c, marker="x", s=50)
+    ax[2].annotate(name, (inst, ls), fontsize=8, xytext=(4, 4), textcoords="offset points")
+ax[2].set_xlabel("每步最大负载 / 平均（越接近 1 越均衡）"); ax[2].set_ylabel("评估 loss"); ax[2].set_title("均衡度 vs 效果（●不限容量  ×CF=1.0）")
+plt.tight_layout(); plt.show()
+
+##CODE
+r = runs["bias γ=0.001"][0]; r2 = runs["bias γ=0.01"][0]
+fig, ax = plt.subplots(1, 2, figsize=(11, 3.2))
+ax[0].plot(r["biases"]); ax[0].set_xlabel("训练步"); ax[0].set_ylabel("b_i"); ax[0].set_title("bias γ=0.001：8 个专家的 bias（seed 0）")
+ax[1].plot(r2["loads"].max(1) * 8, lw=.7, c="#b7791f", label="γ=0.01 每步"); ax[1].plot(r["loads"].max(1) * 8, lw=.7, c="#0b8a64", label="γ=0.001 每步")
+ax[1].axhline(1, ls="--", c="gray"); ax[1].set_xlabel("训练步"); ax[1].set_ylabel("最大负载 / 平均"); ax[1].set_title("每个 batch 的最大负载（seed 0）"); ax[1].legend(fontsize=8)
+plt.tight_layout(); plt.show()
+xe = make_batch(4096, torch.Generator().manual_seed(999))[0]
+for name in ["bias γ=0.001", "bias γ=0.01"]:
+    m_ = runs[name][0]["model"]
+    with torch.no_grad(): s_ = torch.sigmoid(m_.gate(xe))
+    b_ = m_.b.numpy()
+    print(f"{name}: 训练后 sigmoid 亲和度的平均 {s_.mean():.3f}，各专家平均分的极差 {(s_.mean(0).max() - s_.mean(0).min()):.3f}；"
+          f"最终 bias {np.round(b_, 3)}（整体平移不影响选择，有效的是相对差 {b_.max() - b_.min():.3f}）")
+
+##MD
+**怎么读（本次运行的实际结果）：**
+
+1. **不均衡的代价主要在「容量」和「每步最慢的专家」上。** 不限容量时，none（0.1413 ± 0.0074）、aux α=0.3（0.1348 ± 0.0045）、bias γ=0.001（0.1419 ± 0.0035）的任务 loss 差距在种子噪声以内；但一旦设容量因子 1.0，none 的 loss 涨到 0.2468，而两种均衡方法只涨到 0.152～0.155。每个 batch 的最大负载 none 是平均的 1.90 倍，均衡后是 1.14～1.15 倍：专家并行时，这几乎就是每步耗时的比例。
+2. **辅助损失的 α 有两难。** α=0.01 太小，几乎管不住（最大负载 1.65，CF=1.0 时 loss 0.2198）；α=0.3 刚好；α=3 负载同样均衡（1.12），但任务 loss 涨到 0.1728 ± 0.0041，比 none 差了约 20%：均衡损失的梯度和任务梯度在抢路由器。这正是 V3 想绕开的问题。
+3. **bias（γ=0.001）不需要调 α，也不产生任何干扰梯度**：最终负载 1.09（CV 0.05），任务 loss 和不做均衡相当。代价是收敛慢：中图显示 aux 在 20 步内就把最大负载压到 1.2 左右，而 bias 每步只能移动 0.001，前 300 步还在调整（下图左，bias 先线性走到 ±0.15 左右，再回落到 0 附近小幅波动）。
+4. **γ 要和亲和度的尺度匹配。** γ=0.01 的 bias 前 100 步就把负载压到 1.2 以下，但之后每个 batch 的最大负载又涨回 1.6～2.0，评估集负载 1.87，loss 0.1539 也最差之一。原因见下一格的打印：训练后路由器把 sigmoid 分数压得很小（平均只有 0.06～0.09），各专家平均分的极差只有 0.05～0.09；γ=0.01 走一步就是这个极差的五分之一左右，大批 token 一起换专家，bias 在平衡点附近来回跳（γ=0.001 一步只有极差的约 1/85）。另外 γ=0.01 的 8 个 bias 最后都漂到了 0.75 附近：sign 更新每步的增减不一定抵消，会整体漂移，但整体平移不影响 top-k 选择，起作用的只是它们之间的相对差。
+5. **和论文的关系**：V3 的消融（§4.5.2）在 15.7B 和 228.7B 的模型上发现无辅助损失策略在多数基准上更好（例如 Pile-test BPB 0.727 → 0.724、0.656 → 0.652）。这个 600 步的玩具太小，复现不出这种幅度的效果差异；它能复现的是机制：α 的两难、bias 不碰梯度也能均衡、γ 太大会震荡。
+
+##MD
+---
+## 8 真实规模
+
+### 8.1 DeepSeek-V3：671B 总参、37B 激活
+
+配置（论文 §4.2，另外 3 项取自 HF 上 DeepSeek-V3-Base 的 `config.json`）：61 层、hidden 7168；MLA 128 头、每头 128 维、KV 压缩维 512、Q 压缩维 1536、解耦 RoPE 每头 64 维；前 3 层稠密 FFN（HF: `intermediate_size` 18432），其余 58 层 MoE，每层 1 共享 + 256 路由专家、每个专家中间维 2048、每 token 激活 8 个路由专家；词表（HF: `vocab_size` 129280，论文说 128K），输入 embedding 和输出头不共享（HF: `tie_word_embeddings: false`）。MLA 的各个投影矩阵在 MLA 专题会详细讲，这里只数参数。
+
+##CODE
+V3 = dict(L=61, d=7168, n_h=128, d_h=128, d_hR=64, d_c=512, d_cq=1536, n_dense=3, d_ff_dense=18432,
+          n_s=1, n_r=256, k_r=8, d_e=2048, vocab=129280)
+def v3_params(c):
+    d, nh = c["d"], c["n_h"]
+    attn = (d * c["d_cq"] + c["d_cq"]                                   # W^DQ + q 的 RMSNorm
+            + c["d_cq"] * nh * (c["d_h"] + c["d_hR"])                   # W^UQ 和 W^QR（每头 128 + 64）
+            + d * (c["d_c"] + c["d_hR"]) + c["d_c"]                     # W^DKV + W^KR（共享的 RoPE key）+ kv 的 RMSNorm
+            + c["d_c"] * nh * (c["d_h"] + c["d_h"])                     # W^UK 和 W^UV
+            + nh * c["d_h"] * d)                                        # W^O
+    norms = 2 * d                                                       # 每层两个 RMSNorm
+    expert = 3 * d * c["d_e"]                                           # SwiGLU 专家：gate/up/down
+    dense_ffn = 3 * d * c["d_ff_dense"]
+    router = c["n_r"] * d + c["n_r"]                                    # 质心 e_i + bias b_i
+    n_moe = c["L"] - c["n_dense"]
+    emb = head = c["vocab"] * d
+    total = c["L"] * (attn + norms) + c["n_dense"] * dense_ffn + n_moe * ((c["n_s"] + c["n_r"]) * expert + router) + emb + head + d
+    active = c["L"] * (attn + norms) + c["n_dense"] * dense_ffn + n_moe * ((c["n_s"] + c["k_r"]) * expert + router) + emb + head + d
+    parts = {"注意力 (MLA) ×61": c["L"] * attn, "稠密 FFN ×3": c["n_dense"] * dense_ffn,
+             "路由专家 ×58×256": n_moe * c["n_r"] * expert, "共享专家 ×58": n_moe * c["n_s"] * expert,
+             "路由器 ×58": n_moe * router, "embedding + 输出头": emb + head, "RMSNorm": c["L"] * norms + d}
+    return total, active, parts, attn, expert
+total, active, parts, attn, expert = v3_params(V3)
+print(f"总参数 {total/1e9:.1f}B（论文 671B）   激活参数 {active/1e9:.1f}B（论文 37B）\n")
+for k_, v_ in parts.items(): print(f"  {k_:18s} {v_/1e9:8.2f}B  {v_/total*100:5.1f}%")
+print(f"\n每层 MLA {attn/1e6:.1f}M；每个专家 {expert/1e6:.1f}M；每层 MoE 激活 {(1+8)*expert/1e6:.0f}M / 共 {(257)*expert/1e9:.2f}B")
+act_parts = {"注意力": 61 * attn, "稠密 FFN": 3 * 3 * 7168 * 18432, "共享 + 8 个路由专家": 58 * 9 * expert, "embedding + 输出头": 2 * 129280 * 7168}
+print("激活参数里：", {k_: f"{v_/1e9:.1f}B" for k_, v_ in act_parts.items()})
+print(f"每 token 前向 ≈ 2 × 激活参数 ≈ {2 * (active - 129280 * 7168) / 1e9:.0f} GFLOPs（不算 embedding 查表和注意力的 QK/AV 部分）")
+mtp = attn + 2 * 7168 + 257 * expert + 256 * 7168 + 256 + 2 * 7168 * 7168 + 2 * 7168    # 一个 Transformer 块 + 投影 M_k + 2 个 RMSNorm
+print(f"MTP 模块（D=1，embedding 和输出头与主模型共享）约 {mtp/1e9:.1f}B，不计入 671B")
+for name, byte in [("BF16", 2), ("FP8", 1)]:
+    print(f"权重显存 {name}: {total * byte / 1e9:.0f} GB（推理要装下全部专家；每 token 只算 {active/1e9:.0f}B）")
+
+##MD
+**怎么读：** 按这份配置逐项数，总参数 671.0B，和论文的 671B 吻合；激活参数 37.6B，论文写 37B（差的 0.6B 可能是取整口径，比如是否计入 embedding，论文没有给细分，这里不做推断）。几个值得记住的比例：
+
+- **97.4% 的参数是路由专家**，但每个 token 只用其中 8/256 = 3.1%；
+- 激活的 37.6B 里，注意力（MLA）占 11.4B，接近三分之一：MoE 稀疏化的只是 FFN，注意力是每个 token 都要算的；
+- 每层 MoE 有 257 个专家共 11.3B 参数，每个 token 只激活 9 个共 396M；
+- 推理时 FP8 权重也要 671GB，至少要一台 8×80GB 的机器（还没算 KV cache），这就是 MoE「用显存换算力」的代价；
+- MTP 模块按一个完整的 MoE 块加投影矩阵估算约 11.6B，embedding 和输出头与主模型共享，不计入 671B（MTP 专题会讲）。
+
+### 8.2 DeepSeekMoE 16B
+
+论文（2401.06066 §5）：28 层、hidden 2048、16 个注意力头（head_dim 128，MHA），除第 1 层外的 FFN 都换成 MoE，每层 2 共享 + 64 路由专家、每个 0.25 倍标准 FFN，激活 2 共享 + 6 路由；总参约 16.4B、激活约 2.8B。另外 3 个数取自 HF 上 deepseek-moe-16b-chat 的 `config.json`（经 AMD FP8 副本核对）：专家中间维 `moe_intermediate_size` 1408、第 1 层稠密 FFN 中间维 10944、`vocab_size` 102400，输入输出 embedding 不共享。
+
+##CODE
+C16 = dict(L=28, d=2048, n_head=16, d_head=128, n_dense=1, d_ff_dense=10944, n_s=2, n_r=64, k=6, d_e=1408, vocab=102400)
+def ds16_params(c):
+    d = c["d"]
+    attn = 4 * d * c["n_head"] * c["d_head"]                              # MHA：Q K V O
+    expert = 3 * d * c["d_e"]; router = c["n_r"] * d; n_moe = c["L"] - c["n_dense"]
+    base = c["L"] * (attn + 2 * d) + c["n_dense"] * 3 * d * c["d_ff_dense"] + 2 * c["vocab"] * d + d
+    return base + n_moe * ((c["n_s"] + c["n_r"]) * expert + router), base + n_moe * ((c["n_s"] + c["k"]) * expert + router)
+t16, a16 = ds16_params(C16)
+print(f"DeepSeekMoE 16B：总参数 {t16/1e9:.2f}B（论文约 16.4B）  激活 {a16/1e9:.2f}B（论文约 2.8B）")
+print(f"每个专家 {3*2048*1408/1e6:.2f}M；4 × 1408 = {4*1408}（「0.25 倍标准 FFN」对应的标准 FFN 中间维）")
+
+##MD
+---
+## 9 专家并行（EP）与 all-to-all（概念）
+
+671B 的模型放不进一张卡。MoE 天然适合**按专家切**：
+
+1. 每张卡（rank）放一部分专家（V3 的 256 个路由专家分到很多张卡上）；注意力等稠密部分用数据并行 / 张量并行。
+2. 路由器在本卡算出每个 token 要去的专家后，用一次 **all-to-all**（dispatch）把 token 发到专家所在的卡；每张卡用 grouped GEMM 算完自己的专家；再用一次 **all-to-all**（combine）把结果发回 token 原来的卡，按门控值加权相加。
+3. 所以**负载均衡 = 通信和计算均衡**：某张卡的专家太热门，它收到的 token 多、算得慢、收发的数据也多，所有卡都要等它。这就是 V2 有设备级 / 通信均衡损失、V3 有节点受限路由（每 token 最多跨 4 个节点）的原因。
+4. V3 还为此做了 DualPipe 流水线让计算和 all-to-all 通信重叠、专门写了跨节点 all-to-all kernel（论文 §3.2，未展开）。
+
+动手版：`distributed-inference-tutorial/04_张量并行_流水线并行_3D并行.ipynb` 的 **4.3 节「专家并行（Expert Parallelism）：MoE 的 all-to-all」** 用 4 个 gloo 进程真的跑了一遍 dispatch / combine（脚本 `dist_lab/ch04_moe_a2a.py`，直接复用 MiniMind 的 `MOEFeedForward`），结果和单卡完整 MoE 误差约 2e-7，并统计了每个 rank 收发的字节数。
+
+延伸一句：Kimi-Linear-48B-A3B（HF config）也是 256 个专家、每 token 8 个、1 个共享专家、sigmoid 路由，和 V3 的 MoE 设计几乎一样；KDA 专题会再讲它的注意力部分。
+
+##MD
+---
+## 10 面试题（附参考答案）
+
+**Q1：MoE 的「总参数」和「激活参数」分别决定什么？671B-A37B 的模型推理时显存和算力各按哪个算？**
+<details><summary>参考答案</summary>
+
+总参数决定模型容量和**显存**（所有专家都要常驻，否则要按需加载）；激活参数决定**每个 token 的 FLOPs**（约 2×激活参数）。671B-A37B：权重显存按 671B 算（FP8 约 671GB），每 token 的计算量按 37B 算，和一个 37B 稠密模型相当。所以 MoE 是「用显存换算力」：同样算力下容量更大；但小 batch 推理时要读的权重多、更受带宽限制。
+</details>
+
+**Q2：手写 MoE 的 dispatch / combine，有哪些坑？**
+<details><summary>参考答案</summary>
+
+(1) 向量化做法是把 `idx` 展平、`argsort` 按专家排序，`order // k` 还原 token 编号，每个专家处理连续的一段；(2) combine 要用 `index_add_` / `scatter_add`，同一个 token 的 k 个输出要累加，直接赋值会覆盖；(3) 门控值要和排序后的槽位对齐（`w.reshape(-1)[order]`）；(4) top-1 加重新归一化后权重恒为 1，路由器没有梯度，要用直通估计或不归一化；(5) 没分到 token 的专家在 DDP 下会触发「参数未参与反向」的报错。
+</details>
+
+**Q3：负载均衡损失 $\alpha N\sum f_iP_i$ 里 $f_i$ 不可导，为什么还有用？为什么不直接用 $\sum f_i^2$？**
+<details><summary>参考答案</summary>
+
+$f_i$ 来自 top-k 计数，是分段常数、对参数不可导；$P_i$ 是 softmax 概率的平均、可导。反向时 $f_i$ 当作常数权重：$\partial/\partial z_{i,t}=\frac1T s_{i,t}(f_i-\sum_j f_js_{j,t})$，过载专家的 logit 被压低、欠载的被抬高，下一步 top-k 选择随之改变，$f_i$ 也就降了。$\sum f_i^2$ 本身没有梯度；用 $\sum P_i^2$ 只会让概率平均，但不保证实际的 top-k 计数均衡（概率可以都接近但 argmax 仍然集中）。
+</details>
+
+**Q4：capacity factor 是什么？取大取小各有什么代价？DeepSeek-V2 和 V3 分别怎么处理？**
+<details><summary>参考答案</summary>
+
+专家容量 = 每 batch 的 token（槽位）数 / 专家数 × capacity factor，是为静态形状预分配的 buffer 大小。超出的 token 被丢弃，只走残差。CF 大：丢得少，但 buffer 和通信量按 CF 放大、空槽浪费算力；CF 小：省资源但丢 token、伤效果。V2 训练时每设备 CF=1.0 做 token dropping（约 10% 序列保证不丢），评测不丢；V3 靠无辅助损失均衡把负载做得足够均匀，训练和推理都不丢 token。
+</details>
+
+**Q5：DeepSeekMoE 为什么要做细粒度切分和共享专家？总参数和激活参数变了吗？**
+<details><summary>参考答案</summary>
+
+细粒度：把每个专家切成 m 份，专家数 mN、激活 mK，参数和计算量都不变，但组合数从 C(16,2)=120 变成 C(64,8)≈44 亿，专家可以更专一（缓解知识混杂）。共享专家：K_s 个专家所有 token 都走，学通用知识，减少路由专家之间的冗余；路由专家变成 mN−K_s 个、激活 mK−K_s 个，总激活数仍不变。代价是专家变小后矩阵乘更碎、路由器更大、通信次数更多，需要好的 kernel 和专家并行。
+</details>
+
+**Q6：DeepSeek-V3 为什么用 sigmoid 而不是 softmax？为什么还要归一化？**
+<details><summary>参考答案</summary>
+
+softmax 让所有专家竞争一份总和为 1 的概率质量，专家多（256 个）时每个分数都很小、彼此耦合；sigmoid 给每个专家独立的 (0,1) 亲和度，配合 bias 调整也更自然。sigmoid 的和不是 1，选完 top-K 后在选中的 K_r 个上归一化，保证门控权重和为 1、输出尺度稳定（HF 实现还额外乘了 routed_scaling_factor=2.5）。
+</details>
+
+**Q7：V3 的无辅助损失负载均衡具体怎么做？bias 为什么不进门控值？**
+<details><summary>参考答案</summary>
+
+每个专家一个 bias $b_i$，只加在选择用的分数上：$s_{i,t}+b_i$ 进入 TopK 决定选谁，门控值仍用原始 $s_{i,t}$ 再归一化。每个训练步结束后按这一步的负载更新：过载 $b_i-\gamma$、欠载 $+\gamma$（γ=0.001，最后 500B token 设为 0）。bias 不是梯度学出来的，不进 loss，不会产生和语言建模冲突的梯度；不进门控值，是为了不让「均衡的需要」扭曲专家输出的加权，bias 只决定 token 去哪，不决定输出怎么混。另外保留 α=0.0001 的序列级均衡损失防止单条序列内的极端不均衡。
+</details>
+
+**Q8：bias 更新速度 γ 取大了会怎样？**
+<details><summary>参考答案</summary>
+
+bias 是一个用符号做的积分控制器，步长决定稳定性。γ 要和亲和度分差的尺度匹配：本章实验里训练后 sigmoid 分数都很小，γ=0.01 的一步就让大批 token 换专家，前 100 步均衡之后每个 batch 的最大负载又回到 1.6～2.0（来回跳），任务 loss 也更差；γ=0.001 收敛慢（约 300 步）但稳定。γ 太小则跟不上路由器分数的变化。V3 用 γ=0.001，并在最后 500B token 把 γ 设为 0，让路由在训练末期固定下来。
+</details>
+
+**Q9：节点受限路由（M=4）怎么实现？为什么需要？**
+<details><summary>参考答案</summary>
+
+专家按节点分组；每个节点的分数 = 该节点上亲和度最高的 $K_r/M$ 个专家分数之和；选分数最高的 M 个节点，把其它节点的专家分数置为 −∞，再做 top-$K_r$。这样每个 token 最多跨 M 个节点通信。跨节点走 IB，带宽远低于节点内 NVLink，限制 M 能控制 all-to-all 的跨节点流量；本章实验里选中专家亲和度之和几乎不损失。V2 对应的是设备受限路由 M=3。
+</details>
+
+**Q10：专家并行里一次 MoE 前向有几次 all-to-all？负载不均对它有什么影响？**
+<details><summary>参考答案</summary>
+
+两次：dispatch（token 发到专家所在 rank）和 combine（结果发回）。反向再各一次。热门专家所在的 rank 收发数据最多、计算最多，整个 EP 组都要等它，所以负载均衡直接决定吞吐；这也是 V2 引入设备级、通信均衡损失的原因。
+</details>
+
+**Q11：MoE 训练不稳定（loss spike）的常见来源和对策？**
+<details><summary>参考答案</summary>
+
+路由器 logits 过大导致数值问题、路由突变、负载坍缩。对策：路由器在 fp32 下计算（Switch 的 selective precision）；ST-MoE 的 router z-loss 惩罚 logits 的 logsumexp（未核对具体系数）；更小的初始化；负载均衡（辅助损失或 bias）。V3 论文称训练全程没有不可恢复的 loss spike、没有回滚。
+</details>
+
+##MD
+### 延伸阅读
+
+- Shazeer et al., *Outrageously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer*, arXiv 1701.06538
+- Lepikhin et al., *GShard: Scaling Giant Models with Conditional Computation and Automatic Sharding*, arXiv 2006.16668
+- Fedus et al., *Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity*, arXiv 2101.03961（§2.2 负载均衡损失与容量因子）
+- Zoph et al., *ST-MoE: Designing Stable and Transferable Sparse Expert Models*, arXiv 2202.08906（router z-loss）
+- Dai et al., *DeepSeekMoE: Towards Ultimate Expert Specialization in Mixture-of-Experts Language Models*, arXiv 2401.06066
+- DeepSeek-AI, *DeepSeek-V2: A Strong, Economical, and Efficient Mixture-of-Experts Language Model*, arXiv 2405.04434
+- Wang et al., *Auxiliary-Loss-Free Load Balancing Strategy for Mixture-of-Experts*, arXiv 2408.15664
+- DeepSeek-AI, *DeepSeek-V3 Technical Report*, arXiv 2412.19437（§2.1.2 DeepSeekMoE 与无辅助损失均衡，§4.2 超参，§4.5 消融）
+
+**下一个专题**：MLA（多头潜在注意力）——本章 8.1 节那堆 $d_c=512$、$d'_c=1536$、$d_h^R=64$ 的投影矩阵到底在干什么。
+
+##CODE
+print(f"整本 notebook 运行时间：{time.time() - T0:.0f}s")

@@ -1,0 +1,74 @@
+<article class="nb readme"><div class="md"><p>学完 MiniMind 七章（<code>../minimind-tutorial/</code>）之后接着学。5 个专题，每个都是「一本已经跑好的 Jupyter 教程 + 一个嵌在教程里的分步动画」。</p>
+<h2 id="adv-intro-s1">学习顺序</h2>
+<div class="scroll tbl"><table>
+<thead>
+<tr>
+<th>顺序</th>
+<th>教程</th>
+<th>动画</th>
+<th>讲什么</th>
+<th>先看</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>01_MoE混合专家.ipynb</code></td>
+<td><code>animations/moe.html</code>（2.4 节）</td>
+<td>Top-K 路由、负载均衡损失、DeepSeekMoE 细粒度 + 共享专家、V3 的 sigmoid 路由和无辅助损失均衡</td>
+<td>MiniMind 第 1 章 MoE 部分</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>02_MLA多头潜在注意力.ipynb</code></td>
+<td><code>animations/mla.html</code>（2.2 节）</td>
+<td>KV cache 瓶颈、低秩 KV 压缩、矩阵吸收、解耦 RoPE、增量解码</td>
+<td>MiniMind 第 1 章 GQA / RoPE / KV cache</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>03_MTP多token预测.ipynb</code></td>
+<td><code>animations/mtp.html</code>（3.3 节）</td>
+<td>V3 的顺序 MTP 模块、各深度 loss 的错位对齐、自投机解码</td>
+<td>MiniMind 第 2 章；分布式教程第 6 章投机解码</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>04_DeepSeek-R1推理强化学习.ipynb</code></td>
+<td><code>animations/r1.html</code>（5.4 节）</td>
+<td>GRPO 一步拆开、R1-Zero 规则奖励、四阶段流程、拒绝采样、蒸馏、PRM/MCTS 为什么没用</td>
+<td>MiniMind 第 6 章 GRPO</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>05_线性注意力_DeltaNet_KDA.ipynb</code></td>
+<td><code>animations/kda.html</code>（5.6 节）</td>
+<td>线性注意力 = RNN、delta rule、Gated DeltaNet、KDA 逐通道门控、chunkwise、Kimi Linear 3:1 混合</td>
+<td>本系列 1、2</td>
+</tr>
+</tbody>
+</table></div>
+<p>为什么这样排：1～3 拼起来就是 DeepSeek-V3 的架构（MoE + MLA + MTP）；4 是在 V3-Base 上做推理 RL 得到 R1；5 换到 Kimi Linear，它又用到了前面的 MoE 和 MLA（KDA 层 + NoPE 的 MLA 层 + MoE）。</p>
+<h2 id="adv-intro-s2">每本教程的结构</h2>
+<p>动机 → 公式（标了出自哪篇论文哪一节）→ 逐行注释的最小 PyTorch 实现 → 和朴素实现逐元素对比 → CPU 小实验和图 → 练习（带自动检查）→ 真实规模计算（用论文/官方配置）→ 面试题（附参考答案）→ 延伸阅读。</p>
+<p>所有格子都已运行，输出和图都存在文件里，不运行也能看。动画也可以单独用浏览器打开 <code>animations/*.html</code>（播放、← → 翻页、拖进度条；手机和深色模式都能看）。</p>
+<h2 id="adv-intro-s3">自己运行</h2>
+<pre class="hl"><code>pip<span class="w"> </span>install<span class="w"> </span>torch<span class="w"> </span>matplotlib<span class="w"> </span>numpy<span class="w"> </span>jupyter
+<span class="nb">cd</span><span class="w"> </span>advanced-topics<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>jupyter<span class="w"> </span>lab<span class="w">        </span><span class="c1"># 要在这个文件夹里启动：notebook 要 import adv_utils，动画用相对路径 animations/</span>
+</code></pre>
+<p>CPU 即可。单本运行时间：MoE 约 40 秒、MLA 约 30 秒、MTP 约 1.5 分钟、R1 约 3 分钟、KDA 约 40 秒（4 核机器）。图里的中文需要系统有中文字体（Noto Sans CJK / 文泉驿 / 微软雅黑等）。MoE 一章会读取 <code>../minimind-tutorial/mm_lite.py</code> 做对照，没有这个文件就自动跳过那一格。VS Code 里动画格可能不显示，直接用浏览器打开对应的 html。</p>
+<h2 id="adv-intro-s4">文件</h2>
+<ul>
+<li><code>adv_utils.py</code>：<code>setup_plot()</code> 中文字体、<code>check()</code> 数值对比、<code>exercise()</code> 练习检查、<code>show_anim()</code> 嵌入动画。</li>
+<li><code>manifest.json</code>：顺序、标题、notebook 和动画路径、动画插在哪一节（给学习站用）。</li>
+<li><code>_src/nb/*.txt</code>：notebook 源（<code>python3 _src/nb/nbb.py &lt;id&gt;.txt ../../&lt;文件名&gt;.ipynb</code> 重新生成并执行）。</li>
+<li><code>_src/anim/</code>：动画源和构建脚本（<code>python3 build.py &lt;id&gt;</code>），播放器和配色和 <code>llm-animations</code> 是同一套。</li>
+<li><code>_src/BRIEF_*.md</code>：写作时用的提纲和已核对的事实清单。</li>
+</ul>
+<h2 id="adv-intro-s5">准确性说明</h2>
+<ul>
+<li>公式、配置和论文数字核对过原文：DeepSeekMoE（arXiv 2401.06066）、DeepSeek-V2（2405.04434）、DeepSeek-V3（2412.19437）、DeepSeek-R1（2501.12948，v1 和 v2）、Kimi Linear（2510.26692）、Gated DeltaNet（2412.06464），以及 HuggingFace 上 Kimi-Linear-48B-A3B 和 DeepSeek-V3 的 config。R1 论文 v1 和 v2 有几处数字不同（例如 R1-Zero 的 AIME 终值 71.0% 和 77.9%），教程里两个都写了并注明版本。</li>
+<li>没核对到的内容在教程里标了「未核对」，主要有：V3 报告里 MTP 投机解码的接受率原文（教程用的是另一篇论文核对过的 80%～90%）、Kimi 的 dt_bias 初始化、ST-MoE z-loss 系数、MLA 在各推理框架里的具体计算顺序。</li>
+<li>玩具实验只在很小的规模上跑，有几处没复现出论文的效果，教程里如实写了：MoE 三种均衡方法在不限容量时 loss 差别在种子噪声内；MTP 在小模型上没有提升（和 Gloeckle 论文里小模型的结论一致）；R1 玩具里没有出现「aha」式反思；KDA 的覆写任务对三种 delta 系模型都太简单，区分不出 GDN 和 KDA。</li>
+<li>没有跑任何真实规模的模型，也没有下载官方权重或数据。</li>
+</ul></div></article>

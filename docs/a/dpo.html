@@ -1,0 +1,872 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DPO 直接偏好优化动画</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700&family=Spectral:ital,wght@1,500;1,600&display=swap" rel="stylesheet">
+<style>
+/* VOICE   everyday learning: a careful textbook figure, calm and exact
+   IDEA    the figure plate of a good ML textbook, made to move: real matrices, real numbers, one step at a time
+   PICTURE the computation itself, drawn large; tensors as coloured grids whose cells carry the numbers
+   COLOUR  white (night #0d0e18), ink, ultramarine accent; Q blue, K vermilion, V green, scores berry, output amber
+   TYPE    Noto Serif SC 700 for titles, Inter + Noto Sans SC for text, Spectral italic for maths, JetBrains Mono for code
+   LAYOUT  laptop: stage left, lesson panel right; phone: title, stage, sticky controls, lesson */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf3);--ink2:light-dark(#5d5a66,#a3a2b6);
+--line:light-dark(#e2e3ea,#262940);--panel:light-dark(#f5f6fa,#131526);--accent:light-dark(#1d2bd8,#8b96ff);
+--q:light-dark(#1d2bd8,#8b96ff);--k:light-dark(#d9480f,#ff8157);--v:light-dark(#0b8a64,#3fd3a0);
+--s:light-dark(#b5257f,#f07cc4);--o:light-dark(#b7791f,#f2b84b);--x:light-dark(#3b3f4a,#c3c6d4);
+--chip:light-dark(#ffffff,#1a1c2e);--codebg:light-dark(#0f1226,#080914);--codeink:#dfe3ff}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 Inter,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;overflow-x:clip;-webkit-text-size-adjust:100%}
+a{color:var(--accent)}
+.wrap{max-width:1400px;margin:0 auto;padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+.hd{padding-top:clamp(18px,3vw,40px);padding-bottom:clamp(14px,2vw,24px);border-bottom:1px solid var(--line)}
+.hd .top{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:14px;color:var(--ink2);margin-bottom:10px}
+.hd .top a{text-decoration:none;font-weight:500}
+.hd h1{font:700 clamp(28px,4.2vw,46px)/1.1 "Noto Serif SC",serif;letter-spacing:-.01em;margin:0 0 10px;text-wrap:balance}
+.hd p{margin:0;max-width:68ch;color:var(--ink2);font-size:16px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:12px;font-size:14px;color:var(--ink2)}
+.legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.legend i{width:12px;height:12px;border-radius:3px;display:inline-block}
+.grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
+@media(min-width:1000px){.grid{grid-template-columns:minmax(0,1fr) 380px}.panel{border-left:1px solid var(--line);position:sticky;top:0;max-height:100svh;overflow:auto}}
+.stagecol{padding-top:16px}
+.fig{position:relative;min-height:300px;touch-action:manipulation}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font:500 13px/1.3 Inter,sans-serif;padding:5px 8px;border-radius:6px;opacity:0;transition:opacity .15s;white-space:nowrap;z-index:2}
+.readout{min-height:3.4em;margin:6px 0 0;padding:10px 14px;border-radius:10px;background:var(--panel);font-size:15px;line-height:1.55;color:var(--ink);overflow-wrap:anywhere}
+.readout:empty{background:transparent}
+.readout b{font-weight:600}
+.readout .m{font-family:Spectral,"Noto Serif SC",serif;font-style:italic;font-size:17px}
+.ctrl{display:flex;align-items:center;gap:8px;padding:12px 0;background:var(--bg);z-index:3}
+@media(max-width:999px){.ctrl{position:sticky;bottom:0;border-top:1px solid var(--line);padding-bottom:max(12px,env(safe-area-inset-bottom,0px))}}
+.ctrl button{flex:none;width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--chip);color:var(--ink);display:grid;place-items:center;cursor:pointer}
+.ctrl button:hover{border-color:var(--accent)}
+.ctrl button:focus-visible,.steps button:focus-visible,.ctrl input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ctrl button.play{width:52px;height:52px;background:var(--accent);border-color:var(--accent);color:#fff}
+:root[data-theme=dark] .ctrl button.play{color:#0d0e18}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .ctrl button.play{color:#0d0e18}}
+.ctrl button:disabled{opacity:.35;cursor:default}
+.ctrl svg{width:20px;height:20px}
+.ctrl input[type=range]{flex:1;appearance:none;-webkit-appearance:none;height:44px;background:transparent;cursor:pointer}
+.ctrl input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--line) var(--p,0%))}
+.ctrl input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--line) var(--p,0%))}
+.ctrl input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:var(--bg);border:3px solid var(--accent);margin-top:-8px}
+.ctrl input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:var(--bg);border:3px solid var(--accent)}
+.cnt{flex:none;font:500 14px Inter,sans-serif;color:var(--ink2);font-variant-numeric:tabular-nums;white-space:nowrap;min-width:3.6em;text-align:right}
+.panel{padding:18px 0 32px}
+@media(min-width:1000px){.panel{padding:22px 0 32px 26px}}
+.sn{font-size:14px;color:var(--accent);font-weight:600}
+.panel h2{font:700 24px/1.25 "Noto Serif SC",serif;margin:4px 0 10px;text-wrap:balance}
+.sb{font-size:16px;line-height:1.7}
+.sb p{margin:0 0 10px}
+.sb b{font-weight:600}
+.sb .q{color:var(--q);font-weight:600}.sb .k{color:var(--k);font-weight:600}.sb .v{color:var(--v);font-weight:600}.sb .s{color:var(--s);font-weight:600}.sb .o{color:var(--o);font-weight:600}
+.formula{font:italic 500 20px/1.5 Spectral,"Noto Serif SC",serif;margin:12px 0;padding:10px 14px;border-left:3px solid var(--accent);background:var(--panel);border-radius:0 8px 8px 0;overflow-x:auto;white-space:nowrap}
+.formula:empty{display:none}
+.formula .n{font-style:normal;font-family:Inter,sans-serif;font-size:16px}
+.shapes{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;margin:12px 0;font-size:15px}
+.shapes:empty{display:none}
+.shapes dt{font-family:Spectral,serif;font-style:italic;font-size:17px;white-space:nowrap}
+.shapes dd{margin:0;font-family:"JetBrains Mono",monospace;font-size:14px;color:var(--ink2);overflow-wrap:anywhere}
+.code{margin:12px 0;padding:12px 14px;border-radius:10px;background:var(--codebg);color:var(--codeink);font:13px/1.6 "JetBrains Mono",ui-monospace,monospace;overflow-x:auto;white-space:pre}
+.code:empty{display:none}
+.code .c{color:#8f97c7}
+.steps{list-style:none;margin:20px 0 0;padding:16px 0 0;border-top:1px solid var(--line);display:grid;gap:2px;counter-reset:s}
+.steps button{width:100%;text-align:left;display:flex;gap:10px;align-items:baseline;background:none;border:0;color:var(--ink2);font:15px/1.4 Inter,"Noto Sans SC",sans-serif;padding:8px 10px;border-radius:8px;cursor:pointer;min-height:40px}
+.steps button::before{counter-increment:s;content:counter(s);flex:none;width:1.6em;font-variant-numeric:tabular-nums;color:var(--ink2);text-align:right}
+.steps button:hover{background:var(--panel);color:var(--ink)}
+.steps button[aria-current=step]{background:var(--panel);color:var(--ink);font-weight:600}
+.steps button[aria-current=step]::before{color:var(--accent)}
+.ft{border-top:1px solid var(--line);padding-top:18px;padding-bottom:32px;font-size:14px;color:var(--ink2)}
+.ft p{margin:0 0 6px;max-width:80ch}
+/* svg */
+svg text{font-family:Inter,"Noto Sans SC",sans-serif;fill:var(--ink)}
+svg .nd{transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .45s}
+svg .cell{transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .35s}
+svg .cell rect{transition:fill .25s}
+svg .cell text{font:500 13px Inter,sans-serif;text-anchor:middle;pointer-events:none;transition:opacity .25s}
+svg .ml{font:600 16px Spectral,"Noto Serif SC",serif;font-style:italic;text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1)}
+svg .ms{font:13px "JetBrains Mono",monospace;fill:var(--ink2);text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1)}
+svg .rl{font:500 14px Inter,"Noto Sans SC",sans-serif;text-anchor:end;transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .3s}
+svg .cl{font:13px Inter,"Noto Sans SC",sans-serif;fill:var(--ink2);text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .3s}
+svg .hb{fill:none;stroke:var(--ink);stroke-width:2.5;transition:transform .22s ease-out,opacity .2s}
+svg .hb.a{stroke:var(--accent)}
+svg .t-big{font:italic 600 22px Spectral,"Noto Serif SC",serif}
+svg .t-mid{font:500 15px Inter,"Noto Sans SC",sans-serif}
+svg .t-sm{font:13px Inter,"Noto Sans SC",sans-serif;fill:var(--ink2)}
+svg .t-ttl{font:700 16px "Noto Serif SC",serif}
+svg .t-c{text-anchor:middle}
+svg .t-e{text-anchor:end}
+svg .bx rect{transition:fill .3s,stroke .3s}
+svg .bx text{text-anchor:middle;pointer-events:none}
+svg .clk{cursor:pointer}
+svg .clk:hover rect{stroke:var(--accent);stroke-width:2.5}
+svg .arr{fill:none;stroke:var(--ink2);stroke-width:1.6}
+svg .arr.a{stroke:var(--accent)}
+svg .pth{fill:none;transition:stroke-width .3s,opacity .3s,stroke .3s}
+@media(prefers-reduced-motion:reduce){svg .nd,svg .cell,svg .ml,svg .ms,svg .rl,svg .cl,svg .hb{transition:none}}
+svg .t-big.sm{font-size:18px}
+
+.hd .top{display:none}.hd h1{font-size:clamp(22px,3.2vw,32px)}.hd{padding-top:16px}
+</style>
+<style id="theme-bridge">:root{--bg:light-dark(#FAF9F5,#262624);--ink:light-dark(#1F1E1D,#F0EEE6);--ink2:light-dark(#5E5D59,#B5B3AA);--line:light-dark(#E6E3D8,#3B3A36);--panel:light-dark(#F3F1E9,#1F1E1D);--accent:light-dark(#A84B2A,#DE8363);--chip:light-dark(#FFFFFF,#30302E);--codebg:light-dark(#F0EEE5,#1B1A19);--codeink:light-dark(#2B2A27,#E8E6DC)}.code{font-size:14px}.code .c{color:light-dark(#6A685F,#A09E94)}.hd h1,.panel h2{font-weight:600}.ctrl button.play{color:#fff}:root[data-theme=dark] .ctrl button.play{color:#1F1E1D}@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .ctrl button.play{color:#1F1E1D}}</style></head>
+<body>
+<header class="hd"><div class="wrap">
+<div class="top"><span>大模型原理动画 · 7 / 后训练</span></div>
+<h1>DPO：一对回答怎样变成一个 loss</h1>
+<p>用第 5 章的加法偏好对「3+4=7」vs「3+4=8」，从逐 token 的 log 概率一路算到 −log σ(β·h)，再看它从 RLHF 目标推出来的过程和最常见的崩法。</p>
+<div class="legend"><span><i style="background:var(--v)"></i>chosen 好回答</span><span><i style="background:var(--k)"></i>rejected 差回答</span><span><i style="background:var(--q)"></i>π_θ 训练中的策略</span><span><i style="background:var(--x)"></i>π_ref 冻结参考</span><span><i style="background:var(--o)"></i>对数比 / margin</span><span><i style="background:var(--s)"></i>loss / 梯度权重</span></div>
+</div></header>
+<main class="wrap grid">
+<section class="stagecol" aria-label="动画">
+<div class="fig" id="fig"><svg id="svg" role="img" aria-label="DPO：一对回答怎样变成一个 loss 分步动画"></svg><div class="tip" id="tip"></div></div>
+<div class="readout" id="ro" aria-live="polite"></div>
+<div class="ctrl">
+<button type="button" id="prev" aria-label="上一步"></button>
+<button type="button" id="play" class="play" aria-label="播放"></button>
+<button type="button" id="next" aria-label="下一步"></button>
+<input type="range" id="rng" min="0" max="1" step="1" value="0" aria-label="跳到第几步">
+<span class="cnt" id="cnt"></span>
+</div>
+</section>
+<aside class="panel" aria-live="polite">
+<div class="sn" id="sn"></div>
+<h2 id="st"></h2>
+<div class="sb" id="sb"></div>
+<div class="formula" id="sf"></div>
+<dl class="shapes" id="ss"></dl>
+<pre class="code" id="sc"></pre>
+<ol class="steps" id="steps"></ol>
+</aside>
+</main>
+<footer class="wrap ft"><p>对应教程：<b>minimind-tutorial / 05_DPO直接偏好优化.ipynb</b>（DPODataset、logits_to_log_probs、dpo_loss、train_dpo.py 的训练循环，以及离线 vs on-policy、学习率实验）。代码片段与超参（β = 0.15、lr = 4e-8）来自该 notebook 引用的 MiniMind 官方源码。</p><p>token 序列是 MiniTokenizer 的真实切分；每个 token 的 log 概率和「训练后」的数值是为了演示编的玩具数字，正确率（66% → 68% / 84% / 33% / 2%）是 notebook 的实测结果。方向键 ← → 翻页，空格播放。</p></footer>
+<script>
+{
+/* VZ: tiny keyed SVG scene renderer + step player shared by every page */
+const VZ = (() => {
+  const NS = 'http://www.w3.org/2000/svg', BASE = 40;
+  const PAL = {
+    light: {bg:'#faf9f5',base:'#efede4',ink:'#1f1e1d',ink2:'#5e5d59',line:'#d9d5c8',accent:'#a84b2a',
+      q:'#1d2bd8',k:'#d9480f',v:'#0b8a64',s:'#b5257f',p:'#b5257f',o:'#b7791f',x:'#3b4a6b',neg:'#8f877d',negx:'#c08a3e',
+      dk:'#1f1e1d',lt:'#ffffff'},
+    dark: {bg:'#262624',base:'#34332f',ink:'#f0eee6',ink2:'#b5b3aa',line:'#45433e',accent:'#de8363',
+      q:'#8b96ff',k:'#ff8157',v:'#3fd3a0',s:'#f07cc4',p:'#f07cc4',o:'#f2b84b',x:'#b8c4e0',neg:'#8d8374',negx:'#d9a85c',
+      dk:'#1f1e1d',lt:'#f0eee6'}
+  };
+  const isDark = () => {
+    const a = document.documentElement.dataset.theme;
+    if (a === 'dark') return true; if (a === 'light') return false;
+    return !!(window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+  };
+  const pal = () => PAL[isDark() ? 'dark' : 'light'];
+  const hx = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const mixA = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  const rgb = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+  const lum = c => (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255;
+  function heat(kind, v, vmax) {
+    const P = pal(), base = hx(P.base);
+    if (v == null || Number.isNaN(v)) return {f: P.base, tc: P.ink2};
+    let col = hx(P[kind] || P.x), a = Math.min(1, Math.abs(v) / (vmax || 1));
+    if (kind === 'p') a = Math.pow(Math.max(0, v), 0.75);
+    else if (v < 0) col = hx(kind === 'x' ? P.negx : P.neg);
+    a = 0.08 + 0.92 * a;
+    const c = mixA(base, col, a);
+    return {f: rgb(c), tc: lum(c) > 0.55 ? P.dk : P.lt};
+  }
+  const color = k => pal()[k] || k;
+  const fmt = (v, d = 2) => v == null ? '' : (v < 0 ? '−' : '') + Math.abs(v).toFixed(d);
+
+  function E(tag, attrs, par) {
+    const e = document.createElementNS(NS, tag);
+    if (attrs) for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (par) par.appendChild(e);
+    return e;
+  }
+  function setT(e, x, y, s) {
+    const v = `translate(${(+x).toFixed(1)}px,${(+y).toFixed(1)}px)` + (s != null && Math.abs(s - 1) > 1e-3 ? ` scale(${s.toFixed(4)})` : '');
+    if (e._tr !== v) { e._tr = v; e.style.transform = v; }
+  }
+  function setA(e, k, v) { if (e['_a' + k] !== v) { e['_a' + k] = v; e.setAttribute(k, v); } }
+  function setO(e, o) { const v = String(+o.toFixed(3)); if (e._op !== v) { e._op = v; e.style.opacity = v; } }
+  function rich(e, s) {
+    s = s == null ? '' : String(s);
+    if (e._rs === s) return; e._rs = s; e.textContent = '';
+    const re = /([_^])\{([^}]*)\}/g; let last = 0, m, shift = 0;
+    const add = (txt, dy, small) => {
+      const t = E('tspan', null, e); t.textContent = txt;
+      if (dy) t.setAttribute('dy', dy + 'em');
+      if (small) t.setAttribute('font-size', '0.72em');
+    };
+    while ((m = re.exec(s))) {
+      if (m.index > last) { add(s.slice(last, m.index), shift ? -shift : 0); shift = 0; }
+      const d = m[1] === '_' ? 0.32 : -0.42; add(m[2], d - shift, true); shift = d; last = re.lastIndex;
+    }
+    if (last < s.length) add(s.slice(last), shift ? -shift : 0);
+  }
+
+  let svg, root, tipEl, figEl;
+  const map = new Map();
+  function mount(s, tip) {
+    svg = s; tipEl = tip; figEl = s.parentNode;
+    svg.innerHTML = '';
+    const defs = E('defs', null, svg);
+    defs.innerHTML = `<pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="7" height="7" class="hatchbg"/><line x1="0" y1="0" x2="0" y2="7" class="hatchln" stroke-width="3"/></pattern>`
+      + ['ink2', 'accent', 'q', 'k', 'v', 's', 'o'].map(c => `<marker id="mk-${c}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mkf-${c}"/></marker>`).join('');
+    root = E('g', null, svg);
+    map.clear();
+  }
+  function paintDefs() {
+    const P = pal();
+    svg.querySelectorAll('.hatchbg').forEach(e => e.setAttribute('fill', P.base));
+    svg.querySelectorAll('.hatchln').forEach(e => e.setAttribute('stroke', isDark() ? '#4A4843' : '#D6D2C6'));
+    ['ink2', 'accent', 'q', 'k', 'v', 's', 'o'].forEach(c => svg.querySelectorAll('.mkf-' + c).forEach(e => e.setAttribute('fill', P[c])));
+  }
+  function tip(txt, x, y) {
+    if (!tipEl) return;
+    if (!txt) { tipEl.style.opacity = 0; return; }
+    tipEl.textContent = txt; tipEl.style.opacity = 1;
+    const W = figEl.clientWidth, w = tipEl.offsetWidth || 120;
+    tipEl.style.left = Math.max(4, Math.min(W - w - 4, x - w / 2)) + 'px';
+    tipEl.style.top = Math.max(0, y - 34) + 'px';
+  }
+
+  const R = {};
+  R.mat = (g, n) => {
+    const data = n.data, rows = data.length, cols = data[0].length;
+    const sig = `${rows}x${cols}|${n.rl ? n.rl.length : 0}|${n.cl ? n.cl.length : 0}|${(n.boxes || []).length}`;
+    if (g._sig !== sig) {
+      g._sig = sig; g.textContent = '';
+      g._cells = []; g._rl = []; g._cl = []; g._bx = [];
+      const cg = E('g', null, g);
+      for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+        const c = E('g', {class: 'cell'}, cg);
+        c._r = E('rect', {x: 1.5, y: 1.5, width: BASE - 3, height: BASE - 3, rx: 5}, c);
+        c._t = E('text', {x: BASE / 2, y: BASE / 2 + 4.6}, c);
+        const show = ev => { if (!c._info) return; const b = figEl.getBoundingClientRect(), r = c.getBoundingClientRect(); tip(c._info, r.left - b.left + r.width / 2, r.top - b.top); };
+        c.addEventListener('pointerenter', show); c.addEventListener('click', show);
+        c.addEventListener('pointerleave', () => tip(''));
+        g._cells.push(c);
+      }
+      (n.rl || []).forEach(() => g._rl.push(E('text', {class: 'rl'}, g)));
+      (n.cl || []).forEach(() => g._cl.push(E('text', {class: 'cl'}, g)));
+      g._lab = E('text', {class: 'ml'}, g); g._shp = E('text', {class: 'ms'}, g);
+      (n.boxes || []).forEach(() => g._bx.push(E('rect', {class: 'hb', rx: 6}, g)));
+    }
+    const cs = n.cs, s = cs / BASE, dec = n.dec == null ? 2 : n.dec;
+    const num = n.num != null ? n.num : cs >= 37;
+    const vmax = n.vmax || Math.max(1e-6, ...data.flat().filter(v => v != null).map(Math.abs));
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+      const c = g._cells[i * cols + j];
+      const p = n.pos ? n.pos(i, j) : [j, i];
+      const op = n.op ? n.op(i, j) : 1;
+      if (c._live !== !!n.live) { c._live = !!n.live; c.style.transition = n.live ? 'opacity .35s' : ''; }
+      setT(c, p[0] * cs, p[1] * cs, s); setO(c, op);
+      if (op > 0.05) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0] + 1); y1 = Math.max(y1, p[1] + 1); }
+      const shown = n.vis ? n.vis(i, j) : (n.reveal == null || i * cols + j < n.reveal);
+      const masked = n.mask && n.mask(i, j);
+      const v = data[i][j];
+      let f, tc, txt = '';
+      if (masked) { f = 'url(#hatch)'; tc = pal().ink2; txt = '−∞'; }
+      else if (!shown || v == null) { f = pal().base; tc = pal().ink2; txt = ''; }
+      else { const h = heat(n.kind || 'x', v, vmax); f = h.f; tc = h.tc; txt = fmt(v, dec); }
+      setA(c._r, 'fill', f);
+      setA(c._r, 'stroke', !shown && !masked ? pal().line : 'none');
+      setA(c._r, 'stroke-dasharray', !shown && !masked ? '3 3' : 'none');
+      c._t.textContent !== txt && (c._t.textContent = txt);
+      setA(c._t, 'fill', tc); setO(c._t, num || masked ? 1 : 0);
+      c._info = masked ? `${n.name || ''}[${i},${j}] = −∞（被遮住）` : (shown && v != null ? `${n.name || ''}[${i},${j}] = ${fmt(v, 3)}` : '');
+    }
+    if (x0 > x1) { x0 = 0; y0 = 0; x1 = cols; y1 = rows; }
+    const cx = (x0 + x1) / 2 * cs;
+    rich(g._lab, n.label || ''); rich(g._shp, n.shape || '');
+    const lb = n.lpos === 'bottom';
+    setT(g._lab, n.lx != null ? n.lx : cx, lb ? y1 * cs + 22 : y0 * cs - (n.cl ? 30 : 12));
+    setT(g._shp, n.lx != null ? n.lx : cx, lb ? y1 * cs + 42 : y1 * cs + 20);
+    (n.rl || []).forEach((t, i) => { const e = g._rl[i]; rich(e, t); setT(e, x0 * cs - 10, (y0 + i + 0.5) * cs + 5); setO(e, n.rlop ? n.rlop(i) : 1); });
+    (n.cl || []).forEach((t, j) => { const e = g._cl[j]; rich(e, t); setT(e, (x0 + j + 0.5) * cs, y0 * cs - 9); });
+    (n.boxes || []).forEach((b, k) => {
+      const e = g._bx[k]; if (!b) { setO(e, 0); return; }
+      setO(e, b.op == null ? 1 : b.op); setT(e, b.c * cs - 1, b.r * cs - 1);
+      setA(e, 'width', b.w * cs + 2); setA(e, 'height', b.h * cs + 2);
+      setA(e, 'class', 'hb' + (b.a ? ' a' : ''));
+    });
+  };
+  R.text = (g, n) => {
+    if (!g._e) { g.textContent = ''; g._e = E('text', null, g); }
+    setA(g._e, 'class', n.cls || 't-mid'); rich(g._e, n.s);
+    if (n.fill) setA(g._e, 'style', 'fill:' + color(n.fill)); else setA(g._e, 'style', '');
+  };
+  R.box = (g, n) => {
+    if (!g._r) {
+      g.textContent = ''; g._r = E('rect', null, g); g._l = E('text', null, g); g._s = E('text', null, g);
+    }
+    setA(g, 'class', 'nd bx' + (n.click ? ' clk' : ''));
+    setA(g._r, 'width', n.w); setA(g._r, 'height', n.h); setA(g._r, 'rx', n.rx == null ? 10 : n.rx);
+    const P = pal(), fc = n.fill ? color(n.fill) : P.bg;
+    const fill = n.tint != null ? rgb(mixA(hx(P.bg), hx(fc), n.tint)) : fc;
+    setA(g._r, 'fill', fill);
+    setA(g._r, 'stroke', n.stroke ? color(n.stroke) : P.line); setA(g._r, 'stroke-width', n.sw || 1.5);
+    setA(g._r, 'stroke-dasharray', n.dash ? '5 4' : 'none');
+    const tc = n.tc ? color(n.tc) : (n.tint == null && n.fill ? (lum(hx(fc)) > 0.55 ? P.dk : P.lt) : P.ink);
+    setA(g._l, 'class', n.lcls || 't-mid'); rich(g._l, n.label || '');
+    setA(g._l, 'x', n.w / 2); setA(g._l, 'y', n.sub ? n.h / 2 - 3 : n.h / 2 + 5); setA(g._l, 'style', 'fill:' + tc);
+    setA(g._s, 'class', 't-sm'); rich(g._s, n.sub || '');
+    setA(g._s, 'x', n.w / 2); setA(g._s, 'y', n.h / 2 + 15);
+    setA(g._s, 'style', 'fill:' + (n.tint == null && n.fill ? tc : P.ink2));
+  };
+  R.path = (g, n) => {
+    if (!g._p) { g.textContent = ''; g._p = E('path', null, g); }
+    setA(g._p, 'd', n.d); setA(g._p, 'class', n.cls || 'pth');
+    const P = pal();
+    setA(g._p, 'stroke', n.stroke ? color(n.stroke) : (n.cls && n.cls.includes('arr') ? '' : P.ink2));
+    if (n.sw != null) setA(g._p, 'stroke-width', n.sw);
+    if (n.fillc) setA(g._p, 'fill', color(n.fillc));
+    setA(g._p, 'stroke-dasharray', n.dash ? '5 5' : 'none');
+    setA(g._p, 'marker-end', n.mk ? `url(#mk-${n.mk})` : 'none');
+    setA(g._p, 'stroke-linecap', 'round');
+  };
+
+  function scene(list) {
+    const seen = new Set();
+    for (const n of list) {
+      if (!n) continue;
+      seen.add(n.k);
+      let g = map.get(n.k), fresh = false;
+      if (!g) {
+        fresh = true; g = E('g', {class: 'nd'}, root); g._type = n.t; map.set(n.k, g);
+      } else if (g._dying) { clearTimeout(g._dying); g._dying = 0; }
+      if (g._type !== n.t) { g.textContent = ''; g._type = n.t; g._sig = g._e = g._r = g._p = null; }
+      R[n.t](g, n);
+      if (n.t !== 'box') setA(g, 'class', 'nd' + (n.click ? ' clk' : ''));
+      g.onclick = n.click || null;
+      const x = n.x || 0, y = n.y || 0, o = n.o == null ? 1 : n.o;
+      if (fresh) {
+        const f = n.from || [x, y];
+        g.style.transition = 'none'; setT(g, f[0], f[1], n.s0); setO(g, 0);
+        g.getBoundingClientRect(); g.style.transition = '';
+      }
+      setT(g, x, y, n.sc); setO(g, o);
+    }
+    for (const [k, g] of map) if (!seen.has(k) && !g._dying) {
+      setO(g, 0);
+      g._dying = setTimeout(() => { g.remove(); map.delete(k); }, 480);
+    }
+  }
+
+  const reduced = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const ICON = {
+    prev: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    next: '<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    play: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>',
+    pause: '<svg viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/><rect x="13.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/></svg>',
+    redo: '<svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.1-5M19 4v4h-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+  };
+
+  function player(cfg) {
+    const $ = id => document.getElementById(id);
+    const fig = $('fig'), sv = $('svg'), ro = $('ro'), rng = $('rng'), cnt = $('cnt');
+    const bPrev = $('prev'), bPlay = $('play'), bNext = $('next'), list = $('steps');
+    mount(sv, $('tip'));
+    const steps = cfg.steps, N = steps.length;
+    let W = 0, L = null, i = 0, t = 1, playing = false, moved = 0, hold = 0, last = 0, raf = 0;
+    const state = cfg.state || {};
+    bPrev.innerHTML = ICON.prev; bNext.innerHTML = ICON.next;
+    rng.max = N - 1;
+    list.innerHTML = steps.map((s, k) => `<li><button type="button" data-k="${k}">${s.title}</button></li>`).join('');
+    list.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { stop(); go(+b.dataset.k); } });
+    function caption() {
+      const s = steps[i];
+      $('sn').textContent = `第 ${i + 1} 步 · 共 ${N} 步`;
+      $('st').innerHTML = s.title; $('sb').innerHTML = s.body || '';
+      $('sf').innerHTML = s.f || '';
+      $('ss').innerHTML = (s.shapes || []).map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
+      $('sc').innerHTML = s.code || '';
+      rng.value = i; rng.style.setProperty('--p', (N > 1 ? i / (N - 1) * 100 : 0) + '%');
+      cnt.textContent = `${i + 1} / ${N}`;
+      bPrev.disabled = i === 0;
+      list.querySelectorAll('button').forEach((b, k) => { if (k === i) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current'); });
+    }
+    function setPlay() { bPlay.innerHTML = playing ? ICON.pause : (i === N - 1 && t >= 1 ? ICON.redo : ICON.play); bPlay.setAttribute('aria-label', playing ? '暂停' : '播放'); }
+    function render() {
+      if (!L) return;
+      paintDefs();
+      const out = steps[i].draw(L, t, state) || [];
+      scene(Array.isArray(out) ? out : out.nodes);
+      const r = Array.isArray(out) ? (steps[i].ro || '') : (out.ro || '');
+      if (ro._h !== r) { ro._h = r; ro.innerHTML = r; }
+    }
+    function resize() {
+      const w = fig.clientWidth || 360; if (w === W && L) return; W = w;
+      L = cfg.layout(W); fig.style.height = L.H + 'px'; sv.setAttribute('viewBox', `0 0 ${W} ${L.H}`);
+      render();
+    }
+    function go(k) {
+      i = Math.max(0, Math.min(N - 1, k)); t = reduced() || !steps[i].dur ? 1 : 0;
+      moved = performance.now(); hold = 0; tip(''); caption(); render(); setPlay(); kick();
+    }
+    function stop() { playing = false; setPlay(); }
+    function loop(now) {
+      raf = 0; const dt = Math.min(64, now - (last || now)); last = now;
+      let more = false;
+      if (t < 1) {
+        more = true;
+        if (now - moved > 600) { t = Math.min(1, t + dt / steps[i].dur); render(); if (t >= 1) setPlay(); }
+      } else if (playing) {
+        more = true; hold += dt;
+        if (hold > (steps[i].hold || 2600)) { if (i < N - 1) go(i + 1); else stop(); }
+      }
+      if (more) kick();
+    }
+    function kick() { if (!raf) { last = 0; raf = requestAnimationFrame(loop); } }
+    bPrev.onclick = () => { stop(); go(i - 1); };
+    bNext.onclick = () => { stop(); if (i < N - 1) go(i + 1); };
+    bPlay.onclick = () => {
+      if (playing) { stop(); return; }
+      playing = true;
+      if (i === N - 1 && t >= 1) go(0); else { hold = t >= 1 ? 1e9 : 0; setPlay(); kick(); }
+    };
+    rng.oninput = () => { stop(); go(+rng.value); };
+    document.addEventListener('keydown', e => {
+      if (e.target.closest && e.target.closest('input,textarea,select')) return;
+      if (e.key === 'ArrowRight') { stop(); if (i < N - 1) go(i + 1); }
+      else if (e.key === 'ArrowLeft') { stop(); go(i - 1); }
+      else if (e.key === ' ' && !(e.target.closest && e.target.closest('button'))) { e.preventDefault(); bPlay.click(); }
+    });
+    const roObs = new ResizeObserver(() => resize()); roObs.observe(fig);
+    const thObs = new MutationObserver(() => render()); thObs.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+    if (window.matchMedia) { const mq = matchMedia('(prefers-color-scheme: dark)'); mq.addEventListener && mq.addEventListener('change', () => render()); }
+    resize(); go(0);
+    const api = {go, render, seek(k, tt) { i = k; t = tt; caption(); render(); }, get i() { return i; }, get t() { return t; }, state, steps, _L: () => L};
+    window.__vz = api; return api;
+  }
+  return {player, heat, fmt, pal, color, rich};
+})();
+/* helpers shared by pages */
+const RNG = seed => { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>> 0; let z = s; z = Math.imul(z ^ (z >>> 15), z | 1); z ^= z + Math.imul(z ^ (z >>> 7), z | 61); return ((z ^ (z >>> 14)) >>> 0) / 4294967296; }; };
+const gauss = r => { const u = Math.max(1e-9, r()), v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+const randM = (r, n, m, sd, dec = 2) => Array.from({length: n}, () => Array.from({length: m}, () => +(gauss(r) * sd).toFixed(dec)));
+const matmul = (A, B) => A.map(row => B[0].map((_, j) => row.reduce((s, a, k) => s + a * B[k][j], 0)));
+const T = A => A[0].map((_, j) => A.map(r => r[j]));
+const sub = (A, c0, c1) => A.map(r => r.slice(c0, c1));
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+const clamp01 = t => Math.max(0, Math.min(1, t));
+const seg = (t, a, b) => clamp01((t - a) / (b - a));
+const F = VZ.fmt;
+
+/* ---------- data: one toy preference pair from the 05 notebook's task ---------- */
+const BETA = 0.15;
+/* the real token sequence of the chosen sample (MiniTokenizer, empty think block removed) */
+const SEQ = ['<s>', 'us', 'er', '\\n', '3', '+', '4', '等于', '多少', '？', '</s>', '\\n', '<s>', 'ass', 'ist', 'ant', '\\n', '3', '+', '4', '=', '7', '</s>', '\\n'];
+const MSK = SEQ.map((_, j) => j >= 17 ? 1 : 0);
+/* illustrative per-token log-probs of the answer tokens (SFT model, so policy = ref at the start) */
+const LPC = [-0.04, -0.02, -0.09, -0.01, -0.51, -0.03, -0.01];
+const LPR = LPC.map((v, i) => i === 4 ? -1.39 : v);
+const sum = a => a.reduce((x, y) => x + y, 0);
+const REF = {c: +sum(LPC).toFixed(2), r: +sum(LPR).toFixed(2)};
+const polH = s => ({c: REF.c + 0.45 * s, r: REF.r - 9.5 * s});   /* healthy: chosen a bit up, rejected down */
+const polX = s => ({c: REF.c - 5.0 * s, r: REF.r - 15 * s});      /* too-big lr: both go down */
+const marg = p => (p.c - REF.c) - (p.r - REF.r);
+const sig = x => 1 / (1 + Math.exp(-x));
+const lossOf = h => Math.log1p(Math.exp(-BETA * h));
+const wOf = h => BETA * sig(-BETA * h);
+const P1 = (v, d = 2) => (v > 0 ? '+' : '') + F(v, d);
+
+/* ---------- layout ---------- */
+function layout(W) {
+  const nar = W < 640;
+  const H = nar ? Math.round(Math.max(520, Math.min(610, W * 1.45))) : Math.round(Math.max(460, Math.min(560, W * 0.6)));
+  return {W, H, nar, pad: nar ? 10 : 24};
+}
+
+/* ---------- small builders ---------- */
+function rp(x, y, w, h, r = 4) {
+  if (h < 0) { y += h; h = -h; } if (w < 0) { x += w; w = -w; }
+  r = Math.min(r, w / 2, h / 2);
+  return `M${x + r} ${y}H${x + w - r}A${r} ${r} 0 0 1 ${x + w} ${y + r}V${y + h - r}A${r} ${r} 0 0 1 ${x + w - r} ${y + h}H${x + r}A${r} ${r} 0 0 1 ${x} ${y + h - r}V${y + r}A${r} ${r} 0 0 1 ${x + r} ${y}Z`;
+}
+const fp = (k, d, fill, o) => ({t: 'path', k, d, cls: 'fp', fillc: fill, stroke: 'none', o});
+const dotN = (k, x, y, r, fill, o) => fp(k, `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`, fill, o);
+const tx = (k, x, y, s, cls, fill, o) => ({t: 'text', k, x, y, s, cls: cls || 't-mid', fill, o});
+const ring = (k, x, y, w, h, o, c = 'accent') => ({t: 'path', k, d: rp(x, y, w, h, 7), cls: 'pth', stroke: c, sw: 2.5, o});
+const curveD = (f, a, b, X, Y, n = 140) => { let d = ''; for (let i = 0; i <= n; i++) { const v = a + (b - a) * i / n; d += (i ? 'L' : 'M') + X(v).toFixed(1) + ' ' + Y(f(v)).toFixed(1); } return d; };
+function plot(k, bx, xr, yr, o = {}) {
+  const X = v => bx.x + (v - xr[0]) / (xr[1] - xr[0]) * bx.w;
+  const Y = v => bx.y + bx.h - (v - yr[0]) / (yr[1] - yr[0]) * bx.h;
+  const n = [{t: 'path', k: k + 'ax', d: `M${bx.x} ${Y(yr[0])}H${bx.x + bx.w + 6}`, cls: 'arr', mk: 'ink2'},
+    {t: 'path', k: k + 'ay', d: `M${bx.x} ${Y(yr[0])}V${bx.y - 8}`, cls: 'arr', mk: 'ink2'}];
+  (o.xt || []).forEach((v, i) => {
+    n.push({t: 'path', k: k + 'xt' + i, d: `M${X(v)} ${Y(yr[0])}v5`, cls: 'arr'});
+    n.push(tx(k + 'xl' + i, X(v), Y(yr[0]) + 21, o.xf ? o.xf(v) : F(v, 0), 't-sm t-c'));
+  });
+  (o.yt || []).forEach((v, i) => {
+    n.push({t: 'path', k: k + 'yt' + i, d: `M${bx.x - 5} ${Y(v)}h5`, cls: 'arr'});
+    n.push(tx(k + 'yl' + i, bx.x - 8, Y(v) + 5, o.yf ? o.yf(v) : F(v, 2), 't-sm t-e'));
+  });
+  if (o.xn) n.push(tx(k + 'xn', bx.x + bx.w, Y(yr[0]) - 10, o.xn, 't-sm t-e'));
+  if (o.yn) n.push(tx(k + 'yn', bx.x + 8, bx.y - 2, o.yn, 't-sm'));
+  return {X, Y, n};
+}
+
+/* the 2×2 (or 2×3) table of sequence log-probs, shared by steps 4 and 5 */
+function grid(L, s, ratio) {
+  const nar = L.nar, hw = nar ? 82 : 140, cw = nar ? (ratio ? 88 : 120) : Math.min(170, (L.W - 2 * L.pad - 140 - 28) / 3), chh = nar ? 60 : 76, g = nar ? 6 : 14;
+  const nc = ratio ? 3 : 2, tw = hw + nc * cw + (nc - 1) * g, x0 = Math.round((L.W - tw) / 2);
+  const blockH = 52 + 2 * chh + g + (ratio ? 170 : 110), y0 = Math.max(18, Math.round((L.H - blockH) / 2)) + 44;
+  const p = polH(s), val = [[p.c, REF.c, p.c - REF.c], [p.r, REF.r, p.r - REF.r]];
+  const nodes = [];
+  const heads = [['π_{θ}', 'q', '训练中'], ['π_{ref}', 'x', '冻结'], ['r', 'o', '对数比']];
+  for (let c = 0; c < nc; c++) {
+    const cx = x0 + hw + c * (cw + g) + cw / 2;
+    nodes.push(tx('gh' + c, cx, y0 - 24, heads[c][0], 't-big sm t-c', heads[c][1]));
+    nodes.push(tx('ghs' + c, cx, y0 - 6, heads[c][2], 't-sm t-c'));
+  }
+  [['chosen', 'v', 'y_{c}：3+4=7'], ['rejected', 'k', 'y_{r}：3+4=8']].forEach(([nm, col, sb], r) => {
+    const y = y0 + 4 + r * (chh + g);
+    nodes.push(tx('gr' + r, x0, y + chh / 2 - 3, nm, 't-mid', col));
+    nodes.push(tx('grs' + r, x0, y + chh / 2 + 16, sb, 't-sm'));
+    for (let c = 0; c < nc; c++) {
+      const v = val[r][c];
+      nodes.push({t: 'box', k: `gc${r}${c}`, x: x0 + hw + c * (cw + g), y, w: cw, h: chh, rx: 8, label: c === 2 ? P1(v) : F(v), lcls: nar ? 't-big sm' : 't-big',
+        fill: c === 2 ? 'o' : col, tint: c === 2 ? .14 : .1, stroke: ['q', 'x', 'o'][c]});
+    }
+  });
+  return {nodes, x0, y0, bottom: y0 + 4 + 2 * chh + g, val, p};
+}
+
+/* derivation cards (steps 8–9) */
+function cards(L) {
+  const nar = L.nar;
+  return [
+    {ttl: '① RLHF 的目标', ln: ['max_{π} E[ r(x,y) ] − β·KL( π ‖ π_{ref} )'], note: '奖励要高，又不能离 SFT 模型太远'},
+    {ttl: '② 这个问题有闭式最优解', ln: ['π^{*}(y|x) = π_{ref}(y|x)·exp( r(x,y) / β ) / Z(x)'], note: nar ? 'Z(x) 要对所有回答求和，算不出来' : 'Z(x) = Σ_{y} π_{ref}(y|x)·exp(r/β)：要对所有可能回答求和，算不出来'},
+    {ttl: '③ 取对数、移项：用策略表示奖励', ln: ['r(x,y) = β·log π^{*}(y|x) / π_{ref}(y|x)'], z: '+ β·log Z(x)'},
+    {ttl: '④ Bradley–Terry：只看奖励之差', ln: ['P(y_{w} ≻ y_{l} | x) = σ( r(x,y_{w}) − r(x,y_{l}) )'], note: '同一个 x，两边的 β·log Z(x) 一减就没了'},
+    {ttl: '⑤ 极大似然，π^{*} 换成 π_{θ} = DPO loss', ln: nar ? ['L = −log σ( β·log π_{θ}(y_{w})/π_{ref}(y_{w})', ['− β·log π_{θ}(y_{l})/π_{ref}(y_{l}) )', 30]] : ['L_{DPO} = −log σ( β·log π_{θ}(y_{w})/π_{ref}(y_{w}) − β·log π_{θ}(y_{l})/π_{ref}(y_{l}) )']}
+  ];
+}
+function deriv(L, win, t, strike) {
+  const C = cards(L), nodes = [], w = Math.min(L.W - 2 * L.pad, 700), x = Math.round((L.W - w) / 2), lh = L.nar ? 25 : 28, g = L.nar ? 9 : 12;
+  const hs = C.map(c => 34 + (c.ln.length + (c.z ? 1 : 0)) * lh + (c.note ? 20 : 0) + 4);
+  const tot = hs.reduce((a, b) => a + b, 0) + g * (C.length - 1);
+  let y = Math.max(10, Math.round((L.H - tot) / 2));
+  const sp = strike ? seg(t, strike[0], strike[1]) : 0;
+  C.forEach((c, i) => {
+    const wi = win[i], a = wi === 'on' ? 1 : wi ? seg(t, wi[0], wi[1]) : 0, cur = Array.isArray(wi);
+    const op = .22 + .78 * a;
+    nodes.push({t: 'box', k: 'cd' + i, x, y, w, h: hs[i], rx: 10, label: '', fill: 'accent', tint: cur ? .07 : .02, stroke: cur ? 'accent' : null, o: op});
+    nodes.push(tx('ct' + i, x + 14, y + 22, c.ttl, 't-sm', 'accent', .4 + .6 * a));
+    c.ln.forEach((s, j) => nodes.push(tx(`cl${i}${j}`, x + 14 + (Array.isArray(s) ? s[1] : 0), y + 34 + (j + .72) * lh, Array.isArray(s) ? s[0] : s, 't-big sm', null, a)));
+    let yy = y + 34 + c.ln.length * lh;
+    if (c.z) {
+      const zx = x + 14 + (L.nar ? 66 : 140), zy = yy + .72 * lh, zw = 92;
+      nodes.push(tx('cz', zx, zy, c.z, 't-big sm', 's', a));
+      nodes.push({t: 'path', k: 'czs', d: `M${zx - 4} ${zy - 6}L${zx - 4 + (zw + 8) * Math.max(.001, sp)} ${zy - 6}`, cls: 'pth', stroke: 's', sw: 2.5, o: sp > 0 ? a : 0});
+      nodes.push(tx('czl', zx + zw + 14, zy - 1, sp > .5 ? '相减时抵消' : '只和 x 有关', 't-sm', 's', a));
+      yy += lh;
+    }
+    if (c.note) nodes.push(tx('cn' + i, x + 14, yy + 14, c.note, 't-sm', null, a));
+    y += hs[i] + g;
+  });
+  return nodes;
+}
+
+/* ---------- steps ---------- */
+const steps = [
+{title: '偏好数据：同一个问题，一好一坏', dur: 1600, hold: 2600,
+ body: '<p>SFT 要标准答案；DPO 只要知道<b>两个回答里哪个更好</b>。每条数据是同一个 prompt 下的一对回答：<span class="v">chosen（好）</span>和 <span class="k">rejected（差）</span>。</p><p>沿用第 5 章的玩具任务：个位数加法。教程的 <b>dpo_toy.jsonl</b> 有 100 对，rejected 是把结果故意改错 1～2，所以这里「3+4=8」是按这个规则举的例子。</p><p>注意两条回答<b>只差一个 token</b>。后面算 log 概率之差时，其余 token 会正好抵消，梯度几乎全落在这一格上。</p>',
+ f: '(x, y<sub>c</sub>, y<sub>r</sub>) = (「3+4等于多少？」, 「3+4=7」, 「3+4=8」)',
+ shapes: [['一行 jsonl', '{"chosen": [user, assistant], "rejected": [user, assistant]}']],
+ code: '{"chosen":   [{"role": "user", "content": "0+0等于多少？"},\n              {"role": "assistant", "content": "0+0=0"}],\n "rejected": [{"role": "user", "content": "0+0等于多少？"},\n              {"role": "assistant", "content": "0+0=2"}]}\n<span class="c"># dpo_toy.jsonl 的第一行，格式和官方 dpo.jsonl 一样</span>',
+ draw(L, t) {
+  const n = [], nar = L.nar, cw = nar ? 44 : 60, g = nar ? 6 : 10, lw = nar ? 86 : 120, ch = nar ? 44 : 50;
+  const tot = lw + 5 * cw + 4 * g, x0 = Math.round((L.W - tot) / 2), xs = x0 + lw;
+  const pw = Math.min(330, L.W - 2 * L.pad), py = Math.round((L.H - (nar ? 360 : 330)) / 2);
+  n.push({t: 'box', k: 'pr', x: (L.W - pw) / 2, y: py, w: pw, h: 62, label: '3+4等于多少？', lcls: 't-ttl', sub: 'prompt x：两条回答共用', fill: 'x', tint: .07, stroke: 'x'});
+  const yc = py + 62 + (nar ? 70 : 62), yr = yc + ch + (nar ? 34 : 30);
+  n.push({t: 'path', k: 'pa', d: `M${L.W / 2} ${py + 66}L${L.W / 2} ${yc - 14}`, cls: 'arr', mk: 'ink2'});
+  n.push(tx('pal', L.W / 2 + 8, (py + 66 + yc - 14) / 2 + 4, '两种回答', 't-sm'));
+  [['chosen', 'v', '好回答', ['3', '+', '4', '=', '7'], yc], ['rejected', 'k', '差回答', ['3', '+', '4', '=', '8'], yr]].forEach(([nm, col, sb, tk, y], r) => {
+    n.push(tx('rl' + r, x0, y + ch / 2 - 3, nm, 't-mid', col, seg(t, r * .25, r * .25 + .3)));
+    n.push(tx('rs' + r, x0, y + ch / 2 + 16, sb, 't-sm', null, seg(t, r * .25, r * .25 + .3)));
+    tk.forEach((s, j) => n.push({t: 'box', k: `ch${r}${j}`, x: xs + j * (cw + g), y, w: cw, h: ch, label: s, lcls: 't-ttl', fill: col, tint: j === 4 ? .22 : .1, stroke: col,
+      o: seg(t, r * .25 + j * .05, r * .25 + j * .05 + .25), from: [L.W / 2 - cw / 2, py + 10]}));
+  });
+  const rx = xs + 4 * (cw + g) - 6;
+  n.push(ring('diff', rx, yc - 6, cw + 12, yr + ch - yc + 12, seg(t, .75, 1)));
+  n.push(tx('dl', L.W / 2, yr + ch + 40, '框里：两条回答只差「结果」这一个 token', 't-sm t-c', 'accent', seg(t, .75, 1)));
+  n.push(tx('nt', L.W / 2, Math.min(L.H - 24, yr + ch + 90), '教程数据 dpo_toy.jsonl：100 对；官方 dpo.jsonl 约 53MB', 't-sm t-c', null, seg(t, .8, 1)));
+  return n;
+ }},
+{title: '两个模型：π<sub>θ</sub> 训练，π<sub>ref</sub> 冻结', dur: 1800, hold: 2800,
+ body: '<p>DPO 要<b>两个模型</b>：<span class="q">policy π<sub>θ</sub></span> 是要训练的模型；<b>reference π<sub>ref</sub></b> 是同一份 SFT 权重再加载一次，冻结不动，当作「出发点」。</p><p>chosen 和 rejected 拼成一个 batch 一起前向：<b>前一半是 chosen，后一半是 rejected</b>。batch_size=4 实际要算 8 条序列。</p><p>显存账：两个模型 + 两倍序列，所以同样显存下 batch 比 SFT 小。工业界常把 ref 的 log 概率提前离线算好存下来，训练时就不用加载 ref。</p>',
+ f: 'x = cat([x<sub>chosen</sub>, x<sub>rejected</sub>]) <span class="n">→ 两个模型各前向一次</span>',
+ shapes: [['x', '[2B, T]（前 B 条 chosen，后 B 条 rejected）'], ['policy_log_probs', '[2B, T]，有梯度'], ['ref_log_probs', '[2B, T]，torch.no_grad()']],
+ code: 'model, tokenizer = init_model(lm_config, args.from_weight)  <span class="c"># full_sft</span>\nref_model, _ = init_model(lm_config, args.from_weight)\nref_model.eval(); ref_model.requires_grad_(False)\n...\nx = torch.cat([x_chosen, x_rejected], dim=0)\nwith torch.no_grad():\n    ref_logits = ref_model(x).logits\nref_log_probs = logits_to_log_probs(ref_logits, y)\nlogits = model(x).logits\npolicy_log_probs = logits_to_log_probs(logits, y)',
+ draw(L, t) {
+  const n = [], nar = L.nar, lab = ['chosen 1', 'chosen 2', 'rejected 1', 'rejected 2'], col = ['v', 'v', 'k', 'k'];
+  const M = [['pol', 'π_{θ}', 'policy · 可训练', 'q', false], ['ref', 'π_{ref}', 'reference · 冻结', 'x', true]];
+  const O = ['policy_log_probs', 'ref_log_probs'];
+  if (nar) {
+    const dy = Math.max(0, Math.round((L.H - 480) / 2)), bw = (L.W - 2 * L.pad - 18) / 4, by = 58 + dy;
+    n.push(tx('ttl', L.W / 2, 30 + dy, '同一份 full_sft 权重加载两次', 't-mid t-c'));
+    lab.forEach((s, i) => n.push({t: 'box', k: 'b' + i, x: L.pad + i * (bw + 6), y: by, w: bw, h: 40, label: s, lcls: 't-sm', fill: col[i], tint: .12, stroke: col[i]}));
+    n.push(tx('bl', L.W / 2, by + 62, 'batch = 2B 条：前一半 chosen，后一半 rejected', 't-sm t-c'));
+    const mw = (L.W - 2 * L.pad - 14) / 2, my = by + 120, mh = 84, oy = my + mh + 66;
+    M.forEach(([k, lb, sb, c, fr], i) => {
+      const x = L.pad + i * (mw + 14), a = seg(t, .15 + i * .15, .5 + i * .15);
+      n.push({t: 'path', k: 'in' + i, d: `M${L.W / 2} ${by + 72}C${L.W / 2} ${my - 20},${x + mw / 2} ${my - 30},${x + mw / 2} ${my - 6}`, cls: 'arr', mk: 'ink2', o: a});
+      n.push({t: 'box', k: k, x, y: my, w: mw, h: mh, label: lb, lcls: 't-big', sub: sb, fill: c, tint: fr ? .07 : .14, stroke: c, dash: fr, sw: 2});
+      n.push({t: 'path', k: 'ou' + i, d: `M${x + mw / 2} ${my + mh + 4}L${x + mw / 2} ${oy - 6}`, cls: 'arr', mk: 'ink2', o: seg(t, .5 + i * .15, .8 + i * .15)});
+      n.push({t: 'box', k: 'o' + i, x, y: oy, w: mw, h: 52, label: O[i], lcls: 't-sm', sub: '[2B, T]', fill: c, tint: .05, o: seg(t, .5 + i * .15, .8 + i * .15)});
+      n.push(tx('gr' + i, x + mw / 2 + 8, my + mh + 36, fr ? 'no_grad' : '有梯度', 't-sm', fr ? null : 'q', a));
+    });
+    n.push(tx('mem', L.W / 2, oy + 96, '显存：2 个模型 + 2 倍序列', 't-sm t-c', null, seg(t, .8, 1)));
+    n.push(tx('mem2', L.W / 2, oy + 118, '常见优化：提前离线算好 ref 的 log 概率', 't-sm t-c', null, seg(t, .8, 1)));
+  } else {
+    const aw = L.W - 2 * L.pad, cA = aw * .2, cB = aw * .3, cC = aw * .26, gp = (aw - cA - cB - cC) / 2;
+    const xA = L.pad, xB = xA + cA + gp, xC = xB + cB + gp, cy = L.H / 2 - 10;
+    n.push(tx('ttl', L.W / 2, 34, '同一份 full_sft 权重加载两次：一个训练，一个冻结', 't-mid t-c'));
+    lab.forEach((s, i) => n.push({t: 'box', k: 'b' + i, x: xA, y: cy - 98 + i * 50, w: cA, h: 42, label: s, lcls: 't-mid', fill: col[i], tint: .12, stroke: col[i]}));
+    n.push(tx('bl', xA + cA / 2, cy + 128, 'batch = 2B 条序列', 't-sm t-c'));
+    M.forEach(([k, lb, sb, c, fr], i) => {
+      const y = cy - 104 + i * 128, a = seg(t, .15 + i * .15, .5 + i * .15);
+      n.push({t: 'path', k: 'in' + i, d: `M${xA + cA + 6} ${cy}C${xB - gp * .4} ${cy},${xB - gp * .6} ${y + 40},${xB - 6} ${y + 40}`, cls: 'arr', mk: 'ink2', o: a});
+      n.push({t: 'box', k: k, x: xB, y, w: cB, h: 80, label: lb, lcls: 't-big', sub: sb, fill: c, tint: fr ? .07 : .14, stroke: c, dash: fr, sw: 2});
+      n.push(tx('gr' + i, xB + cB / 2, y + 102, fr ? 'eval() · requires_grad_(False)' : '有梯度 · AdamW 更新', 't-sm t-c', fr ? null : 'q', a));
+      n.push({t: 'path', k: 'ou' + i, d: `M${xB + cB + 6} ${y + 40}L${xC - 6} ${y + 40}`, cls: 'arr', mk: 'ink2', o: seg(t, .5 + i * .15, .8 + i * .15)});
+      n.push({t: 'box', k: 'o' + i, x: xC, y: y + 14, w: cC, h: 52, label: O[i], lcls: 't-sm', sub: '[2B, T]', fill: c, tint: .05, o: seg(t, .5 + i * .15, .8 + i * .15)});
+    });
+    n.push(tx('mem', L.W / 2, L.H - 26, '显存：2 个模型 + 2 倍序列 → batch 比 SFT 小；常见优化是提前离线算好 ref 的 log 概率', 't-sm t-c', null, seg(t, .8, 1)));
+  }
+  return n;
+ }},
+{title: '序列 log 概率：只累加回答部分', dur: 6000, hold: 2200,
+ body: '<p>一条回答的概率是每个 token 条件概率的乘积，取 log 就变成<b>求和</b>：log π(y|x) = Σ<sub>t</sub> log π(y<sub>t</sub> | x, y<sub>&lt;t</sub>)。</p><p>但 prompt 不是模型写的，不该算进来。Dataset 生成 <b>loss_mask</b>：从 <code>&lt;|im_start|&gt;assistant\\n</code> 之后一直标到 <code>&lt;|im_end|&gt;\\n</code>，只有这些位置是 1（这条样本按 80% 的情况去掉了空 think 块）。图里 &lt;s&gt; 表示 &lt;|im_start|&gt;，&lt;/s&gt; 表示 &lt;|im_end|&gt;。</p><p>注意是<b>求和不是平均</b>：长回答的 log 概率天然更小，chosen、rejected 长度差很多时会引入长度偏置（SimPO 改用平均）。每格的 log p 是示意数字。</p>',
+ f: 'log π(y|x) = Σ<sub>t</sub> mask<sub>t</sub> · log p<sub>t</sub>',
+ shapes: [['log_probs', '[2B, T, V] → gather → [2B, T]'], ['mask', '[2B, T]，回答部分为 1'], ['序列 log 概率', '[2B]']],
+ code: 'def logits_to_log_probs(logits, labels):\n    log_probs = F.log_softmax(logits, dim=2)\n    log_probs_per_token = torch.gather(log_probs, dim=2,\n        index=labels.unsqueeze(2)).squeeze(-1)\n    return log_probs_per_token\n<span class="c"># dpo_loss 的第一行：</span>\npolicy_log_probs = (policy_log_probs * mask).sum(dim=1)',
+ draw(L, t) {
+  const n = [], nar = L.nar, cols = nar ? 8 : 12, gx = nar ? 4 : 6;
+  const cw = Math.min(62, (L.W - 2 * L.pad - (cols - 1) * gx) / cols), ch = 34, rowH = ch + 58, rows = Math.ceil(SEQ.length / cols);
+  const tw = cols * cw + (cols - 1) * gx, x0 = Math.round((L.W - tw) / 2);
+  const blockH = 52 + rows * rowH + (nar ? 120 : 96), y0 = Math.round((L.H - blockH) / 2) + 52;
+  const rev = t >= 1 ? SEQ.length : Math.floor(t * SEQ.length), hi = Math.min(SEQ.length - 1, rev);
+  n.push(tx('ttl', L.W / 2, y0 - 34, 'chosen 序列：π_{θ} 给每个 token 的 log p', 't-mid t-c'));
+  n.push(tx('leg', L.W / 2, y0 - 12, '每一列：token / mask / log p', 't-sm t-c'));
+  let acc = 0, k = 0;
+  SEQ.forEach((s, j) => {
+    const r = Math.floor(j / cols), c = j % cols, x = x0 + c * (cw + gx), y = y0 + r * rowH, m = MSK[j];
+    const lp = m ? LPC[k++] : null;
+    if (m && j < rev) acc += lp;
+    n.push({t: 'box', k: 'tk' + j, x, y, w: cw, h: ch, rx: 7, label: s, lcls: nar ? 't-sm' : 't-mid', fill: m ? 'v' : 'x', tint: m ? .16 : .05, stroke: m ? 'v' : null, o: m ? 1 : .7});
+    n.push(tx('mk' + j, x + cw / 2, y + ch + 19, String(m), 't-sm t-c', m ? 'v' : null, m ? 1 : .8));
+    n.push(tx('lp' + j, x + cw / 2, y + ch + 40, m && j < rev ? F(lp) : '', 't-sm t-c', 'q'));
+  });
+  const hr = Math.floor(hi / cols), hc = hi % cols;
+  n.push(ring('hl', x0 + hc * (cw + gx) - 3, y0 + hr * rowH - 3, cw + 6, ch + 52, t < 1 ? 1 : 0));
+  const ys = y0 + rows * rowH + 18;
+  if (nar) {
+    n.push(tx('sm1', L.W / 2, ys + 10, 'log π_{θ}(y_{c}|x) = Σ mask · log p', 't-big sm t-c'));
+    n.push(tx('sm2', L.W / 2, ys + 44, '= ' + F(acc), 't-big t-c', 'q'));
+    n.push(tx('sm3', L.W / 2, ys + 82, 'rejected 同理，只有「8」那格不同：' + F(REF.r), 't-sm t-c', null, t >= 1 ? 1 : 0));
+  } else {
+    n.push(tx('sm1', L.W / 2 - 20, ys + 16, 'log π_{θ}(y_{c}|x) = Σ mask · log p =', 't-big t-e'));
+    n.push(tx('sm2', L.W / 2 - 8, ys + 16, F(acc), 't-big', 'q'));
+    n.push(tx('sm3', L.W / 2, ys + 56, 'rejected 同理，只有「8」那一格不同：log π_{θ}(y_{r}|x) = ' + F(REF.r), 't-sm t-c', null, t >= 1 ? 1 : 0));
+  }
+  const s = SEQ[hi], m = MSK[hi];
+  const ro = m ? `位置 ${hi}「${s.replace('<', '&lt;').replace('>', '&gt;')}」：mask = 1，log p = <b>${F(LPC[hi - 17])}</b>，累计 = <b>${F(acc)}</b>`
+    : `位置 ${hi}「${s.replace('<', '&lt;').replace('>', '&gt;')}」：属于 prompt，mask = 0，不计入（累计仍为 ${F(acc)}）`;
+  return {nodes: n, ro: t >= 1 ? `7 个回答 token 相加：${LPC.map(v => F(v)).join(' + ')} = <b>${F(REF.c)}</b>。prompt 的 17 个位置全部乘 0。` : ro};
+ }},
+{title: '四个 log 概率', dur: 1400, hold: 2600,
+ body: '<p>两个模型 × 两条回答，得到 4 个序列 log 概率。<span class="v">chosen</span> 的 log 概率更大（−0.71 &gt; −1.59），说明 SFT 模型本来就更偏向正确答案，只是还不够确定。</p><p>训练一开始 π<sub>θ</sub> 和 π<sub>ref</sub> 是同一份权重，所以<b>两列完全相同</b>。代码按 batch 的前后两半把它们切出来。</p><p>notebook 实测：初始 DPO loss = 0.6931 = log 2，正好对应「两列相同」。</p>',
+ f: 'log π<sub>θ</sub>(y<sub>c</sub>), log π<sub>θ</sub>(y<sub>r</sub>), log π<sub>ref</sub>(y<sub>c</sub>), log π<sub>ref</sub>(y<sub>r</sub>)',
+ shapes: [['每个量', '[B]（B 个偏好对）']],
+ code: 'batch_size = ref_log_probs.shape[0]\nchosen_ref_log_probs = ref_log_probs[:batch_size // 2]\nreject_ref_log_probs = ref_log_probs[batch_size // 2:]\nchosen_policy_log_probs = policy_log_probs[:batch_size // 2]\nreject_policy_log_probs = policy_log_probs[batch_size // 2:]',
+ draw(L, t) {
+  const G = grid(L, 0, false), n = G.nodes;
+  n.forEach((nd, i) => { if (nd.k.startsWith('gc')) nd.o = seg(t, (+nd.k[2] * 2 + +nd.k[3]) * .15, (+nd.k[2] * 2 + +nd.k[3]) * .15 + .4); });
+  const y = G.bottom + 34;
+  n.push(tx('n1', L.W / 2, y, '初始 π_{θ} = π_{ref}：两列完全相同', 't-sm t-c', 'accent', seg(t, .7, 1)));
+  n.push(tx('n2', L.W / 2, y + 26, 'policy_log_probs[:B] → chosen 行', 't-sm t-c', null, seg(t, .7, 1)));
+  n.push(tx('n3', L.W / 2, y + 48, 'policy_log_probs[B:] → rejected 行', 't-sm t-c', null, seg(t, .7, 1)));
+  return n;
+ }},
+{title: '对数比 r = 隐式奖励', dur: 4200, hold: 2600,
+ body: '<p>每条回答各算一个<b>对数比</b>：<span class="o">r = log π<sub>θ</sub>(y) − log π<sub>ref</sub>(y)</span>，即「训练让这条回答的概率变了多少」。乘上 β 就是 DPO 的<b>隐式奖励</b>：DPO 训出来的模型本身就是一个奖励模型。</p><p>动画模拟训练过程（示意数字）：<span class="v">chosen</span> 的 log 概率略升，<span class="k">rejected</span> 的大幅下降。π<sub>ref</sub> 一列始终不动，它定义了奖励的零点。</p><p>notebook 训练时盯的正是这两个量：chosen 应该涨、rejected 应该跌；batch 里 r<sub>c</sub> &gt; r<sub>r</sub> 的比例叫 <b>reward accuracy</b>。</p>',
+ f: 'r̂(y) = β · ( log π<sub>θ</sub>(y) − log π<sub>ref</sub>(y) ) <span class="n">（β = 0.15）</span>',
+ shapes: [['r<sub>c</sub>, r<sub>r</sub>', '[B]']],
+ code: '<span class="c"># 教程 train_dpo 里记录的指标</span>\npol = (policy_log_probs * mask).sum(1)\nrefs = (ref_log_probs * mask).sum(1)\nr = beta * (pol - refs)\nreward_acc = (r[:bs] > r[bs:]).float().mean()',
+ draw(L, t) {
+  const s = ease(t), G = grid(L, s, true), n = G.nodes, p = G.p;
+  const rc = BETA * (p.c - REF.c), rr = BETA * (p.r - REF.r);
+  const cx = L.W / 2, half = Math.min(260, L.W / 2 - L.pad - 64), sc = half / 1.5, y = G.bottom + 50, bh = L.nar ? 26 : 30;
+  n.push(tx('bt', cx, y - 14, '隐式奖励 β · r', 't-sm t-c'));
+  n.push({t: 'path', k: 'b0', d: `M${cx} ${y - 4}V${y + 2 * bh + 18}`, cls: 'arr'});
+  n.push(fp('bc', rp(cx, y, Math.max(.5, rc * sc), bh, 4), 'v'));
+  n.push(fp('br', rp(cx, y + bh + 10, Math.min(-.5, rr * sc), bh, 4), 'k'));
+  n.push(tx('bcl', cx - 8, y + bh / 2 + 5, 'chosen', 't-sm t-e', 'v'));
+  n.push(tx('bcv', cx + rc * sc + 8, y + bh / 2 + 5, P1(rc), 't-sm', 'v'));
+  n.push(tx('brl', cx + 8, y + bh * 1.5 + 15, 'rejected', 't-sm', 'k'));
+  n.push(tx('brv', cx + rr * sc - 8, y + bh * 1.5 + 15, P1(rr), 't-sm t-e', 'k'));
+  return {nodes: n, ro: `r<sub>c</sub> = ${F(p.c)} − (${F(REF.c)}) = <b>${P1(p.c - REF.c)}</b>；r<sub>r</sub> = ${F(p.r)} − (${F(REF.r)}) = <b>${P1(p.r - REF.r)}</b>；r<sub>c</sub> &gt; r<sub>r</sub>，这一对「排对了」`};
+ }},
+{title: 'margin 与 loss = −log σ(β·h)', dur: 4200, hold: 2600,
+ body: '<p>把两个对数比相减得到 <b>margin h = r<sub>c</sub> − r<sub>r</sub></b>。代码里写成 pi_logratios − ref_logratios，只是把四项换了个分组，数值完全一样。</p><p>loss = <span class="s">−log σ(β·h)</span>：起点 h = 0，loss = log 2 ≈ 0.693；h 越大，loss 越接近 0。图上的点就是上一步那段（示意的）训练。</p><p>β 是 sigmoid 的「温度」：β 小，曲线平缓，要把 h 推得很大才满意，模型会离参考模型更远。MiniMind 默认 <b>β = 0.15</b>。用 <b>F.logsigmoid</b> 而不是 log(sigmoid())：后者在 x 很负时下溢成 −inf。</p>',
+ f: 'L = −log σ( β · [ (log π<sub>θ</sub>(y<sub>c</sub>) − log π<sub>θ</sub>(y<sub>r</sub>)) − (log π<sub>ref</sub>(y<sub>c</sub>) − log π<sub>ref</sub>(y<sub>r</sub>)) ] )',
+ shapes: [['logits = h', '[B]'], ['loss', '标量（对 B 取 mean）']],
+ code: 'pi_logratios = chosen_policy_log_probs - reject_policy_log_probs\nref_logratios = chosen_ref_log_probs - reject_ref_log_probs\nlogits = pi_logratios - ref_logratios\nloss = -F.logsigmoid(beta * logits)\nreturn loss.mean()',
+ draw(L, t) {
+  const s = ease(t), p = polH(s), h = marg(p), ls = lossOf(h), n = [], nar = L.nar;
+  let bx;
+  if (nar) {
+    n.push(tx('e1', L.pad + 6, 36, 'h = r_{c} − r_{r} = ' + F(h), 't-big sm', 'o'));
+    n.push(tx('e2', L.pad + 6, 58, '代码：logits = pi_logratios − ref_logratios', 't-sm'));
+    n.push(tx('e3', L.pad + 6, 92, 'loss = −log σ(β·h) = ' + F(ls, 3), 't-big sm', 's'));
+    bx = {x: L.pad + 40, y: 146, w: L.W - 2 * L.pad - 56, h: L.H - 146 - 64};
+  } else {
+    const lw = Math.min(320, L.W * .34);
+    n.push(tx('e1', L.pad, L.H * .3, 'h = r_{c} − r_{r}', 't-big', 'o'));
+    n.push(tx('e1v', L.pad, L.H * .3 + 32, '= ' + F(h), 't-big', 'o'));
+    n.push(tx('e2', L.pad, L.H * .3 + 62, 'logits = pi_logratios − ref_logratios', 't-sm'));
+    n.push(tx('e3', L.pad, L.H * .3 + 116, 'loss = −log σ(β·h)', 't-big', 's'));
+    n.push(tx('e3v', L.pad, L.H * .3 + 148, '= ' + F(ls, 3), 't-big', 's'));
+    n.push(tx('e4', L.pad, L.H * .3 + 178, 'β = 0.15', 't-sm'));
+    bx = {x: L.pad + lw + 50, y: 40, w: L.W - L.pad - lw - 50 - L.pad - 10, h: L.H - 40 - 70};
+  }
+  const P = plot('pl', bx, [-30, 30], [0, 5], {xt: [-30, -15, 0, 15, 30], yt: [1, 2, 3, 4], yf: v => F(v, 0), xn: 'h', yn: '−log σ(β·h)'});
+  n.push(...P.n);
+  n.push({t: 'path', k: 'z0', d: `M${P.X(0)} ${P.Y(0)}V${P.Y(5)}`, cls: 'pth', stroke: 'line', sw: 1.2, dash: true});
+  n.push({t: 'path', k: 'cv', d: curveD(lossOf, -30, 30, P.X, P.Y), cls: 'pth', stroke: 's', sw: 3});
+  n.push(dotN('p0', P.X(0), P.Y(Math.LN2), 5, 'ink2'));
+  n.push(tx('p0l', P.X(0) + 10, P.Y(Math.LN2) - 34, '起点 h = 0', 't-sm'));
+  n.push(tx('p0m', P.X(0) + 10, P.Y(Math.LN2) - 14, 'loss = log 2 ≈ 0.693', 't-sm'));
+  n.push(dotN('pd', P.X(h), P.Y(ls), 8, 's'));
+  n.push(tx('lft', P.X(-22), P.Y(4.5), 'h < 0：排错了，loss 大', 't-sm'));
+  return {nodes: n, ro: `h = (${F(p.c)} − (${F(p.r)})) − (${F(REF.c)} − (${F(REF.r)})) = <b>${F(h)}</b>；β·h = ${F(BETA * h)}；loss = −log σ(${F(BETA * h)}) = <b>${F(ls, 3)}</b>`};
+ }},
+{title: '梯度：排错的样本权重大', dur: 5000, hold: 2400,
+ body: '<p>对 θ 求导，梯度只有两个方向：<span class="v">推高 log π<sub>θ</sub>(y<sub>c</sub>)</span>、<span class="k">压低 log π<sub>θ</sub>(y<sub>r</sub>)</span>，前面乘一个权重 <b>β·σ(−β·h)</b>。</p><p>看曲线：h &lt; 0（模型把差回答排在前面）时权重接近 β；h 很大（已经排对）时权重趋近 0。DPO <b>自带难例挖掘</b>，排对了的样本几乎不再更新。</p><p>面试常问的一个推论：loss 只看<b>差值</b>。把两个 log 概率都压低、只要 rejected 掉得更多，loss 照样下降，这埋下了最后一步的失败模式。</p>',
+ f: '∇<sub>θ</sub>L = −β · σ(−β·h) · [ ∇log π<sub>θ</sub>(y<sub>c</sub>) − ∇log π<sub>θ</sub>(y<sub>r</sub>) ]',
+ shapes: [['权重 β·σ(−β·h)', '每个偏好对一个标量，∈ (0, β)']],
+ code: '<span class="c"># loss = -logsigmoid(beta * logits) 自动求导后：</span>\n<span class="c"># d loss / d logits = -beta * sigmoid(-beta * logits)</span>\nloss = -F.logsigmoid(beta * logits)\nloss.mean().backward()',
+ draw(L, t) {
+  const h = lerp(-20, 25, ease(t)), w = wOf(h), n = [], nar = L.nar;
+  let bx, pan;
+  if (nar) { pan = {x: L.pad, y: 18, w: L.W - 2 * L.pad, h: 196}; bx = {x: L.pad + 48, y: 262, w: L.W - 2 * L.pad - 62, h: L.H - 262 - 64}; }
+  else { const pw = Math.min(300, L.W * .32); pan = {x: L.W - L.pad - pw, y: 30, w: pw, h: L.H - 60}; bx = {x: L.pad + 50, y: 40, w: L.W - 2 * L.pad - pw - 110, h: L.H - 40 - 70}; }
+  const P = plot('wl', bx, [-30, 30], [0, .16], {xt: [-30, -15, 0, 15, 30], yt: [.05, .1, .15], xn: 'h', yn: '权重 β·σ(−β·h)'});
+  n.push(...P.n);
+  n.push({t: 'path', k: 'z0', d: `M${P.X(0)} ${P.Y(0)}V${P.Y(.16)}`, cls: 'pth', stroke: 'line', sw: 1.2, dash: true});
+  n.push({t: 'path', k: 'cv', d: curveD(wOf, -30, 30, P.X, P.Y), cls: 'pth', stroke: 's', sw: 3});
+  n.push(dotN('pd', P.X(h), P.Y(w), 8, 's'));
+  n.push(tx('l1', P.X(-29), P.Y(.06), 'h < 0：排错了', 't-sm'));
+  n.push(tx('l2', P.X(-29), P.Y(.06) + 20, '权重 ≈ β', 't-sm'));
+  n.push(tx('r1', P.X(nar ? 3 : 6), P.Y(.135), 'h ≫ 0：已排对', 't-sm'));
+  n.push(tx('r2', P.X(nar ? 3 : 6), P.Y(.135) + 20, '权重 → 0，几乎不更新', 't-sm'));
+  /* push-up / push-down panel */
+  const cA = pan.x + pan.w * .28, cB = pan.x + pan.w * .72, bw = Math.min(96, pan.w * .36), my = pan.y + pan.h / 2, bh = 40, len = 18 + 360 * w;
+  n.push(tx('ph', pan.x + pan.w / 2, pan.y + 14, 'β·σ(−β·h) = ' + F(w, 3), 't-mid t-c', 's'));
+  [['c', cA, 'v', '3+4=7', '推高 chosen', -1], ['r', cB, 'k', '3+4=8', '压低 rejected', 1]].forEach(([k, cx, col, lb, cap, dir]) => {
+    n.push({t: 'box', k: 'pb' + k, x: cx - bw / 2, y: my - bh / 2, w: bw, h: bh, label: lb, lcls: 't-ttl', fill: col, tint: .12, stroke: col});
+    const y0 = dir < 0 ? my - bh / 2 - 4 : my + bh / 2 + 4;
+    n.push({t: 'path', k: 'pa' + k, d: `M${cx} ${y0}L${cx} ${y0 + dir * len}`, cls: 'pth', stroke: col, sw: 4, mk: col});
+    n.push(tx('pc' + k, cx, dir < 0 ? my + bh / 2 + 24 : my - bh / 2 - 12, cap, 't-sm t-c', col));
+  });
+  return {nodes: n, ro: `h = ${F(h)}：权重 β·σ(−β·h) = 0.15 × σ(${F(-BETA * h)}) = <b>${F(w, 3)}</b>${h < 0 ? '，模型把差回答排在前面，更新力度最大' : h > 12 ? '，已经排得很对，几乎不再更新' : ''}`};
+ }},
+{title: '推导 ①：RLHF 目标有闭式解', dur: 1600, hold: 3200,
+ body: '<p>DPO 不是拍脑袋设计的 loss，而是从 RLHF 的目标<b>推</b>出来的。RLHF 想要：奖励 r(x,y) 尽量高，同时用 <b>β·KL</b> 拴住策略，别离参考模型太远。</p><p>把 KL 展开、对每个 x 配方，可以证明最优策略就是「在 π<sub>ref</sub> 的基础上，按奖励的指数重新加权」。问题是归一化常数 <b>Z(x)</b> 要对所有可能的回答求和，根本算不出来。</p>',
+ f: 'π<sup>*</sup>(y|x) = π<sub>ref</sub>(y|x) · exp(r(x,y)/β) / Z(x)',
+ shapes: [['β', '既是 KL 系数，也是 DPO loss 里的 β']],
+ code: '<span class="c"># 练习 4：证明闭式解。提示：把目标改写成</span>\n<span class="c">#   −β·KL(π ‖ π*) + β·log Z(x)</span>\n<span class="c"># KL ≥ 0，当 π = π* 时取等号</span>',
+ draw: (L, t) => deriv(L, [[0, .3], [.35, .75], null, null, null], t, null)},
+{title: '推导 ②：Bradley–Terry 消掉 Z(x)', dur: 3600, hold: 3600,
+ body: '<p>把闭式解<b>反过来写</b>：奖励 = β·log(策略 / 参考) + β·log Z(x)。人类偏好用 <b>Bradley–Terry</b> 模型：y<sub>w</sub> 胜过 y<sub>l</sub> 的概率 = σ(两者奖励之差)。</p><p>关键一步：两条回答的 prompt 相同，<span class="s">β·log Z(x)</span> 一加一减<b>正好抵消</b>。剩下的只有四个能算的 log 概率，再对偏好数据做极大似然，就是 DPO loss。</p><p>面试答法一句话：<b>DPO = 用策略的对数比表示奖励，代入 BT 偏好模型，配分函数相消。</b></p>',
+ f: 'P(y<sub>w</sub> ≻ y<sub>l</sub>) = σ( β log π<sub>θ</sub>(y<sub>w</sub>)/π<sub>ref</sub>(y<sub>w</sub>) − β log π<sub>θ</sub>(y<sub>l</sub>)/π<sub>ref</sub>(y<sub>l</sub>) )',
+ shapes: [['y<sub>w</sub>, y<sub>l</sub>', '= chosen, rejected（论文记号）']],
+ code: 'pi_logratios = chosen_policy_log_probs - reject_policy_log_probs\nref_logratios = chosen_ref_log_probs - reject_ref_log_probs\nlogits = pi_logratios - ref_logratios   <span class="c"># 没有 Z(x)</span>\nloss = -F.logsigmoid(beta * logits)',
+ draw: (L, t) => deriv(L, ['on', 'on', [0, .3], [.3, .55], [.65, .95]], t, [.45, .7])},
+{title: 'rejected 要是模型自己会犯的错', dur: 2400, hold: 3200,
+ body: '<p>notebook 的实验 A：用离线偏好对（rejected = 结果改错 1～2）训练，lr=1e-6 时正确率只从 66% 到 68%，lr=1e-5 反而掉到 52%。</p><p>原因：SFT 模型实际答错 34 题，其中 <b>18 题连「抄题」都抄错</b>，比如「0+1等于多少？」答成「0+0=0」。离线 rejected 的等号左边永远是对的，它描述的错误和模型真实会犯的错不一样（<b>off-policy / 分布偏移</b>）。</p><p>实验 B 改用 SFT 模型<b>自己贪心生成的错答</b>当 rejected（on-policy DPO），同样 lr=1e-6，正确率 66% → <b>84%</b>，换一种问法也从 70% 到 75%。</p>',
+ f: 'rejected ← 当前模型自己的错误输出 <span class="n">（on-policy / iterative DPO）</span>',
+ shapes: [['离线偏好对', '100 对'], ['on-policy 偏好对', '34 对（SFT 模型答错的题）']],
+ code: 'onpolicy = [{"chosen":   [user(q), assistant(good)],\n             "rejected": [user(q), assistant(ans)]}\n            for q, ans, good in wrong]   <span class="c"># ans = 模型自己的错答</span>',
+ draw(L, t) {
+  const n = [], nar = L.nar;
+  const rows = [['chosen', 'v', '0+1=1', '正确答案'], ['离线 rejected', 'k', '0+1=2', '数据集规则：结果差 1～2'], ['on-policy rejected', 'k', '0+0=0', 'SFT 模型自己的贪心输出']];
+  const aw = nar ? L.W - 2 * L.pad : Math.min(L.W * .46, 440), ax = nar ? L.pad : L.pad, cw = nar ? 92 : 110;
+  let y = nar ? 64 : L.H / 2 - 150;
+  n.push({t: 'box', k: 'q', x: ax, y: y - 46, w: aw, h: 36, label: '0+1等于多少？', lcls: 't-ttl', fill: 'x', tint: .07, stroke: 'x'});
+  rows.forEach(([nm, col, ans, note], i) => {
+    const yy = y + 10 + i * (nar ? 60 : 70), a = seg(t, i * .18, i * .18 + .3);
+    n.push(tx('rn' + i, ax, yy + 16, nm, 't-mid', col, a));
+    n.push(tx('rs' + i, ax, yy + 38, note, 't-sm', null, a));
+    n.push({t: 'box', k: 'ra' + i, x: ax + aw - cw, y: yy, w: cw, h: 42, label: ans, lcls: 't-ttl', fill: col, tint: .12, stroke: col, o: a, dash: i === 1});
+  });
+  /* result bars */
+  const R = [['SFT 起点', .66, 'x'], ['离线 DPO', .68, 'k'], ['on-policy DPO', .84, 'v']];
+  let bx;
+  if (nar) bx = {x: L.pad + 36, y: y + 10 + 3 * 60 + 52, w: L.W - 2 * L.pad - 46, h: L.H - (y + 10 + 3 * 60 + 52) - 58};
+  else bx = {x: ax + aw + 80, y: 56, w: L.W - L.pad - (ax + aw + 80), h: L.H - 56 - 76};
+  const P = plot('rb', bx, [0, 3], [0, 1], {yt: [.5, 1], yf: v => Math.round(v * 100) + '%'});
+  n.push(...P.n);
+  n.push(tx('rbt', bx.x + bx.w / 2, bx.y - 14, '加法严格正确率（lr = 1e-6）', 't-sm t-c'));
+  const bw = bx.w / 3 * .56;
+  R.forEach(([nm, v, col], i) => {
+    const cx = P.X(i + .5), a = seg(t, .5 + i * .14, .8 + i * .14), vv = v * a;
+    n.push(fp('rbb' + i, rp(cx - bw / 2, P.Y(0), bw, P.Y(vv) - P.Y(0), 5), col, i === 0 ? .55 : 1));
+    n.push(tx('rbv' + i, cx, P.Y(vv) - 8, Math.round(v * 100) + '%', 't-mid t-c', col, a));
+    n.push(tx('rbn' + i, cx, P.Y(0) + 20, nm, 't-sm t-c'));
+  });
+  return {nodes: n, ro: 'notebook 实测：SFT 模型 100 题答错 34 题，其中 18 题等号左边就不对。离线 DPO lr=1e-6 → 68%，on-policy DPO lr=1e-6 → <b>84%</b>。'};
+ }},
+{title: '失败模式：chosen 和 rejected 一起掉', dur: 4400, hold: 3600,
+ body: '<p>同样的 on-policy 数据，只把学习率调大：lr=3e-6 正确率掉到 <b>33%</b>，lr=1e-5 掉到 <b>2%</b>，「3+4等于多少？」答成「4+4=7」。但它们的 loss 降得更快、reward accuracy 更早到 1。</p><p>notebook 的隐式奖励曲线解释了原因：rejected 一路往下掉，<b>chosen 基本不涨甚至也往下走</b>。loss 只要求差值变大，最省事的办法是把 rejected 压到极低，模型被推离参考模型很远，生成能力被破坏。下图两种情况 margin 一样、loss 一样（柱高是示意数字）。</p><p>对策：学习率要非常小（官方默认 <b>4e-8</b>，注释写「建议 &lt;=5e-8 避免遗忘」）、看生成结果而不是 loss、保存多个 checkpoint；或在 chosen 上加 SFT 项（RPO），notebook 里 lr=1e-5 从 2% 回到 79%。</p>',
+ f: 'loss 只依赖 r<sub>c</sub> − r<sub>r</sub> <span class="n">→ 两个都掉、rejected 掉得更多，loss 也会下降</span>',
+ shapes: [['官方 --learning_rate', '4e-8'], ['官方 --beta', '0.15'], ['教程实验', 'lr 1e-6 / 3e-6 / 1e-5，150 步']],
+ code: '<span class="c"># 官方 train_dpo.py 默认：--learning_rate 4e-8（注释：建议 &lt;=5e-8 避免遗忘），--beta 0.15</span>\n<span class="c"># 教程对照组 RPO / DPO+NLL：在 chosen 上加 SFT 项</span>\nlp_c = (policy_log_probs * mask).sum(1)[:bs] / mask[:bs].sum(1)\nloss = loss - sft_weight * lp_c.mean()',
+ draw(L, t) {
+  const s = ease(t), n = [], nar = L.nar;
+  const pw = nar ? (L.W - 2 * L.pad - 14) / 2 : Math.min(360, (L.W - 2 * L.pad - 60) / 2), gap = nar ? 14 : 60;
+  const x0 = Math.round((L.W - 2 * pw - gap) / 2), top = nar ? 30 : 34, ph = L.H - top - (nar ? 170 : 150);
+  const yr = [-16, 3.5];
+  [['ok', '学习率小（健康）', polH, '66% → 84%', 'v'], ['bad', '学习率过大（崩溃）', polX, '66% → 2%', 'k']].forEach(([k, ttl, fn, res, rc], i) => {
+    const px = x0 + i * (pw + gap), p = fn(s), r1 = p.c - REF.c, r2 = p.r - REF.r, h = r1 - r2;
+    n.push(tx(k + 't', px + pw / 2, top, ttl, 't-mid t-c', i ? 'k' : null));
+    const bx = {x: px + 8, y: top + 26, w: pw - 16, h: ph};
+    const Y = v => bx.y + (yr[1] - v) / (yr[1] - yr[0]) * bx.h;
+    n.push({t: 'path', k: k + 'z', d: `M${bx.x} ${Y(0)}H${bx.x + bx.w}`, cls: 'arr'});
+    n.push(tx(k + 'zl', bx.x + bx.w, Y(0) - 8, nar ? '' : 'r = 0', 't-sm t-e'));
+    const bw = Math.min(64, bx.w * .3), c1 = bx.x + bx.w * .28, c2 = bx.x + bx.w * .72;
+    n.push(fp(k + 'b1', rp(c1 - bw / 2, Y(0), bw, Y(r1) - Y(0), 4), 'v'));
+    n.push(fp(k + 'b2', rp(c2 - bw / 2, Y(0), bw, Y(r2) - Y(0), 4), 'k'));
+    n.push(tx(k + 'v1', c1, r1 >= 0 ? Y(r1) - 8 : Y(r1) + 20, P1(r1, 1), 't-sm t-c', 'v'));
+    n.push(tx(k + 'v2', c2, Y(r2) + 20, P1(r2, 1), 't-sm t-c', 'k'));
+    n.push(tx(k + 'n1', c1, bx.y + 14, 'r_{c}', 't-big sm t-c', 'v'));
+    n.push(tx(k + 'n2', c2, bx.y + 14, 'r_{r}', 't-big sm t-c', 'k'));
+    const yb = Y(yr[0]) + 40;
+    n.push(tx(k + 'm', px + pw / 2, yb, `h = ${F(h, 1)} · loss = ${F(lossOf(h), 2)}`, 't-sm t-c'));
+    n.push(tx(k + 'r', px + pw / 2, yb + 24, '正确率 ' + res, 't-mid t-c', rc, seg(t, .7, 1)));
+  });
+  n.push(tx('ax', L.W / 2, L.H - (nar ? 22 : 14), nar ? '柱高为示意；正确率为 notebook 实测' : '柱 = log π_{θ}(y) − log π_{ref}(y)，柱高为示意；正确率为 notebook 实测', 't-sm t-c'));
+  return {nodes: n, ro: `两边 margin h 都 ≈ ${F(marg(polH(s)), 1)}，loss 都是 ${F(lossOf(marg(polH(s))), 3)}。<b>loss 和 reward accuracy 看不出区别，只能看生成结果。</b>`};
+ }}
+];
+const P = VZ.player({steps, layout, state: {}});
+
+}
+</script>
+</body>
+</html>

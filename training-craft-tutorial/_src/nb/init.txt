@@ -1,0 +1,938 @@
+##MD
+# 第 04 章：初始化、残差缩放与 Dropout
+
+> 「训练基本功」第一段（深度学习基础件）的第 4 章。前 3 章讲了归一化、池化、激活函数与 FFN；这一章回答一个更早的问题：**训练开始的第 0 步，网络里的数长什么样？** 初始化决定了信号能不能从第 1 层走到第 50 层、梯度能不能从 loss 走回第 1 层。残差连接和 Dropout 放在同一章，因为它们都直接改变「信号/梯度怎么一层层传」。
+
+**本章目标**
+
+1. 用「方差每层乘一个系数」这一句话解释梯度消失/爆炸，并在 50 层 MLP 上亲眼看到：激活和梯度的尺度随深度**指数级**地塌缩或爆炸。
+2. 推导 Xavier（$\mathrm{Var}(w)=2/(n_{in}+n_{out})$）和 Kaiming（ReLU 下 $\mathrm{Var}(w)=2/n_{in}$），并和 `nn.init` 的实测方差对上；搞清楚 `nn.Linear` 的默认初始化到底是什么。
+3. 理解 LLM 的初始化惯例：$\mathcal N(0, 0.02)$、GPT-2 的残差投影 $1/\sqrt N$ 缩放、MiniMind 实际怎么做；在 24 层 MiniMind 上看残差流范数随层数增长。
+4. 理解残差连接为什么让梯度「直通」，以及残差流越加越大为什么要求 Pre-LN 结构最后有一个 final norm。
+5. 手写 inverted dropout、复现「忘了 `model.eval()`」的 bug，知道为什么大模型预训练通常不用 dropout、微调里的 `lora_dropout` 又是干什么的。
+
+**前置知识**
+
+- 会 PyTorch 的 `nn.Linear`、`backward()`、`retain_grad()`（minimind-tutorial 第 0 章）。
+- LayerNorm / RMSNorm 的实现、Pre-Norm 与 Post-Norm 的写法：handwritten-code-tutorial 第 2 章 2.1、2.2、2.5 节；本教程第 1 章（归一化）讲了为什么 LLM 用 Pre-LN + final norm。
+- MiniMind 的 Block 结构（Pre-Norm 残差）：minimind-tutorial 第 1 章 1.7 节。
+- LoRA 的 B=0 初始化：handwritten-code-tutorial 第 6 章 6.6 节（本章只在 6.5 节提一下 `lora_dropout`）。
+
+| 节 | 内容 | 关键实验 / 验证 |
+|---|---|---|
+| 1 | 为什么初始化重要：方差一层层地乘 | 50 层 MLP（tanh / ReLU）的激活与梯度尺度随深度的曲线（**本章核心图**） |
+| 2 | Xavier 与 Kaiming；`nn.Linear` 的默认初始化；**动画** | `nn.init` 实测方差 = 理论值；`kaiming_uniform_(a=√5)` = $U(\pm 1/\sqrt{n_{in}})$ |
+| 3 | Transformer / LLM 的初始化：$\mathcal N(0,0.02)$、GPT-2 残差缩放、MiniMind | 24 层 MiniMind 的初始残差流范数、前 100 步 loss |
+| 4 | 残差连接：梯度高速公路；残差流增长与 final norm；DeepNorm | 50 层有 / 无残差的逐层梯度范数 |
+| 5 | muP 一句话 | （第 6 章再展开） |
+| 6 | Dropout：inverted dropout、过拟合实验、忘了 eval 的 bug、为什么预训练不用、`lora_dropout` | dropout 0 / 0.1 / 0.3 的 train / val 曲线 |
+| 7 | 权重共享（tied embeddings）对初始化的影响 | 用 $\mathcal N(0,1)$ 初始化共享 embedding 时的初始 loss |
+| 8 | 真实规模 / 真实训练里怎么做 | 各家做法表；8 卡 H20 上该看什么 |
+| 9–10 | 练习、本章要点、面试题、延伸阅读 | |
+
+**符号与形状约定**
+
+```text
+x          [B, d]       一层的输入（B 个样本，宽度 d）；Transformer 里是 [B, T, d] 的残差流
+W          [d_out, d_in] PyTorch 的 nn.Linear.weight 形状：out 在前、in 在后，所以 fan_in = d_in = W.shape[1]
+n_in, n_out              fan_in、fan_out（全连接层就是输入、输出维度）
+σ_w                      权重标准差；Var(w) = σ_w²
+h_l        [B, d]       第 l 层的激活（l = 1 … L）
+N                        GPT-2 论文里的「残差层个数」：每个 Transformer block 有 attention 和 MLP 两次残差相加，所以 N = 2 × n_layer
+p                        dropout 的「置零概率」（PyTorch 的约定；有的论文用 p 表示保留概率，读论文时注意）
+```
+
+##CODE
+import sys, os; sys.path.insert(0, ".")
+import math, time, inspect
+import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt
+from tc_utils import setup_plot, check, exercise, show_anim
+setup_plot()
+torch.set_num_threads(1)                 # 这台机器上同时跑着好几本 notebook，只用 1 个线程
+torch.manual_seed(0); np.random.seed(0)
+T0 = time.time()                         # 记录整本 notebook 的运行时间
+print("torch", torch.__version__)
+
+##MD
+---
+## 1 为什么初始化重要：方差一层层地乘
+
+### 1.1 一层线性层的方差账
+
+先看最简单的一层 $y = Wx$（不看 bias），$y_i=\sum_{j=1}^{n_{in}} W_{ij}x_j$。假设 $W_{ij}$ 独立同分布、均值 0、方差 $\sigma_w^2$，且和 $x$ 独立，$x_j$ 均值 0。那么每一项 $W_{ij}x_j$ 均值为 0、方差 $\sigma_w^2\,\mathbb E[x_j^2]$，$n_{in}$ 项相加：
+
+$$\mathrm{Var}(y_i)=n_{in}\,\sigma_w^2\,\mathbb E[x^2] \qquad\text{（He et al. 2015, §2.2 式 (7) 的同一推导）}$$
+
+**一句话记住：每过一层，信号的二阶矩乘以 $n_{in}\sigma_w^2$**（再乘上激活函数带来的系数，第 2 节算）。叠 $L$ 层就是乘 $L$ 次：
+
+- $n_{in}\sigma_w^2 = 0.9$，50 层后变成 $0.9^{50}\approx 0.005$：信号**消失**；
+- $n_{in}\sigma_w^2 = 1.1$，50 层后变成 $1.1^{50}\approx 117$：信号**爆炸**；
+- 只有恰好等于 1（把激活函数的系数算进去）才能让信号在深处保持原来的尺度。
+
+反向传播一模一样：$\partial \mathcal L/\partial x = W^\top\,\partial\mathcal L/\partial y$，只是求和的维度换成 $n_{out}$，于是梯度每往回一层乘以 $n_{out}\sigma_w^2$。**前向看 fan_in，反向看 fan_out**，这就是 Xavier 要「折中」的原因（2.1 节）。
+
+面试时怎么说：「初始化的目标是让每一层的激活方差和梯度方差都保持在同一个量级；因为方差逐层相乘，偏离 1 一点点，叠几十层就是指数级的消失或爆炸。」
+
+先用数值验证这个方差账：
+
+##CODE
+d_in = 256
+x = torch.randn(4096, d_in)                         # E[x²] = 1
+for sigma in [0.02, 1 / math.sqrt(d_in), 0.1]:
+    W = torch.randn(512, d_in) * sigma               # nn.Linear 的权重形状 [out, in]
+    y = x @ W.T
+    pred = d_in * sigma ** 2 * x.pow(2).mean()       # n_in · σ_w² · E[x²]
+    print(f"σ_w = {sigma:.4f}   n_in·σ_w² = {d_in * sigma**2:6.3f}   实测 Var(y) = {y.var().item():6.3f}   预测 = {pred.item():6.3f}")
+    check(f"Var(y) = n_in·σ_w²·E[x²]  (σ_w={sigma:.3f})", y.var(), pred, atol=0, rtol=0.03)
+
+##MD
+**怎么读：** 三个 $\sigma_w$ 下实测方差都和 $n_{in}\sigma_w^2\,\mathbb E[x^2]$ 吻合到 3% 以内。注意 $\sigma_w=1/\sqrt{256}=0.0625$ 时系数恰好是 1；而 LLM 里常见的 $\sigma_w=0.02$ 对宽度 256 来说系数只有 0.1，看起来「太小」——第 3 节会解释为什么 Transformer 用 0.02 也没事（因为有 LayerNorm / RMSNorm 每层把尺度拉回来）。
+
+### 1.2 实验：50 层 MLP 里的信号与梯度（本章核心图）
+
+搭一个 50 层、宽 256、**不带归一化、不带残差**的 MLP：$h_l=\phi(W_l h_{l-1})$，$\phi$ 分别取 tanh 和 ReLU。权重全部 $\mathcal N(0,\sigma_w^2)$，扫几个 $\sigma_w$：
+
+| 激活 | $\sigma_w$ | 含义 |
+|---|---|---|
+| tanh | 0.02 | 太小 |
+| tanh | $\sqrt{2/(256+256)}=0.0625$ | Xavier（gain = 1） |
+| tanh | $\frac53\times 0.0625=0.104$ | Xavier × PyTorch 给 tanh 的 gain 5/3（`nn.init.calculate_gain('tanh')`） |
+| tanh | 0.2 | 太大 |
+| ReLU | 0.0625 | Xavier（对 ReLU 来说偏小） |
+| ReLU | $\sqrt{2/256}=0.0884$ | Kaiming |
+| ReLU | 0.12 | 偏大 |
+
+反向时我们不关心 loss 是什么，只想看「最后一层收到一个尺度为 1 的梯度后，传回第 1 层还剩多少」，所以用 $\mathcal L=\sum h_L\odot R$（$R$ 是固定的标准正态矩阵），这样 $\partial\mathcal L/\partial h_L=R$，std 恰好是 1。每层记录激活的 **RMS**（$\sqrt{\mathbb E[h^2]}$，Kaiming 推导里守恒的量）和激活梯度的 std。
+
+##CODE
+def deep_mlp(act, std, L=50, d=256, B=256, seed=0):
+    """L 层无归一化、无残差的 MLP：h_l = act(h_{l-1} @ W_l^T)，W_l ~ N(0, std²)。
+    返回每层激活的 RMS、每层激活梯度的 std、每层权重梯度的 std。"""
+    g = torch.Generator().manual_seed(seed)
+    Ws = [(torch.randn(d, d, generator=g) * std).requires_grad_() for _ in range(L)]
+    h = torch.randn(B, d, generator=g)                  # 输入：标准正态，RMS = 1
+    R = torch.randn(B, d, generator=g)                  # 固定的「上游梯度」，std = 1
+    hs = []
+    for W in Ws:
+        h = act(h @ W.T)
+        h.retain_grad()                                 # 中间张量默认不存 .grad，要手动保留
+        hs.append(h)
+    (hs[-1] * R).sum().backward()                       # ∂L/∂h_L = R
+    return dict(rms=[h.double().pow(2).mean().sqrt().item() for h in hs],     # 转 float64 再平方：1e-25 的平方会在 fp32 下溢
+                gact=[h.grad.double().std().item() for h in hs],
+                gW=[W.grad.std().item() for W in Ws])
+
+CFGS = {"tanh": [(0.02, "σ=0.02（太小）"), (0.0625, "Xavier σ=0.0625"), (0.0625 * 5 / 3, "Xavier×5/3 σ=0.104"), (0.2, "σ=0.2（太大）")],
+        "relu": [(0.0625, "Xavier σ=0.0625"), (math.sqrt(2 / 256), "Kaiming σ=0.0884"), (0.12, "σ=0.12（偏大）")]}
+ACTS = {"tanh": torch.tanh, "relu": torch.relu}
+t = time.time()
+RES = {(a, s): deep_mlp(ACTS[a], s) for a in CFGS for s, _ in CFGS[a]}
+print(f"7 个配置 × 50 层，前向 + 反向共 {time.time() - t:.1f}s")
+for (a, s), r in RES.items():
+    print(f"{a:4s} σ={s:.4f}   第1层 RMS {r['rms'][0]:.1e} → 第50层 {r['rms'][-1]:.1e}   |  梯度 std 第50层 {r['gact'][-1]:.1e} → 第1层 {r['gact'][0]:.1e}")
+
+##CODE
+COL = {("tanh", 0): "#d9480f", ("tanh", 1): "#1d2bd8", ("tanh", 2): "#0b8a64", ("tanh", 3): "#b5257f",
+       ("relu", 0): "#b7791f", ("relu", 1): "#0b8a64", ("relu", 2): "#b5257f"}   # 绿色 = 推荐的初始化
+fig, axes = plt.subplots(2, 2, figsize=(12, 8.2))
+layers = np.arange(1, 51)
+for row, a in enumerate(["tanh", "relu"]):
+    for k, (s, lab) in enumerate(CFGS[a]):
+        r = RES[(a, s)]
+        c = COL[(a, k)]
+        axes[row, 0].semilogy(layers, r["rms"], color=c, lw=2, label=lab)
+        axes[row, 1].semilogy(layers, r["gact"], color=c, lw=2, label=lab)
+        if a == "relu":   # ReLU 的理论预测：每层 RMS 乘 σ·sqrt(d/2)
+            axes[row, 0].semilogy(layers, (s * math.sqrt(256 / 2)) ** layers, color=c, ls=":", lw=1.3)
+    axes[row, 0].set_title(f"{a}：前向，每层激活的 RMS", fontsize=12)
+    axes[row, 1].set_title(f"{a}：反向，每层激活梯度的 std（从第 50 层往回传）", fontsize=12)
+    for c in range(2):
+        axes[row, c].set_xlabel("层号 l"); axes[row, c].axhline(1, color="gray", lw=0.8, ls="--")
+        axes[row, c].grid(alpha=0.3, which="major")
+    axes[row, 0].set_ylabel("RMS(h_l)（对数轴）"); axes[row, 1].set_ylabel("std(∂L/∂h_l)（对数轴）")
+    axes[row, 1].invert_xaxis()                                     # 反向图从右往左读：梯度从第 50 层传回第 1 层
+axes[0, 0].legend(fontsize=9, loc="lower left"); axes[1, 0].legend(fontsize=9, loc="upper left")
+axes[0, 0].annotate("每层 ×(σ√d)²<1：\n25 层后已经小于 1e-12", xy=(25, RES[("tanh", 0.02)]["rms"][24]), xytext=(30, 1e-6),
+                    arrowprops=dict(arrowstyle="->", color="#d9480f"), color="#d9480f", fontsize=10)
+axes[0, 1].annotate("前向稳定 ≠ 反向稳定：\ngain 5/3 时梯度往回放大约 90 倍", xy=(1, RES[("tanh", 0.0625 * 5 / 3)]["gact"][0]),
+                    xytext=(40, 1e3), arrowprops=dict(arrowstyle="->", color="#0b8a64"), color="#0b8a64", fontsize=10)
+axes[1, 0].annotate("虚线 = 理论 (σ·√(d/2))^l\n和实线几乎重合", xy=(40, (0.0625 * math.sqrt(128)) ** 40), xytext=(2, 1e-6),
+                    arrowprops=dict(arrowstyle="->", color="#b7791f"), color="#b7791f", fontsize=10)
+axes[1, 1].annotate("Kaiming：50 层后梯度仍≈1", xy=(1, RES[("relu", math.sqrt(2 / 256))]["gact"][0]), xytext=(35, 1e-4),
+                    arrowprops=dict(arrowstyle="->", color="#0b8a64"), color="#0b8a64", fontsize=10)
+fig.suptitle("50 层、宽 256、无归一化无残差的 MLP：只改初始化 σ，信号和梯度随深度指数级地消失或爆炸", fontsize=13)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读这张图（本章最重要的一张图）：**
+
+- **左上（tanh 前向）**：σ = 0.02 时每层系数 $(0.02\sqrt{256})^2=0.1$，RMS 一路直线下降（对数轴上的直线 = 指数衰减），第 50 层只剩约 $10^{-25}$（这里特意用 float64 算 RMS，否则 $10^{-25}$ 的平方在 fp32 里直接下溢成 0）。σ = 0.2 时 tanh 饱和，RMS 卡在 0.85 附近（几乎所有值都贴着 ±1，1.3 节看分布）。Xavier（σ = 0.0625）缓慢下降，第 50 层约 0.1：tanh 在 0 附近斜率是 1、离开 0 就小于 1，所以 gain = 1 的 Xavier 对 tanh 稍微偏小。乘上 gain 5/3 后前向稳定在 0.65。
+- **右上（tanh 反向）**：σ = 0.02 时梯度传回第 1 层只剩约 $10^{-25}$——**前 30 层的权重根本收不到梯度**。σ = 0.2 时反过来，梯度往回放大到 $10^7$ 量级。gain 5/3 的版本前向很稳，**反向却放大了约 90 倍**；Xavier（gain 1）前向和反向都只是温和地衰减（梯度到第 1 层约 0.18）。这正是 Glorot & Bengio 说的「前向和反向的要求不能同时满足，只能折中」。
+- **左下（ReLU 前向）**：虚线是理论 $(\sigma\sqrt{d/2})^l$，和实测几乎重合。Xavier 对 ReLU 每层乘 $0.0625^2\times256/2=0.5$，50 层后约 $10^{-8}$；Kaiming 恰好乘 1，稳定在 0.5～0.8；σ = 0.12 每层乘 1.84，50 层后到 $10^6$。
+- **右下（ReLU 反向）**：Kaiming 的梯度从第 50 层传回第 1 层仍然在 0.8～1，另外两条分别消失、爆炸。
+
+**结论：**对没有归一化的深网络，初始化 σ 差一点点就决定了网络能不能训。He et al. 2015 §2.2 / 图 3 报告过同样的事：30 层的模型用 Xavier 初始化「完全停止学习」，用他们推导的初始化可以收敛。
+
+### 1.3 看分布本身：塌缩、正常、饱和
+
+上面只看了一个数（RMS）。把 tanh 三种初始化在第 1、5、20、50 层的激活直方图画出来，能直接看到「塌缩」和「饱和」是什么样子：
+
+##CODE
+def tanh_acts(std, keep=(1, 5, 20, 50), L=50, d=256, B=256, seed=0):
+    g = torch.Generator().manual_seed(seed); h = torch.randn(B, d, generator=g); out = {}
+    with torch.no_grad():
+        for l in range(1, L + 1):
+            h = torch.tanh(h @ (torch.randn(d, d, generator=g) * std).T)
+            if l in keep: out[l] = h.flatten().double().numpy()   # float64：避免算 std 时 1e-25 的平方下溢
+    return out
+rows = [(0.02, "σ=0.02（太小）", "#d9480f"), (0.0625 * 5 / 3, "Xavier×5/3 σ=0.104", "#0b8a64"), (0.2, "σ=0.2（太大）", "#b5257f")]
+fig, axes = plt.subplots(3, 4, figsize=(12, 6.6))
+for r, (s, lab, c) in enumerate(rows):
+    acts = tanh_acts(s)
+    for k, (l, v) in enumerate(acts.items()):
+        ax = axes[r, k]
+        lim = 1.05 if s >= 0.06 else max(3 * v.std(), 1e-30)
+        ax.hist(v, bins=60, range=(-lim, lim), color=c, alpha=0.85)
+        ax.set_title(f"第 {l} 层  std = {v.std():.1e}", fontsize=10); ax.set_yticks([])
+        if k == 0: ax.set_ylabel(lab, fontsize=10)
+        if s < 0.06: ax.text(0.03, 0.85, f"横轴 ±{lim:.0e}", transform=ax.transAxes, fontsize=8, color="#555")
+axes[2, 3].annotate("几乎全贴在 ±1：\ntanh′≈0，梯度只能靠\n巨大的 W 硬撑", xy=(0.98, 0.5), xycoords="axes fraction", xytext=(0.18, 0.45),
+                    textcoords="axes fraction", fontsize=9, color="#b5257f", arrowprops=dict(arrowstyle="->", color="#b5257f"))
+fig.suptitle("50 层 tanh MLP 的激活直方图：太小 → 塌缩到 0（注意横轴量级）；gain 5/3 → 各层形状不变；太大 → 饱和成两个尖峰", fontsize=12)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：**第一行（σ = 0.02）每一格的**横轴范围都不一样**：形状一直是钟形，但量级从 $10^{-1}$ 一路缩到 $10^{-25}$，相当于整层输出都是 0——网络退化成「输出与输入无关」。第二行（gain 5/3）从第 5 层起直方图几乎一模一样：分布偏向两端、但大量值仍在 (−1, 1) 的中间区域，这是一个「不动点」。第三行从第 5 层开始就变成 ±1 两个尖峰：tanh 饱和，$\tanh'(z)=1-\tanh^2(z)\approx 0$，每个神经元都像一个开关，表达能力和梯度都很差。
+
+**面试时怎么说：**「初始化太小，激活逐层塌缩到 0，梯度也跟着消失；初始化太大，对 ReLU 是逐层爆炸，对 tanh/sigmoid 这种有界激活是饱和，饱和区导数接近 0，梯度同样传不动。」
+
+##MD
+---
+## 2 Xavier 与 Kaiming：让方差每层乘 1
+
+### 2.1 Xavier / Glorot：前向和反向折中
+
+Glorot & Bengio 2010（AISTATS，*Understanding the difficulty of training deep feedforward neural networks*，PMLR v9）假设激活函数在 0 附近近似线性（tanh 在原点斜率为 1），于是：
+
+- 前向保方差要求 $n_{in}\mathrm{Var}(w)=1$；
+- 反向保方差要求 $n_{out}\mathrm{Var}(w)=1$。
+
+两者一般不能同时成立（$n_{in}\neq n_{out}$），论文取调和折中（§4.2.1 式 (12)）：
+
+$$\mathrm{Var}(w)=\frac{2}{n_{in}+n_{out}}$$
+
+用均匀分布实现就是 $U\big[-\tfrac{\sqrt6}{\sqrt{n_{in}+n_{out}}},\ \tfrac{\sqrt6}{\sqrt{n_{in}+n_{out}}}\big]$（式 (16)，因为 $U[-a,a]$ 的方差是 $a^2/3$）。论文把这个叫 *normalized initialization*，对比的是当时常用的「标准初始化」$U[-1/\sqrt n, 1/\sqrt n]$（§2.3 式 (1)），后者 $n\mathrm{Var}(w)=1/3$，论文 §4.2.1 指出它会让反传梯度的方差逐层变小。
+
+### 2.2 Kaiming / He：ReLU 砍掉一半，所以乘 2
+
+ReLU 不是「0 附近线性」：负半轴全部变成 0。He et al. 2015（arXiv 1502.01852，§2.2）的推导：设 $z = Wx$ 对称、均值 0，则 ReLU 输出的二阶矩
+
+$$\mathbb E[\mathrm{ReLU}(z)^2]=\tfrac12\,\mathbb E[z^2]=\tfrac12\mathrm{Var}(z)$$
+
+（一半的概率是 0，另一半和 $z^2$ 一样）。下一层 $\mathrm{Var}(z_{l+1})=n_{in}\mathrm{Var}(w)\cdot\tfrac12\mathrm{Var}(z_l)$，要每层乘 1：
+
+$$\tfrac12\,n_{in}\,\mathrm{Var}(w)=1\ \Rightarrow\ \mathrm{Var}(w)=\frac{2}{n_{in}},\quad \sigma_w=\sqrt{2/n_{in}}\qquad\text{（He 2015 式 (10)）}$$
+
+只看反向则是 $\tfrac12 n_{out}\mathrm{Var}(w)=1$（式 (14)），对应 PyTorch 的 `mode='fan_out'`。论文指出两种只选一个就够了，因为另一个方向的总缩放是 $\prod n_{out}/n_{in}$ 这样的有限比值，不会随深度指数变化。
+
+PyTorch 把各种激活的系数统一叫 **gain**：$\sigma_w=\text{gain}/\sqrt{\text{fan}}$。`nn.init.calculate_gain` 的值（本机源码）：
+
+##CODE
+for nl, param in [("linear", None), ("sigmoid", None), ("tanh", None), ("relu", None), ("leaky_relu", None), ("leaky_relu", 0.2), ("selu", None)]:
+    gval = nn.init.calculate_gain(nl, param)
+    print(f"{nl:10s} {'' if param is None else f'(slope={param})':12s} gain = {gval:.4f}")
+# 数值验证 Kaiming 推导的关键一步：E[ReLU(z)²] = Var(z)/2
+z = torch.randn(1_000_000) * 1.7
+check("E[ReLU(z)^2] = Var(z)/2", F.relu(z).pow(2).mean(), z.var() / 2, atol=0, rtol=0.01)
+
+##MD
+`relu` 的 gain 是 $\sqrt2$，正好对应「ReLU 砍掉一半，乘 2 补回来」；`leaky_relu` 默认斜率 0.01 时 gain $=\sqrt{2/(1+0.01^2)}$；`tanh` 的 5/3 和 `selu` 的 3/4 是经验值（源码注释里 selu 写着「Value found empirically」）。1.2 节已经看到 tanh 的 5/3 前向很稳、反向会放大，所以 gain 不是「理论最优」，只是一个合理的默认。
+
+### 2.3 和 `nn.init` 对上：实测方差
+
+PyTorch 的权重形状是 `[out, in]`，所以 `fan_in = W.shape[1]`、`fan_out = W.shape[0]`。下面把 4 个常用函数的实测方差和公式逐个对上：
+
+##CODE
+n_out, n_in = 512, 256
+cases = {
+    "xavier_normal_":            (lambda w: nn.init.xavier_normal_(w),  2 / (n_in + n_out)),
+    "xavier_uniform_":           (lambda w: nn.init.xavier_uniform_(w), 2 / (n_in + n_out)),
+    "kaiming_normal_(fan_in)":   (lambda w: nn.init.kaiming_normal_(w, mode="fan_in", nonlinearity="relu"), 2 / n_in),
+    "kaiming_normal_(fan_out)":  (lambda w: nn.init.kaiming_normal_(w, mode="fan_out", nonlinearity="relu"), 2 / n_out),
+    "kaiming_uniform_(fan_in)":  (lambda w: nn.init.kaiming_uniform_(w, mode="fan_in", nonlinearity="relu"), 2 / n_in),
+    "xavier_normal_(gain=5/3)":  (lambda w: nn.init.xavier_normal_(w, gain=5 / 3), (5 / 3) ** 2 * 2 / (n_in + n_out)),
+}
+for name, (fn, theory) in cases.items():
+    w = torch.empty(n_out, n_in); fn(w)
+    check(f"{name:26s} Var={theory:.2e}", w.var(), torch.tensor(theory), atol=0, rtol=0.03)
+
+##MD
+### 2.4 `nn.Linear` 的默认初始化到底是什么
+
+很多人以为 `nn.Linear` 默认是 Kaiming 或 Xavier。读本机 PyTorch 源码：
+
+##CODE
+print(inspect.getsource(nn.Linear.reset_parameters))
+print(inspect.getsource(nn.Embedding.reset_parameters))
+
+##MD
+所以默认是 `kaiming_uniform_(W, a=√5)`。`a` 是 leaky_relu 的负斜率，gain $=\sqrt{2/(1+a^2)}=\sqrt{2/6}=\sqrt{1/3}$，标准差 $\text{gain}/\sqrt{n_{in}}$，均匀分布的边界是 $\sqrt3\times$ 标准差：
+
+$$\text{bound}=\sqrt3\cdot\sqrt{\tfrac13}\cdot\tfrac{1}{\sqrt{n_{in}}}=\tfrac{1}{\sqrt{n_{in}}}\quad\Rightarrow\quad W\sim U\Big[-\tfrac{1}{\sqrt{n_{in}}},\ \tfrac{1}{\sqrt{n_{in}}}\Big],\ \ \mathrm{Var}(W)=\tfrac{1}{3n_{in}}$$
+
+源码注释也这么说（指向 pytorch issue 57109）。这其实就是 Glorot 论文里批评过的那个「标准初始化」。bias 也是 $U[\pm1/\sqrt{n_{in}}]$。`nn.Embedding` 默认是 $\mathcal N(0,1)$（`init.normal_`，没有任何缩放）——第 7 节会看到这在共享 embedding 时是个坑。下面用同一个随机种子验证「`kaiming_uniform_(a=√5)` 和 `uniform_(-1/√n_in, 1/√n_in)` 逐元素相同」：
+
+##CODE
+lin = nn.Linear(n_in, n_out)
+torch.manual_seed(42); w1 = torch.empty(n_out, n_in); nn.init.kaiming_uniform_(w1, a=math.sqrt(5))
+torch.manual_seed(42); w2 = torch.empty(n_out, n_in).uniform_(-1 / math.sqrt(n_in), 1 / math.sqrt(n_in))
+check("kaiming_uniform_(a=√5) == U(±1/√n_in)", w1, w2, atol=1e-7)
+check("nn.Linear 默认权重方差 = 1/(3·n_in)", lin.weight.var(), torch.tensor(1 / (3 * n_in)), atol=0, rtol=0.03)
+print(f"max|W| = {lin.weight.abs().max().item():.5f}，1/√n_in = {1 / math.sqrt(n_in):.5f}")
+print(f"对 ReLU 网络：每层二阶矩乘 n_in·Var(W)/2 = {n_in * lin.weight.var().item() / 2:.3f}，50 层后 ≈ {(1 / 6) ** 50:.1e}")
+emb = nn.Embedding(1000, 64); print(f"nn.Embedding 默认 std = {emb.weight.std().item():.3f}（N(0,1)）")
+
+##MD
+**怎么读：**两种写法逐元素相同（误差 0），实测方差 $1/(3n_{in})$。对一个纯 ReLU 网络，这个默认值每层把二阶矩乘 1/6，比 1.2 节的 Xavier（每层 ×0.5）还小得多——**默认初始化不是为深层无归一化网络设计的**。现代网络（有 BN/LN、有残差）对这个不敏感，所以 PyTorch 一直没改默认值；但你自己搭一个 20 层的纯 MLP 不加归一化，就应该显式用 `kaiming_normal_`。
+
+**面试时怎么说：**「`nn.Linear` 默认是 `kaiming_uniform_(a=√5)`，等价于 $U(\pm1/\sqrt{\text{fan\_in}})$，方差 $1/(3\,\text{fan\_in})$，对 ReLU 偏小；`nn.Embedding` 默认 $\mathcal N(0,1)$。LLM 代码里通常会在 `_init_weights` 里统一覆盖掉它们。」
+
+### 2.5 动画：一个 batch 穿过 8 层网络
+
+下面的动画把 1、2 节和后面 4、6 节的内容串起来：左边一列 8 层网络，一个 128 个样本的 batch 从下往上传，每层旁边是**用真实随机矩阵算出来的**激活直方图和 std。依次看：σ 太小（0.01）→ 塌缩；σ 太大（0.2）→ tanh 饱和；Xavier（tanh）→ 稳定；Kaiming（ReLU）→ 稳定；然后梯度从上往下传；加残差连接后的梯度直通路；24 层残差流范数与 $1/\sqrt{2N}$ 缩放的对比；最后是 Dropout 置零再放大、期望不变。
+
+操作：点 ▶ 自动播放，← → 方向键或右边的步骤列表翻页，也可以拖动进度条；鼠标悬停在格子上能看到具体数值。
+
+##CODE tags=anim:init
+show_anim("init")
+
+##MD
+---
+## 3 Transformer / LLM 的初始化
+
+### 3.1 $\mathcal N(0, 0.02)$ 与 GPT-2 的残差缩放
+
+**$\mathcal N(0,0.02)$ 从哪来？**GPT-1 论文（Radford et al. 2018, *Improving Language Understanding by Generative Pre-Training*，§4.1 Model specifications）写的是：因为模型里大量使用 LayerNorm，「a simple weight initialization of N(0, 0.02) was sufficient」。之后 GPT-2、很多 HF 模型的 `initializer_range` 都沿用了 0.02。
+
+为什么 Transformer 里 0.02 这种「对宽度 768 来说偏小」（$768\times0.02^2=0.31$）的值也行？因为 **Pre-LN 结构里每个子层的输入都先过 LayerNorm/RMSNorm**，尺度被拉回 1，方差不会跨层相乘；1.2 节那种指数级消失只发生在「层套层」的路径上，而 Transformer 的主干是残差流（加法，不是连乘）。
+
+**GPT-2 的残差缩放。**GPT-2 论文（Radford et al. 2019, *Language Models are Unsupervised Multitask Learners*）§2.3 原文：
+
+> A modified initialization which accounts for the accumulation on the residual path with model depth is used. We scale the weights of residual layers at initialization by a factor of $1/\sqrt{N}$ where N is the number of residual layers.
+
+为什么是 $1/\sqrt N$？残差流是一路加起来的：
+
+$$x_N = x_0+\sum_{l=1}^{N} f_l(\cdot),\qquad \mathrm{Var}(x_N)\approx \mathrm{Var}(x_0)+N\cdot v\quad(\text{各子层输出近似独立、方差都是 } v)$$
+
+每加一层方差多 $v$，**残差流的方差随深度线性增长**。把每个子层的输出投影（attention 的 `o_proj`、MLP 的 `down_proj`）乘 $1/\sqrt N$，每层只加 $v/N$，加完 $N$ 层总共只多 $v$，和深度无关。
+
+$N$ 是「残差层」个数：每个 block 有 attention 和 MLP **两次**残差相加，所以 $N = 2\times n_{layer}$，缩放系数写成 $1/\sqrt{2\,n_{layer}}$。nanoGPT 的写法是对 `c_proj.weight` 用 `std=0.02/math.sqrt(2*n_layer)`（未核对，凭记忆）。
+
+### 3.2 MiniMind 怎么初始化
+
+直接读 `mm_lite.py`（和官方 `model_minimind.py` 一致的无依赖版）：
+
+##CODE
+import mm_lite
+from mm_lite import MiniMindForCausalLM, MiniMindConfig, toy_config, read_jsonl
+print(inspect.getsource(MiniMindForCausalLM._init_weights))
+print("MiniMindForCausalLM.__init__ 里：")
+for line in inspect.getsource(MiniMindForCausalLM.__init__).splitlines()[2:]:
+    print("   ", line.strip())
+print("toy_config:", {k: getattr(toy_config(), k) for k in ["hidden_size", "num_hidden_layers", "dropout", "tie_word_embeddings"]})
+print("官方默认 :", {k: getattr(MiniMindConfig(), k) for k in ["hidden_size", "num_hidden_layers", "dropout", "tie_word_embeddings", "vocab_size"]})
+
+##MD
+如实总结 MiniMind（mm_lite.py 的注释说官方继承 HF `PreTrainedModel`，`post_init()` 按 HF 规则做 normal std=0.02，这里用 `_init_weights` 模拟）：
+
+- **所有** `nn.Linear` 和 `nn.Embedding` 都是 $\mathcal N(0, 0.02)$，bias 置 0（MiniMind 的线性层本来就都没有 bias）；RMSNorm 的 weight 是 1（在 `RMSNorm.__init__` 里）。
+- **没有** GPT-2 式的残差投影缩放：`o_proj`、`down_proj` 和其他层一样是 0.02。
+- `dropout` 默认 0.0（官方配置和 toy_config 都是）。
+- `tie_word_embeddings=True`：`embed_tokens.weight` 和 `lm_head.weight` 是同一个张量（第 7 节）。
+
+MiniMind 没做残差缩放，靠的是 Pre-RMSNorm（每个子层看到的输入尺度永远是 1）、QK-Norm 和 final norm：残差流变大不会让子层的输入变大，只会让「新加的一层占残差流的比例」越来越小。下面看残差流实际涨了多少。
+
+### 3.3 实验：24 层 MiniMind 的初始残差流
+
+用和 MiniMind 完全相同的结构，做一个 24 层、宽 64 的窄模型（4 个 Q 头 / 2 个 KV 头），对比「MiniMind 原样（全 0.02）」和「再把 `o_proj`、`down_proj` 乘 $1/\sqrt{2\times24}$」。数据用 `toy_data/pretrain_toy.jsonl` 的加法句子；本章只关心初始化，用**字符级词表**（33 个字符 + 3 个特殊符号共 36 个，省掉 tokenizers 依赖）就够了。用 forward hook 记录每个 block 输出的残差流 $\|x_l\|$（每个 token 向量的 L2 范数，取平均）。
+
+##CODE
+data = read_jsonl("toy_data/pretrain_toy.jsonl")
+chars = sorted(set("".join(d["text"] for d in data)))
+stoi = {c: i + 3 for i, c in enumerate(chars)}          # 0 pad / 1 bos / 2 eos，和 MiniMind 的特殊符号编号一致
+V = len(chars) + 3
+stream = [t for d in data for t in [1] + [stoi[c] for c in d["text"]] + [2]]
+SEQ = 32
+XTOK = torch.tensor(stream[: len(stream) // SEQ * SEQ]).view(-1, SEQ)
+print(f"词表 {V}，{len(data)} 条句子 → {XTOK.shape[0]} 个长度 {SEQ} 的训练片段；ln(V) = {math.log(V):.3f}")
+
+def scale_residual_proj_(model, n_layer):
+    """GPT-2 式残差缩放：每个 block 里写回残差流的两个投影（o_proj、down_proj）乘 1/sqrt(2·n_layer)。"""
+    for name, p in model.named_parameters():
+        if name.endswith("o_proj.weight") or name.endswith("down_proj.weight"):
+            p.data.mul_(1 / math.sqrt(2 * n_layer))
+
+def make_narrow(n_layer, scaled, d=64, seed=0):
+    torch.manual_seed(seed)
+    m = MiniMindForCausalLM(toy_config(vocab_size=V, hidden_size=d, num_hidden_layers=n_layer,
+                                       num_attention_heads=4, num_key_value_heads=2))
+    if scaled: scale_residual_proj_(m, n_layer)
+    return m
+
+@torch.no_grad()
+def residual_norms(m, x):
+    """返回 [embedding 输出, 第 1 层 block 输出, …, 第 L 层 block 输出] 的平均 L2 范数，以及初始 loss。"""
+    norms = []
+    hooks = [blk.register_forward_hook(lambda mod, inp, out: norms.append(out[0].norm(dim=-1).mean().item()))
+             for blk in m.model.layers]
+    out = m(x, labels=x)
+    for h in hooks: h.remove()
+    return [m.model.embed_tokens(x).norm(dim=-1).mean().item()] + norms, out.loss.item()
+
+xb = XTOK[:16]
+RN = {sc: residual_norms(make_narrow(24, sc), xb) for sc in [False, True]}
+for sc, (nr, l0) in RN.items():
+    print(f"{'1/√(2N) 缩放' if sc else 'MiniMind 原样':12s}  ‖x_0‖={nr[0]:.3f}  ‖x_12‖={nr[12]:.3f}  ‖x_24‖={nr[24]:.3f}   增长 {nr[24]/nr[0]:.2f}×   初始 loss {l0:.3f}")
+DEPTHS = [4, 8, 16, 24, 48]
+GROW = {sc: [(lambda r: r[-1] / r[0])(residual_norms(make_narrow(n, sc), xb)[0]) for n in DEPTHS] for sc in [False, True]}
+print("最后一层 / embedding 的范数比：", {("缩放" if k else "原样"): [round(v, 2) for v in g] for k, g in GROW.items()})
+
+##CODE
+fig, ax = plt.subplots(1, 2, figsize=(12, 4.2))
+for sc, c, lab in [(False, "#d9480f", "MiniMind 原样（全部 N(0,0.02)）"), (True, "#1d2bd8", "o_proj / down_proj × 1/√(2·24)")]:
+    ax[0].plot(range(25), RN[sc][0], "o-", color=c, ms=4, label=lab)
+    ax[1].plot(DEPTHS, GROW[sc], "s-", color=c, label=lab)
+ax[0].set_xlabel("层号 l（0 = embedding 输出）"); ax[0].set_ylabel("残差流平均范数 ‖x_l‖"); ax[0].set_title("24 层、宽 64 的 MiniMind：初始化时的残差流")
+ax[0].annotate(f"{RN[False][0][24] / RN[False][0][0]:.1f}× ", xy=(24, RN[False][0][24]), xytext=(17, RN[False][0][24] * 0.95), color="#d9480f",
+               arrowprops=dict(arrowstyle="->", color="#d9480f"))
+ax[1].set_xlabel("层数 n_layer"); ax[1].set_ylabel("‖x_L‖ / ‖x_0‖"); ax[1].set_title("层数越多，残差流涨得越多；缩放后几乎不随深度变")
+for a in ax: a.grid(alpha=0.3); a.legend(fontsize=9)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：**左图，原样初始化时残差流范数从 embedding 的 0.16 一路涨到第 24 层的约 0.89（约 5.6 倍），而且几乎是「每层多加一点」的平滑增长；缩放后每层只多加原来 $1/48$ 的方差，24 层后只涨约 12%。右图，层数从 4 加到 48，原样初始化的增长倍数单调上升，缩放后基本是一条平线——这就是 GPT-2 所说的「accumulation on the residual path with model depth」。
+
+初始 loss 两者都在 $\ln V=\ln 36\approx 3.58$ 附近（打印的 3.60 和 3.67）：这是「初始化正常」的第一个检查点——**随机初始化的语言模型应该对所有 token 给出接近均匀的概率**，初始 loss $\approx\ln(\text{vocab})$。MiniMind 官方词表 6400，初始 loss 应该 $\approx\ln 6400 = 8.76$。用官方尺寸（768 × 8，约 64M 参数）验证一下：
+
+##CODE
+t = time.time()
+xr = torch.randint(3, 6400, (2, 64))                        # 随机 token 就行：只看初始化时的统计量
+for scaled in [True, False]:                                # 最后留下的 big 是「MiniMind 原样」，第 7 节还要用
+    torch.manual_seed(0)
+    big = MiniMindForCausalLM(MiniMindConfig())             # 官方默认：hidden 768、8 层、vocab 6400
+    if scaled: scale_residual_proj_(big, 8)                 # ×1/sqrt(16) = 0.25
+    nb_big, l_big = residual_norms(big, xr)
+    print(f"{'×1/√16 缩放' if scaled else 'MiniMind 原样'}：初始 loss = {l_big:.3f}（ln 6400 = {math.log(6400):.3f}）  "
+          f"残差流范数 embedding→第 8 层：{[round(v, 2) for v in nb_big]}")
+print(f"MiniMind 768×8 参数量 {sum(p.numel() for p in big.parameters())/1e6:.1f}M（{time.time() - t:.1f}s）")
+
+##MD
+**怎么读（按这次的输出）：**
+
+- 官方尺寸的初始 loss 约 9.05，比 $\ln 6400=8.76$ 只高零点几：final norm 后 $h$ 的 RMS 是 1、共享权重 std 0.02，logits 的 std 约 $0.02\sqrt{768}\approx0.55$，分布接近但不是严格均匀。这就是「初始化体检」通过的样子。
+- 残差流的形状和窄模型很不一样：embedding 只有 $0.02\sqrt{768}\approx0.55$，**第 1 个 block 加上去的东西就比 embedding 大一个数量级**，之后每层再加 2～3，8 层后约是 embedding 的 40 倍，而且接近**线性**增长（不是独立相加时的 $\sqrt l$：各层输出之间有相关性）。缩放 ×1/4 后每层加的量变成约 1/4，第 8 层约 5。
+- 这说明 0.02 的 embedding 在宽模型里其实「很小」，初始时残差流很快就被各子层的输出主导；由于每个子层前都有 RMSNorm，这不影响稳定性。是否值得做残差缩放，要看层数和学习率（3.4 节、8.2 节）。
+
+### 3.4 实验：前 100 步 loss
+
+同一个 24 层窄模型、同样的数据顺序、AdamW lr 3e-3、batch 16 × 32 token，各训 100 步（两次共约半分钟）：
+
+##CODE
+def train_lm(model, steps=100, lr=3e-3, bs=16, seed=1):
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.0)
+    g = torch.Generator().manual_seed(seed)                 # 两个模型看到完全相同的 batch 序列
+    losses, gnorms = [], []
+    for step in range(steps):
+        b = XTOK[torch.randint(0, len(XTOK), (bs,), generator=g)]
+        loss = model(b, labels=b).loss
+        opt.zero_grad(); loss.backward()
+        gnorms.append(nn.utils.clip_grad_norm_(model.parameters(), 1e9).item())   # 只记录总梯度范数，不裁剪
+        opt.step(); losses.append(loss.item())
+    return losses, gnorms
+t = time.time()
+TR = {sc: train_lm(make_narrow(24, sc)) for sc in [False, True]}
+print(f"2 × 100 步，用时 {time.time() - t:.0f}s")
+for sc, (ls, gn) in TR.items():
+    print(f"{'缩放' if sc else '原样'}：loss 第0步 {ls[0]:.3f}  第10步 {ls[10]:.3f}  第20步 {ls[20]:.3f}  第50步 {ls[50]:.3f}  "
+          f"最后10步均值 {np.mean(ls[-10:]):.3f}   第0步梯度范数 {gn[0]:.3f}")
+
+##CODE
+def smooth(v, k=5): return np.convolve(v, np.ones(k) / k, mode="valid")
+fig, ax = plt.subplots(1, 2, figsize=(12, 4))
+for sc, c, lab in [(False, "#d9480f", "MiniMind 原样"), (True, "#1d2bd8", "残差投影 × 1/√(2N)")]:
+    ls, gn = TR[sc]
+    ax[0].plot(ls, color=c, alpha=0.25); ax[0].plot(range(4, 100), smooth(ls), color=c, lw=2, label=lab + "（5 步滑动平均）")
+    ax[1].semilogy(gn, color=c, lw=1.5, label=lab)
+ax[0].axhline(math.log(V), color="gray", ls="--", lw=1); ax[0].text(60, math.log(V) + 0.05, "ln V（均匀猜测）", color="gray")
+ax[0].set_xlabel("step"); ax[0].set_ylabel("训练 loss"); ax[0].set_title("24 层窄 MiniMind 的前 100 步")
+ax[1].set_xlabel("step"); ax[1].set_ylabel("总梯度范数（对数轴）"); ax[1].set_title("梯度范数")
+for a in ax: a.grid(alpha=0.3); a.legend(fontsize=9)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读（按这次的实际输出）：**缩放版在前几十步下降得更快（打印的第 10、20 步 loss 都更低），之后两条曲线在 60 步左右汇合，最后 10 步的平均 loss 几乎一样（0.93 vs 0.94）。也就是说在这个玩具上，残差缩放主要改善的是**训练初期**；它不是「不加就训不动」的开关。另外注意第 0 步的梯度范数缩放版反而更大（打印值）：残差缩放控制的是**前向残差流的尺度**，不是简单地「让梯度变小」。
+
+要诚实地说明这个玩具的局限：24 层、宽 64、加 Pre-RMSNorm + QK-Norm + final norm，本身已经很稳定，所以看不到「不缩放就发散」。残差缩放更重要的场景是**更深、更大学习率、没有 QK-Norm 的大模型**；GPT-2 论文 §2.3 只是把它列为相对 GPT-1 的改动之一，那一节没有给出单独的消融实验。第 6 章讲调参、第 9 章讲 loss spike 时会再碰到「初始化尺度 × 学习率」的问题。
+
+##MD
+---
+## 4 残差连接：给梯度修一条高速公路
+
+### 4.1 为什么恒等路径让梯度直通
+
+残差块 $x_{l+1}=x_l+f_l(x_l)$ 的雅可比是 $I+\partial f_l/\partial x_l$。从第 $L$ 层回到第 $l$ 层：
+
+$$\frac{\partial x_L}{\partial x_l}=\prod_{k=l}^{L-1}\Big(I+\frac{\partial f_k}{\partial x_k}\Big)=I+\sum_k\frac{\partial f_k}{\partial x_k}+\cdots$$
+
+展开后**永远有一项单位阵 $I$**：不管每个 $f_k$ 的雅可比有多小（1.2 节那种每层 ×0.4 的情况），梯度至少能原样传回去。没有残差时只有 $\prod_k \partial f_k/\partial x_k$ 这一项，就是 1.2 节的指数衰减。
+
+### 4.2 实验：50 层有 / 无残差的梯度范数
+
+同一个块 $f(x)=W_2\,\mathrm{ReLU}(W_1\,\mathrm{norm}(x))$（宽 128，`nn.Linear` 默认初始化），叠 50 层，比较 4 种接法：
+
+| 接法 | 公式 |
+|---|---|
+| 平铺、无归一化 | $x\leftarrow f(x)$（norm 是恒等） |
+| 平铺 + LayerNorm | $x\leftarrow f(x)$，块内先 LN |
+| 残差、无归一化 | $x\leftarrow x+f(x)$ |
+| Pre-LN 残差（Transformer 的写法） | $x\leftarrow x+f(\mathrm{LN}(x))$ |
+
+接一个 10 分类头算交叉熵，记录每层 $W_1$ 的梯度范数和每层输出的范数。
+
+##CODE
+class MLPBlock(nn.Module):
+    def __init__(self, d, use_ln):
+        super().__init__()
+        self.ln = nn.LayerNorm(d) if use_ln else nn.Identity()
+        self.fc1, self.fc2 = nn.Linear(d, d), nn.Linear(d, d)       # PyTorch 默认初始化
+    def forward(self, x):
+        return self.fc2(F.relu(self.fc1(self.ln(x))))
+
+def deep_resnet_stats(residual, use_ln, L=50, d=128, seed=0):
+    torch.manual_seed(seed)
+    blocks = nn.ModuleList(MLPBlock(d, use_ln) for _ in range(L)); head = nn.Linear(d, 10)
+    x = torch.randn(256, d); y = torch.randint(0, 10, (256,))
+    norms, h = [x.norm(dim=-1).mean().item()], x
+    for blk in blocks:
+        h = h + blk(h) if residual else blk(h)                     # 唯一的区别：要不要把输入加回来
+        norms.append(h.norm(dim=-1).mean().item())
+    F.cross_entropy(head(h), y).backward()
+    return [blk.fc1.weight.grad.norm().item() for blk in blocks], norms
+
+VARIANTS = [(False, False, "平铺、无归一化", "#d9480f"), (False, True, "平铺 + LayerNorm", "#b5257f"),
+            (True, False, "残差、无归一化", "#b7791f"), (True, True, "Pre-LN 残差", "#1d2bd8")]
+RS = {(r, n): deep_resnet_stats(r, n) for r, n, _, _ in VARIANTS}
+for r, n, lab, _ in VARIANTS:
+    gr, nr = RS[(r, n)]
+    print(f"{lab:12s} 第1层梯度 {gr[0]:.1e}  第25层 {gr[24]:.1e}  第50层 {gr[49]:.1e}   |  ‖x_0‖ {nr[0]:.1f} → ‖x_50‖ {nr[-1]:.1f}")
+
+##CODE
+fig, ax = plt.subplots(1, 2, figsize=(12, 4.3))
+for r, n, lab, c in VARIANTS:
+    gr, nr = RS[(r, n)]
+    ax[0].semilogy(range(1, 51), np.maximum(gr, 1e-40), color=c, lw=2, label=lab)
+    ax[1].plot(range(51), nr, color=c, lw=2, label=lab)
+zero_until = max([i for i, v in enumerate(RS[(False, False)][0]) if v == 0] + [-1]) + 1
+if zero_until > 0:
+    ax[0].annotate(f"前 {zero_until} 层梯度下溢成 0\n（图上画在 1e-40）", xy=(zero_until / 2, 1e-40), xytext=(15, 1e-30),
+                   color="#d9480f", arrowprops=dict(arrowstyle="->", color="#d9480f"), fontsize=9)
+ax[0].set_xlabel("层号"); ax[0].set_ylabel("‖∂L/∂W_1‖（对数轴）"); ax[0].set_title("每层 W₁ 的梯度范数")
+ax[1].set_xlabel("层号（0 = 输入）"); ax[1].set_ylabel("‖x_l‖"); ax[1].set_title("每层输出的范数（残差流）")
+ax[1].plot(range(51), RS[(True, True)][1][0] * np.sqrt(1 + np.arange(51) * ((RS[(True, True)][1][-1] / RS[(True, True)][1][0]) ** 2 - 1) / 50),
+           color="#1d2bd8", ls=":", lw=1.2, label="∝ √(1 + c·l) 拟合")
+for a in ax: a.grid(alpha=0.3); a.legend(fontsize=9)
+fig.suptitle("50 层、宽 128、PyTorch 默认初始化：有恒等路径的两种接法梯度在各层都同一量级", fontsize=12)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读（按这次的输出）：**
+
+- **平铺、无归一化**（红）：梯度往回传指数衰减，靠近输入的那些层梯度直接下溢成 0——它们在训练中**一动不动**。
+- **平铺 + LayerNorm**（紫）：LN 把每层前向尺度拉回 1，梯度不再指数消失，但各层之间仍差好几倍。
+- **残差**（橙、蓝）：各层梯度都在同一量级。这就是 ResNet 能训几百层、Transformer 能叠几十上百层的根本原因。
+- **右图**：有残差时残差流的范数**越来越大**。无归一化的残差（橙）每层方差乘 $(1+\text{一个常数})$，增长很快；Pre-LN 残差（蓝）每层加的 $f(\mathrm{LN}(x))$ 尺度固定，在这个实验里方差线性增长、范数按 $\sqrt{l}$ 增长（虚线拟合）；如果各层的输出彼此相关，增长会更快（3.3 节官方尺寸的 MiniMind 就接近线性）。
+
+### 4.3 残差流越加越大 → 最后必须有 final norm；DeepNorm
+
+Pre-LN 的残差流从来没被归一化过：第 $L$ 层的 $x_L$ 范数随层数增长（上图蓝线、3.3 节的 MiniMind）。如果直接把 $x_L$ 送进 `lm_head`，logits 的尺度会随深度变化，所以 **Pre-LN Transformer 在最后一个 block 之后必须再加一个 norm**（GPT-2 §2.3：「an additional layer normalization was added after the final self-attention block」；MiniMind 的 `self.norm`，在 `MiniMindModel.forward` 里）。第 1 章 5 节讲过 Pre-LN 与 Post-LN 的梯度对比，这里补上它的「代价」：深层的子层输出相对于越来越大的残差流越来越小，**越往后的层对输出的影响越弱**，这也是有人想办法控制残差流增长的动机。
+
+**DeepNet / DeepNorm**（Wang et al. 2022, arXiv 2203.00555）走的是另一条路：回到 Post-LN 并改残差，$x_{l+1}=\mathrm{LN}(\alpha x_l+G_l(x_l))$（§4.1），同时把 FFN、attention 的 value 和输出投影初始化乘 $\beta$（query / key 不缩放）。纯 decoder 时 $\alpha=(2M)^{1/4}$、$\beta=(8M)^{-1/4}$（$M$ 是层数，论文图 2）。他们用这个把 Transformer 训到 1000 层；200 层、3.2B 参数的翻译模型比 48 层、12B 的模型高 5 BLEU。思路和 GPT-2 一样：**按深度缩小每层的更新量，让总变化有界**。
+
+**面试时怎么说：**「残差的恒等路径保证 $\partial x_L/\partial x_l$ 里总有一项 $I$，梯度不会指数消失；代价是残差流方差随层数线性增长，所以 GPT-2 把残差投影按 $1/\sqrt{N}$ 缩放，Pre-LN 结构最后还要加 final norm。」
+
+##MD
+---
+## 5 muP 一句话
+
+上面的初始化都在回答「**深度**变了怎么办」。另一个维度是**宽度**：在标准参数化（SP，也就是上面这些按 fan_in 缩放的做法）下，模型变宽后最优学习率会漂移，所以小模型上调好的学习率不能直接拿到大模型上用（这个现象是 muP 论文开头用图展示的动机，图号凭记忆未核对）。
+
+**muP**（Maximal Update Parametrization，Yang et al. 2022, *Tensor Programs V*, arXiv 2203.03466）改的是初始化方差、每层学习率和输出层乘子随宽度的缩放规则，使得「很多最优超参数在模型变大时保持稳定」。论文据此提出 **muTransfer**：在小模型上调参，零样本迁移到大模型。他们的结果：从 40M 参数模型迁移的超参数超过了已发表的 6.7B GPT-3 的结果，调参成本约为一次预训练的 7%；从 13M 模型迁移到 BERT-large（350M）也超过了已发表结果。
+
+第 6 章（调参方法论）讲「小模型调学习率再放大」时会再回到 muP；这里只需要记住：**初始化尺度、学习率和宽度是绑在一起的**。
+
+##MD
+---
+## 6 Dropout
+
+### 6.1 inverted dropout：训练时置零再除以 (1−p)
+
+Dropout（Hinton et al. 2012, arXiv 1207.0580；Srivastava et al. 2014, JMLR）训练时每个神经元以概率 $p$ 被置零，迫使网络不依赖任何单个神经元，相当于同时训练很多个共享权重的子网络。
+
+原论文的做法是**训练时只置零、测试时把权重减半**（Hinton 2012：「At test time, we use the "mean network" that contains all of the hidden units but with their outgoing weights halved」，那里 $p=0.5$）。现在的框架都用 **inverted dropout**：训练时保留下来的值**除以 $(1-p)$**，测试时什么都不做：
+
+$$y_i=\frac{m_i}{1-p}\,x_i,\quad m_i\sim\mathrm{Bernoulli}(1-p)\qquad\Rightarrow\qquad \mathbb E[y_i]=\frac{(1-p)\,x_i}{1-p}=x_i$$
+
+期望不变，所以训练和推理时下一层看到的输入尺度一致，推理时 dropout 层直接是恒等映射，不用改权重。注意**方差变大了**：$\mathrm{Var}(y_i)=\frac{p}{1-p}x_i^2$，这也是为什么 dropout 会让训练 loss 曲线更抖。
+
+手写一遍，并验证和 `nn.Dropout` 逐元素相同（同一个随机种子下 PyTorch 内部也是 `bernoulli_(1-p)`，本机实测）：
+
+##CODE
+def inverted_dropout(x, p, training=True):
+    """训练：以概率 p 置零，保留的乘 1/(1-p)；推理：恒等。"""
+    if not training or p == 0:
+        return x
+    mask = torch.empty_like(x).bernoulli_(1 - p)        # 1 = 保留（概率 1-p），0 = 丢弃
+    return x * mask / (1 - p)
+
+xd = torch.randn(2000, 64)
+for p in [0.1, 0.3, 0.5]:
+    torch.manual_seed(7); ref = nn.Dropout(p)(xd)        # nn.Module 默认是 training 模式
+    torch.manual_seed(7); got = inverted_dropout(xd, p)
+    check(f"inverted_dropout == nn.Dropout (p={p})", got, ref, atol=1e-6)
+drop = nn.Dropout(0.3).eval()
+check("eval 模式下 nn.Dropout 是恒等", drop(xd), xd, atol=0)
+# 期望不变：对同一个 x 采很多次 mask 取平均，逼近 x 本身
+xs = torch.randn(64)
+avg = torch.stack([inverted_dropout(xs, 0.3) for _ in range(20000)]).mean(0)
+check("E[dropout(x)] = x（20000 次平均）", avg, xs, atol=0.05)
+print(f"p=0.3 实测置零比例 {(inverted_dropout(xd, 0.3) == 0).float().mean().item():.3f}，"
+      f"Var(y)/x² 理论 p/(1-p) = {0.3/0.7:.3f}，实测 {((inverted_dropout(xd, 0.3) - xd) ** 2).mean().item() / xd.pow(2).mean().item():.3f}")
+
+##MD
+### 6.2 实验：dropout 0 / 0.1 / 0.3 的过拟合曲线
+
+一个故意会过拟合的设置：只有 **40 个训练点**的一维回归 $y=\sin(2.5x)+0.3x+\varepsilon$，噪声 std 0.35（所以最好的模型 MSE 也有 $0.35^2=0.1225$，这是**噪声下限**）；模型是两层隐藏层各 256 个神经元的 MLP（约 6.6 万参数），Adam lr 3e-3，全 batch 训 1000 轮，每 10 轮在 400 个验证点上测一次。
+
+##CODE
+g = torch.Generator().manual_seed(0)
+f_true = lambda x: torch.sin(2.5 * x) + 0.3 * x
+x_tr = torch.rand(40, 1, generator=g) * 4 - 2;   y_tr = f_true(x_tr) + 0.35 * torch.randn(40, 1, generator=g)
+x_va = torch.linspace(-2, 2, 400).unsqueeze(1); y_va = f_true(x_va) + 0.35 * torch.randn(400, 1, generator=g)
+
+def make_reg(p, H=256, seed=0):
+    torch.manual_seed(seed)
+    return nn.Sequential(nn.Linear(1, H), nn.ReLU(), nn.Dropout(p), nn.Linear(H, H), nn.ReLU(), nn.Dropout(p), nn.Linear(H, 1))
+
+def train_reg(p, epochs=1000, lr=3e-3):
+    m = make_reg(p); opt = torch.optim.Adam(m.parameters(), lr=lr); tr, va = [], []
+    for e in range(epochs):
+        m.train()                                             # 训练：dropout 生效
+        loss = F.mse_loss(m(x_tr), y_tr); opt.zero_grad(); loss.backward(); opt.step()
+        if e % 10 == 9:
+            m.eval()                                          # 评估：dropout 关闭（这一行就是 6.3 节的 bug 所在）
+            with torch.no_grad():
+                tr.append(F.mse_loss(m(x_tr), y_tr).item()); va.append(F.mse_loss(m(x_va), y_va).item())
+    return m, tr, va
+t = time.time()
+DR = {p: train_reg(p) for p in [0.0, 0.1, 0.3]}
+print(f"3 次训练用时 {time.time() - t:.1f}s；噪声下限 MSE = {0.35**2:.4f}")
+for p, (m, tr, va) in DR.items():
+    print(f"dropout={p:.1f}   最终 train MSE {tr[-1]:.4f}   val MSE：最低 {min(va):.3f}（第 {(int(np.argmin(va)) + 1) * 10} 轮）  最终 {va[-1]:.3f}")
+
+##CODE
+fig, ax = plt.subplots(1, 3, figsize=(14, 4.2), gridspec_kw={"width_ratios": [1, 1, 1.2]})
+ep = np.arange(10, 1001, 10); pc = {0.0: "#d9480f", 0.1: "#b7791f", 0.3: "#1d2bd8"}
+for p, (m, tr, va) in DR.items():
+    ax[0].semilogy(ep, tr, color=pc[p], lw=2, label=f"p={p}"); ax[1].plot(ep, va, color=pc[p], lw=2, label=f"p={p}")
+    with torch.no_grad(): ax[2].plot(x_va, m.eval()(x_va), color=pc[p], lw=2, label=f"p={p}")
+for a in ax[:2]: a.axhline(0.35 ** 2, color="gray", ls="--", lw=1)
+ax[0].text(300, 0.35 ** 2 * 1.12, "噪声下限 0.1225：低于它 = 在背噪声", color="gray", fontsize=9)
+ax[0].set_title("train MSE（对数轴）"); ax[1].set_title("val MSE"); ax[1].set_ylim(0.1, 0.4)
+ax[2].scatter(x_tr, y_tr, s=18, color="k", zorder=3, label="40 个训练点"); ax[2].plot(x_va, f_true(x_va), color="gray", ls=":", lw=2, label="真实函数")
+ax[2].set_title("训练结束时拟合出的函数")
+for a in ax[:2]: a.set_xlabel("epoch")
+for a in ax: a.grid(alpha=0.3); a.legend(fontsize=9)
+fig.suptitle("40 个点的小数据：p=0 把 train MSE 压到噪声下限的 1/5、val MSE 回升；dropout 让过拟合来得慢得多", fontsize=12)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读（按这次的实际输出）：**
+
+- **左图**：p = 0 的 train MSE 一路降到 0.02 左右，只有噪声下限 0.1225 的约 1/5——模型在**背每个训练点上的噪声**。p = 0.1、0.3 的 train MSE 也低于噪声下限（约 0.05～0.07），但下降得慢得多。
+- **中图**：三条 val 曲线的最低点几乎一样（0.14 左右，都在前 200 轮），之后 p = 0 明显回升到 0.2 以上，p = 0.1、0.3 只到 0.15～0.16。所以 dropout 的作用主要是**让过拟合来得更慢、更轻**，不是把最好的 val loss 提高很多；同样的效果也能靠早停（在 val 最低点停下）拿到。
+- **右图**：p = 0 的曲线为了穿过训练点而扭来扭去；dropout 版本更平滑，更接近真实函数（灰色虚线）。
+
+### 6.3 经典 bug：忘了 `model.eval()`
+
+`nn.Dropout` 看的是模块的 `self.training` 标志，由 `model.train()` / `model.eval()` 设置。评估时忘了切到 eval，dropout 仍然在随机置零：
+
+##CODE
+m03 = DR[0.3][0]
+with torch.no_grad():
+    m03.eval();  y_eval = m03(x_va); mse_eval = F.mse_loss(y_eval, y_va).item()
+    m03.train(); y_tr_mode = [m03(x_va) for _ in range(3)]          # bug：在 train 模式下「评估」
+    mse_bug = [F.mse_loss(y, y_va).item() for y in y_tr_mode]
+m03.eval()
+print(f"eval 模式 val MSE = {mse_eval:.3f}；忘了 eval 时连跑 3 次：{[round(v, 3) for v in mse_bug]}（每次都不一样，而且更差）")
+fig, ax = plt.subplots(figsize=(8, 3.6))
+for k, y in enumerate(y_tr_mode):
+    ax.plot(x_va, y, color="#d9480f", alpha=0.6, lw=1, label="忘了 eval（3 次前向）" if k == 0 else None)
+ax.plot(x_va, y_eval, color="#1d2bd8", lw=2.5, label="model.eval() 之后")
+ax.scatter(x_tr, y_tr, s=14, color="k", zorder=3, label="训练点")
+ax.set_title("同一个 p=0.3 的模型：评估时忘了 model.eval()，输出是带噪声的、每次不一样"); ax.legend(fontsize=9); ax.grid(alpha=0.3)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：**train 模式下同一个输入每次前向结果都不同（红色细线锯齿状），val MSE 比 eval 模式差、而且不可复现。在 LLM 里这个 bug 表现为：「同一个 prompt 用 greedy 解码两次结果不一样」或「eval loss 比预期高一截而且抖」。反过来的 bug 也常见：评估完**忘了切回 `model.train()`**，后面的训练就没有 dropout 了（BatchNorm 还会停止更新 running stats，见第 1 章）。MiniMind 的 `eval_acc` 函数（`mm_lite.py`）就是先记下 `was_training`、评估完再恢复，值得照抄。第 10 章（数据与实现 bug）会把这类问题汇总成清单。
+
+### 6.4 为什么大模型预训练通常 dropout = 0
+
+| 模型 | dropout | 出处 |
+|---|---|---|
+| GPT-1（117M） | residual、embedding、attention dropout 都是 0.1 | GPT-1 论文 §4.1 |
+| PaLM | 预训练不用；微调时多数情况用 0.1 | PaLM（arXiv 2204.02311）§5 Training Setup：「The model was trained without dropout, although dropout of 0.1 is used for finetuning in most cases.」 |
+| LLaMA | 论文没有提到 dropout | LLaMA（arXiv 2302.13971）；表 1：多数数据源约 1 个 epoch，Wikipedia、Books 约 2 个 epoch |
+| MiniMind | `dropout=0.0`（官方配置默认值和 toy_config 都是） | `mm_lite.py` 的 `MiniMindConfig` |
+
+原因（下面是推理，不是某篇论文的结论）：
+
+1. **数据只过一遍左右**。dropout 是防过拟合的正则，而单 epoch 预训练时每个 batch 都是没见过的新数据，训练 loss 本身就近似泛化 loss（第 8 章读 loss 曲线时会用到这一点），没有过拟合可防。
+2. **它有成本**：每层多一次随机 mask，训练 loss 更抖、收敛更慢（6.1 节算过方差变大 $p/(1-p)$ 倍）；在大模型「算力是瓶颈」的设定下，宁可把算力花在更多数据上。
+3. **微调不一样**：SFT / 领域微调的数据量小、常常训多个 epoch，过拟合是真问题，所以 PaLM 微调时又把 dropout 打开。
+
+### 6.5 微调里的 dropout：`lora_dropout`
+
+handwritten-code-tutorial 第 6 章 6.2 节的 `LoRALinear` 里，dropout 只作用在 **LoRA 支路的输入**上：`out = base(x) + dropout(x) @ A.T @ B.T * scaling`。冻结的主干看到的是原始 $x$，只有低秩更新那一支被随机扰动，目的是让 adapter 不要过拟合到小数据集上。QLoRA 论文（arXiv 2305.14314）附录 B.2 写的是「LoRA dropout of 0.1 for models up to 13B and 0.05 for 33B and 65B models」；同一篇论文附录 A.1 又说 0.05 对 7B/13B 有用、对 33B/65B 没用——两处说法并不完全一致，可见这个值没有公认的标准，需要在自己的数据上试。第 7 章（微调与 RL 调参）会讲 LoRA 的其他超参。
+
+##MD
+---
+## 7 权重共享（tied embeddings）对初始化的影响
+
+Press & Wolf 2016（*Using the Output Embedding to Improve Language Models*，arXiv 1608.05859）提出让输入 embedding 和输出层（`lm_head`）共享同一个矩阵 $E$。MiniMind 默认 `tie_word_embeddings=True`，对 6400 × 768 的词表能省 4.9M 参数（64M 模型的约 8%）。
+
+**对初始化的影响**：同一个矩阵扮演两个角色，两个角色想要的尺度不一样——
+
+- 作为 `lm_head`：logits $=h E^\top$，final norm 之后 $h$ 的 RMS ≈ 1，所以 logits 的 std ≈ $\sigma_E\sqrt d$。$\sigma_E=0.02$、$d=768$ 时约 0.55，初始概率接近均匀（3.3 节初始 loss ≈ ln 6400）。
+- 作为输入 embedding：它决定残差流的初始尺度 $\|x_0\|\approx\sigma_E\sqrt d$。
+
+如果用 `nn.Embedding` 的**默认** $\mathcal N(0,1)$ 去初始化共享矩阵，logits 的 std 会变成 $\sqrt{768}\approx 28$：模型一开始就**极度自信地预测随机 token**，初始 loss 远大于 $\ln V$，前几百步都在「消掉这份错误的自信」。实测：
+
+##CODE
+with torch.no_grad():
+    big.model.embed_tokens.weight.normal_(0, 1.0)          # 共享矩阵：lm_head.weight 也跟着变了
+    print("embed_tokens 和 lm_head 是同一个张量：", big.model.embed_tokens.weight.data_ptr() == big.lm_head.weight.data_ptr())
+    out = big(xr, labels=xr)
+    print(f"共享矩阵用 N(0,1)：初始 loss = {out.loss.item():.1f}（ln 6400 = {math.log(6400):.2f}；std 0.02 时是 {l_big:.2f}），"
+          f"logits std = {out.logits.std().item():.1f}")
+del big
+
+##MD
+**怎么读：**共享矩阵换成 $\mathcal N(0,1)$ 后初始 loss 是几百（打印值），比 $\ln 6400=8.76$ 大将近两个数量级；logits 的 std 在 28～29，和 $\sqrt{768}\approx27.7$ 的估计一致。PaLM（arXiv 2204.02311 §5）的做法是另一种平衡：共享输入/输出 embedding、embedding 用 $\mathcal N(0,1)$ 初始化（因为 embedding 后面没有 LayerNorm），同时**把 softmax 前的 logits 乘 $1/\sqrt n$**（$n$ 是 embedding 维度），这样 logits 尺度又回到 1 附近。两种做法殊途同归：**共享权重时，要同时照顾输入尺度和输出 logits 尺度**。
+
+**面试时怎么说：**「tied embeddings 下一个矩阵既是输入 embedding 又是输出投影；要么像 GPT/MiniMind 那样用小 std（0.02），要么像 PaLM 那样 embedding 用 $\mathcal N(0,1)$ 但 logits 乘 $1/\sqrt d$。检查方法很简单：初始 loss 应该 ≈ ln(vocab)。」
+
+##MD
+---
+## 8 真实规模 / 真实训练里怎么做
+
+### 8.1 各家模型的初始化与 dropout（只列核对过原文的）
+
+| 模型 | 初始化 | 残差 / 深度相关的处理 | dropout | 出处 |
+|---|---|---|---|---|
+| GPT-1 | $\mathcal N(0,0.02)$ | — | 0.1 | GPT-1 论文 §4.1 |
+| GPT-2 | 沿用 GPT-1 的基础上改 | 残差层权重 × $1/\sqrt N$；Pre-LN + 最后一层 LN | — | GPT-2 论文 §2.3 |
+| PaLM | 除 embedding 和 LN 外按 fan-in 方差缩放；embedding $\mathcal N(0,1)$ | 共享 embedding，logits × $1/\sqrt n$ | 预训练 0，微调多为 0.1 | PaLM §5 |
+| LLaMA | （论文未写） | Pre-norm（RMSNorm） | 论文未提 | LLaMA 论文 |
+| DeepNet | FFN、v、out 投影 × $\beta$ | $x_{l+1}=\mathrm{LN}(\alpha x_l+G(x_l))$ | — | arXiv 2203.00555 §4.1、图 2 |
+| MiniMind | 所有 Linear / Embedding $\mathcal N(0,0.02)$ | 无残差缩放；Pre-RMSNorm + QK-Norm + final norm | 0.0 | 本机 `mm_lite.py` |
+
+### 8.2 在 8 卡 H20 上跑 MiniMind 官方脚本时看什么
+
+【需要 GPU，本次未运行】下面的命令和代码没有在这次的 CPU 环境里执行，是给你在自己的 8 × H20 机器上照着做的。官方脚本和参数见 minimind-tutorial 第 2 章 2.4、2.7 节（`cd trainer && torchrun --nproc_per_node 8 train_pretrain.py`，默认 hidden 768、8 层、lr 5e-4、bf16、grad_clip 1.0）。初始化相关的问题没有命令行参数可调，要在模型代码或训练脚本里加几行：
+
+**第 0 步就该看的三件事**
+
+1. **初始 loss ≈ ln(6400) = 8.76**。明显更大（比如 > 10）：多半是某个权重初始化尺度错了（共享 embedding 用了 N(0,1)、自定义层没被 `_init_weights` 覆盖、加载了半截权重）。明显更小：数据有泄漏（labels 没移位，见第 10 章）。
+2. **每层残差流范数**：在第一个 batch 上挂 forward hook（3.3 节的 `residual_norms`）。8 层的 MiniMind 应该是平滑的小幅增长；某一层突然跳一个数量级就是那一层有问题。
+3. **每层梯度范数**：第一次 `backward()` 后按层打印 `p.grad.norm()`。靠近输入的层比靠近输出的层小几个数量级 = 梯度消失；反过来 = 爆炸。
+
+```python
+# 【需要 GPU，本次未运行】加在 train_pretrain.py 的 train_epoch 里，只在 step == 0 且 rank 0 时执行
+if step == 0 and is_main_process():
+    raw = model.module if hasattr(model, "module") else model           # 剥掉 DDP 外壳
+    print("step0 loss", loss.item() * args.accumulation_steps, "ln(V) =", math.log(6400))
+    for name, p in raw.named_parameters():
+        if p.grad is not None and ("o_proj" in name or "down_proj" in name or "embed" in name):
+            print(f"{name:55s} |W| std {p.data.float().std():.4f}   |grad| {p.grad.float().norm():.3e}")
+```
+
+**想试残差缩放时**：在 `init_model()` 建好模型之后、包 DDP 之前加 3.3 节的 `scale_residual_proj_(model, args.num_hidden_layers)`，用同一个 seed 跑两次各几百步，对比 loss 曲线和 step-0 梯度范数。3.3 节看到官方 8 层模型的残差流 8 层后已经涨到 embedding 的约 40 倍，缩放能把它压到约 1/4，但对 8 层、lr 5e-4 的设置收益可能不大（未实测）；如果你把 `--num_hidden_layers` 加到 24、32 层，或者想把学习率开大，就值得认真比较。改了初始化之后**一定要从头训**：从 `--from_weight` 加载已有权重时初始化不起作用。
+
+**dropout**：预训练保持默认 0.0（6.4 节）。在自己的小数据集上做全参 SFT、而且要训多个 epoch 时，可以试 0.05～0.1（这是经验做法，不是论文结论），同时盯 eval loss 有没有在后几个 epoch 往上翘；LoRA 微调则调 `lora_dropout`。
+
+##MD
+---
+## 9 练习
+
+### 练习 1：手写 Kaiming 正态初始化
+
+实现 `my_kaiming_normal_(W, nonlinearity)`：按 `fan_in = W.shape[1]`、`gain = calculate_gain(nonlinearity)`，把 W 原地填成 $\mathcal N(0, \text{gain}^2/\text{fan\_in})$ 并返回 W。测试会检查方差，并把它用在 30 层纯 ReLU 网络上，看最后一层激活的 RMS 是否还在 0.3～3 之间。
+
+##CODE
+def my_kaiming_normal_(W, nonlinearity="relu"):
+    # 提示：fan_in 是 W.shape[1]；gain 可以用 nn.init.calculate_gain(nonlinearity)
+    raise NotImplementedError
+
+def test_kaiming():
+    for shape, nl in [((512, 256), "relu"), ((300, 600), "tanh"), ((256, 128), "linear")]:
+        W = torch.empty(*shape)
+        out = my_kaiming_normal_(W, nl)
+        assert out is W, "要原地修改并返回 W"
+        theory = nn.init.calculate_gain(nl) ** 2 / shape[1]
+        assert abs(W.var().item() / theory - 1) < 0.05, f"{nl} {shape}: 方差 {W.var().item():.2e}，应为 {theory:.2e}"
+    torch.manual_seed(0); h = torch.randn(256, 256)
+    for _ in range(30):
+        h = torch.relu(h @ my_kaiming_normal_(torch.empty(256, 256), "relu").T)
+    rms = h.pow(2).mean().sqrt().item()
+    assert 0.3 < rms < 3, f"30 层后 RMS = {rms:.3g}，没有保持住"
+exercise("手写 Kaiming 初始化", test_kaiming)
+
+##MD
+### 练习 2：手写 inverted dropout（不许用 nn.Dropout / F.dropout）
+
+实现 `my_dropout(x, p, training)`：training=False 或 p=0 时原样返回；否则以概率 p 置零、保留的乘 $1/(1-p)$。测试检查：eval 恒等、置零比例、非零元素的值、期望不变。
+
+##CODE
+def my_dropout(x, p, training=True):
+    raise NotImplementedError
+
+def test_dropout():
+    x = torch.randn(4000, 50) + 2.0
+    assert torch.equal(my_dropout(x, 0.4, training=False), x), "eval 模式应该原样返回"
+    assert torch.equal(my_dropout(x, 0.0), x), "p=0 应该原样返回"
+    y = my_dropout(x, 0.4)
+    zero = (y == 0).float().mean().item()
+    assert abs(zero - 0.4) < 0.02, f"置零比例 {zero:.3f}，应约为 0.4"
+    keep = y != 0
+    assert torch.allclose(y[keep], x[keep] / 0.6, atol=1e-5), "保留的元素应该乘 1/(1-p)"
+    assert abs(y.mean().item() - x.mean().item()) < 0.03, "期望应该不变"
+exercise("手写 inverted dropout", test_dropout)
+
+##MD
+### 练习 3：给 MiniMind 加 GPT-2 式残差缩放
+
+实现 `gpt2_residual_scale_(model)`：从 `model.config.num_hidden_layers` 读层数，把每个 block 中**写回残差流**的两个投影（attention 的 `o_proj`、MLP 的 `down_proj`）的权重乘 $1/\sqrt{2\,n_{layer}}$，其他权重不动。（3.3 节有一个类似的函数，先自己写再对照。）
+
+##CODE
+def gpt2_residual_scale_(model):
+    raise NotImplementedError
+
+def test_resid_scale():
+    torch.manual_seed(0); m = MiniMindForCausalLM(toy_config(vocab_size=V, hidden_size=64, num_hidden_layers=6))
+    before = {n: p.detach().clone() for n, p in m.named_parameters()}
+    gpt2_residual_scale_(m)
+    s = 1 / math.sqrt(2 * 6); n_scaled = 0
+    for n, p in m.named_parameters():
+        if n.endswith("o_proj.weight") or n.endswith("down_proj.weight"):
+            assert torch.allclose(p, before[n] * s, atol=1e-7), f"{n} 应该乘 {s:.4f}"; n_scaled += 1
+        else:
+            assert torch.equal(p, before[n]), f"{n} 不该被改"
+    assert n_scaled == 12, f"6 层应该改 12 个矩阵，实际 {n_scaled}"
+exercise("GPT-2 残差缩放", test_resid_scale)
+
+##MD
+---
+## 10 本章要点、面试题、延伸阅读
+
+### 本章要点
+
+1. **方差逐层相乘**：一层线性层把二阶矩乘 $n_{in}\sigma_w^2$（再乘激活系数），偏离 1 一点点，几十层后就是指数级消失或爆炸；前向看 fan_in，反向看 fan_out。
+2. **Xavier** $\mathrm{Var}(w)=2/(n_{in}+n_{out})$ 是前向、反向的折中（假设激活在 0 附近线性）；**Kaiming** $\mathrm{Var}(w)=2/n_{in}$ 补偿 ReLU 砍掉的一半。50 层纯 ReLU 网络用 Kaiming 时激活和梯度都稳定，Xavier 则每层 ×0.5。
+3. `nn.Linear` 默认是 `kaiming_uniform_(a=√5)` = $U(\pm1/\sqrt{n_{in}})$，方差 $1/(3n_{in})$，对深层无归一化网络偏小；`nn.Embedding` 默认 $\mathcal N(0,1)$。
+4. LLM 惯例是 $\mathcal N(0,0.02)$（GPT-1：「因为大量使用 LayerNorm，这样简单的初始化就够了」）；GPT-2 把残差层权重乘 $1/\sqrt N$（$N$ = 残差层数 = 2 × 层数），抵消残差流方差随深度的线性增长。MiniMind 全部 0.02、不做残差缩放。
+5. 残差连接让 $\partial x_L/\partial x_l$ 里永远有一项 $I$，梯度能直通；代价是残差流越加越大，所以 Pre-LN 需要 final norm，DeepNorm / 残差缩放则从初始化上控制它。
+6. **初始化体检**：初始 loss ≈ ln(vocab)（MiniMind 是 8.76）；逐层激活范数、梯度范数没有数量级的跳变。
+7. inverted dropout 训练时除以 $(1-p)$，期望不变、推理时恒等；大模型预训练数据约 1 个 epoch，通常不用 dropout（PaLM 明确写了，MiniMind 默认 0）；微调和 LoRA 小数据时才打开。忘了 `model.eval()` 会让评估结果带噪声且不可复现。
+8. 共享 embedding 时一个矩阵兼顾输入尺度和 logits 尺度：用 0.02，或像 PaLM 那样 $\mathcal N(0,1)$ + logits × $1/\sqrt d$。muP 则解决「宽度变了最优超参也跟着变」。
+
+### 面试题
+
+**1. 为什么不能把所有权重初始化成 0（或同一个常数）？**
+<details><summary>参考答案</summary>
+同一层的所有神经元会算出完全相同的输出，收到完全相同的梯度，更新后仍然相同——对称性永远打不破，一层再宽也等价于一个神经元。全 0 时对 ReLU/tanh 网络，后面层的梯度还会直接是 0。所以需要随机初始化来打破对称。例外：LoRA 的 B 矩阵初始化为 0 是故意的（A 随机，所以对称性已被打破，且保证训练开始时 ΔW=0，见 handwritten-code-tutorial 第 6 章 6.6 节）；残差分支末端初始化为 0 的做法（让每个块开始时是恒等映射）也是同样的思路。
+</details>
+
+**2. 推导 Kaiming 初始化 $\mathrm{Var}(w)=2/n_{in}$。**
+<details><summary>参考答案</summary>
+$z_{l}=W_l h_{l-1}$，$\mathrm{Var}(z_l)=n_{in}\mathrm{Var}(w)\,\mathbb E[h_{l-1}^2]$。$h_{l-1}=\mathrm{ReLU}(z_{l-1})$，$z_{l-1}$ 关于 0 对称，所以 $\mathbb E[h_{l-1}^2]=\tfrac12\mathrm{Var}(z_{l-1})$。于是 $\mathrm{Var}(z_l)=\tfrac12 n_{in}\mathrm{Var}(w)\mathrm{Var}(z_{l-1})$，要每层乘 1 就得 $\mathrm{Var}(w)=2/n_{in}$（He 2015 §2.2 式 (10)）。注意守恒的是 $z$ 的方差 / $h$ 的二阶矩，不是 $h$ 的方差（ReLU 输出均值不为 0）。
+</details>
+
+**3. Xavier 为什么是 $2/(n_{in}+n_{out})$？它适合什么激活？**
+<details><summary>参考答案</summary>
+前向保方差要 $n_{in}\mathrm{Var}(w)=1$，反向保梯度方差要 $n_{out}\mathrm{Var}(w)=1$，两者不能同时满足时取调和平均 $2/(n_{in}+n_{out})$（Glorot 2010 式 (12)）。推导假设激活在 0 附近是线性的、导数为 1，适合 tanh、softsign、线性层；对 ReLU 偏小一半（每层二阶矩 ×0.5）。
+</details>
+
+**4. PyTorch `nn.Linear` 默认怎么初始化？有什么问题？**
+<details><summary>参考答案</summary>
+权重 `kaiming_uniform_(a=√5)`，等价于 $U(-1/\sqrt{n_{in}}, 1/\sqrt{n_{in}})$，方差 $1/(3n_{in})$；bias 也是 $U(\pm1/\sqrt{n_{in}})$。对 ReLU 来说每层二阶矩乘 1/6，深层无归一化网络会梯度消失。有 BN/LN 和残差的现代网络对此不敏感，LLM 代码通常在 `_init_weights` 里统一改成 $\mathcal N(0,0.02)$。
+</details>
+
+**5. GPT-2 的残差缩放 $1/\sqrt N$ 是在解决什么问题？$N$ 是什么？**
+<details><summary>参考答案</summary>
+Pre-LN Transformer 的残差流是所有子层输出的累加，各子层输出近似独立时方差随层数线性增长。把写回残差流的投影（attention 输出投影、MLP 的下投影）乘 $1/\sqrt N$，每层只加 $1/N$ 的方差，总增长与深度无关。$N$ 是残差层数，每个 block 有两次残差相加，所以 $N=2\times n_{layer}$。原文见 GPT-2 §2.3。
+</details>
+
+**6. 残差连接为什么能缓解梯度消失？为什么 Pre-LN 模型最后还要一个 norm？**
+<details><summary>参考答案</summary>
+$\partial x_L/\partial x_l=\prod(I+\partial f_k/\partial x_k)$ 展开后总有单位阵这一项，梯度可以不经任何非线性直接传回去。Pre-LN 的残差流本身从不被归一化，范数随深度增长（本章 MLP 实验约按 $\sqrt l$，MiniMind 官方尺寸初始化时接近线性），直接送进 lm_head 会让 logits 尺度依赖于深度，所以最后一个 block 之后要再加 final norm（GPT-2 的「additional layer normalization」、MiniMind 的 `model.norm`）。
+</details>
+
+**7. inverted dropout 为什么训练时除以 $(1-p)$？推理时要做什么？**
+<details><summary>参考答案</summary>
+保留概率 $1-p$，除以 $1-p$ 后 $\mathbb E[y]=x$，下一层看到的尺度在训练和推理时一致，推理时 dropout 直接是恒等，不用改权重（原始论文是测试时把权重乘保留概率，等价但麻烦）。注意方差增大 $p/(1-p)$ 倍。推理时必须 `model.eval()`，否则仍在随机置零，结果有噪声且不可复现。
+</details>
+
+**8. 为什么大模型预训练通常不用 dropout，而微调会用？**
+<details><summary>参考答案</summary>
+预训练数据量极大、通常只过约 1 个 epoch（LLaMA 表 1），每个 batch 都是新数据，基本不存在过拟合，dropout 只会增加梯度噪声、拖慢收敛、浪费算力。PaLM §5 明确写了预训练不用 dropout、微调多数情况用 0.1。微调/SFT 数据少、常训多个 epoch，过拟合是真问题；LoRA 用 lora_dropout（QLoRA 附录 B.2：≤13B 用 0.1，33B/65B 用 0.05）。
+</details>
+
+**9. 你刚写完一个模型准备开训，怎么判断初始化是否正常？**
+<details><summary>参考答案</summary>
+(1) 初始 loss 应该 ≈ ln(vocab)（分类任务 ≈ ln(类别数)），明显更大说明 logits 尺度太大（比如共享 embedding 用了 N(0,1)），明显更小说明有数据泄漏；(2) 用 forward hook 打印每层激活/残差流范数，不应有数量级跳变；(3) 第一次 backward 后打印每层梯度范数，浅层和深层不应差几个数量级；(4) 检查 `_init_weights` 是否覆盖到了所有自定义模块、共享权重是否被二次初始化成错误的值。
+</details>
+
+**10. tied embeddings 会给初始化带来什么问题？PaLM 是怎么处理的？**
+<details><summary>参考答案</summary>
+同一个矩阵既是输入 embedding（决定残差流初始尺度）又是输出投影（logits $=hE^\top$，std ≈ $\sigma_E\sqrt d$）。用 nn.Embedding 默认的 N(0,1) 会让 logits std 达到 $\sqrt d$（768 维约 28），初始 loss 远大于 ln V。GPT 系列 / MiniMind 用 std 0.02；PaLM 用 N(0,1) 初始化共享 embedding，同时把 softmax 前的 logits 乘 $1/\sqrt n$。
+</details>
+
+**11. muP 解决什么问题？**
+<details><summary>参考答案</summary>
+标准参数化下模型变宽后最优学习率等超参会漂移，在小模型上调好的超参不能直接用在大模型上。muP（Tensor Programs V, arXiv 2203.03466）按宽度重新规定初始化方差、每层学习率和输出乘子，使很多最优超参在模型变大时保持稳定，于是可以在小模型上调参再零样本迁移（muTransfer）：论文从 40M 模型迁移的超参超过了已发表的 6.7B GPT-3 结果，调参成本约为预训练的 7%。
+</details>
+
+**12. tanh 网络用 gain 5/3 和 gain 1 各有什么表现？说明了什么？**
+<details><summary>参考答案</summary>
+本章 50 层 tanh MLP 实验：gain 1（Xavier）前向 RMS 从 0.63 缓慢降到约 0.1、梯度传回第 1 层约 0.18，两个方向都温和衰减；gain 5/3 前向稳定在 0.65，但梯度往回放大约 90 倍。说明「前向方差稳定」不等于「反向稳定」，tanh 这种非线性的有效增益和输入尺度有关，gain 只是合理默认值；有归一化和残差的网络对这个不敏感。
+</details>
+
+### 延伸阅读（都核对过）
+
+- Glorot & Bengio 2010, *Understanding the difficulty of training deep feedforward neural networks*, AISTATS（PMLR v9，无 arXiv）——Xavier 初始化，§4.2.1 式 (12)、(16)。
+- He et al. 2015, *Delving Deep into Rectifiers*, arXiv 1502.01852 —— Kaiming 初始化（§2.2 式 (10)、(14)）与 PReLU。
+- Radford et al. 2018, *Improving Language Understanding by Generative Pre-Training*（GPT-1，OpenAI 技术报告）—— $\mathcal N(0,0.02)$、dropout 0.1（§4.1）。
+- Radford et al. 2019, *Language Models are Unsupervised Multitask Learners*（GPT-2，OpenAI 技术报告）—— §2.3 残差缩放 $1/\sqrt N$ 与 final LayerNorm。
+- Hinton et al. 2012, *Improving neural networks by preventing co-adaptation of feature detectors*, arXiv 1207.0580 —— Dropout。
+- Wang et al. 2022, *DeepNet: Scaling Transformers to 1,000 Layers*, arXiv 2203.00555 —— DeepNorm。
+- Yang et al. 2022, *Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer*, arXiv 2203.03466 —— muP / muTransfer。
+- Press & Wolf 2016, *Using the Output Embedding to Improve Language Models*, arXiv 1608.05859 —— 权重共享。
+- Chowdhery et al. 2022, *PaLM: Scaling Language Modeling with Pathways*, arXiv 2204.02311 —— §5 初始化、共享 embedding、预训练不用 dropout。
+- Touvron et al. 2023, *LLaMA: Open and Efficient Foundation Language Models*, arXiv 2302.13971 —— 表 1 各数据源的 epoch 数。
+- Dettmers et al. 2023, *QLoRA: Efficient Finetuning of Quantized LLMs*, arXiv 2305.14314 —— 附录 A.1、B.2 的 LoRA dropout。
+
+下一章（05 优化器与学习率调度）讲初始化之后的事：每一步怎么更新这些权重、学习率怎么排。
+
+##CODE
+print(f"整本 notebook 运行时间：{time.time() - T0:.0f}s")

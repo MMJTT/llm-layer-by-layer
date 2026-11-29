@@ -1,0 +1,33 @@
+{
+ "title": "DPO 直接偏好优化动画",
+ "h1": "DPO：一对回答怎样变成一个 loss",
+ "kicker": "大模型原理动画 · 7 / 后训练",
+ "lede": "用第 5 章的加法偏好对「3+4=7」vs「3+4=8」，从逐 token 的 log 概率一路算到 −log σ(β·h)，再看它从 RLHF 目标推出来的过程和最常见的崩法。",
+ "legend": [
+  [
+   "chosen 好回答",
+   "var(--v)"
+  ],
+  [
+   "rejected 差回答",
+   "var(--k)"
+  ],
+  [
+   "π_θ 训练中的策略",
+   "var(--q)"
+  ],
+  [
+   "π_ref 冻结参考",
+   "var(--x)"
+  ],
+  [
+   "对数比 / margin",
+   "var(--o)"
+  ],
+  [
+   "loss / 梯度权重",
+   "var(--s)"
+  ]
+ ],
+ "foot": "<p>对应教程：<b>minimind-tutorial / 05_DPO直接偏好优化.ipynb</b>（DPODataset、logits_to_log_probs、dpo_loss、train_dpo.py 的训练循环，以及离线 vs on-policy、学习率实验）。代码片段与超参（β = 0.15、lr = 4e-8）来自该 notebook 引用的 MiniMind 官方源码。</p><p>token 序列是 MiniTokenizer 的真实切分；每个 token 的 log 概率和「训练后」的数值是为了演示编的玩具数字，正确率（66% → 68% / 84% / 33% / 2%）是 notebook 的实测结果。方向键 ← → 翻页，空格播放。</p>"
+}

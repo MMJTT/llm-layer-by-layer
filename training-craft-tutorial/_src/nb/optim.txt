@@ -1,0 +1,1290 @@
+##MD
+# 第 05 章：优化器与学习率调度
+
+> 「基础件」段的最后一章。前 4 章讲了网络里的零件（归一化、池化、激活、初始化），这一章讲**让零件动起来的那只手**：每一步参数往哪走、走多远。读完这一章，你在第二段（调参与 Debug）看到「lr 太大」「β2 改 0.95」「warmup 不够」「weight decay 打到了 norm 上」这些说法时，脑子里应该能直接出现一张等高线图。
+
+**本章目标**
+
+1. 在一张病态二维损失的等高线上，**亲眼看到**梯度下降为什么之字形、学习率的上限 $2/\lambda_{\max}$ 从哪来，动量为什么能「抄近路」，Adam 为什么不再之字形。
+2. 手写 SGD / Momentum / Nesterov / AdaGrad / RMSProp / Adam / AdamW / Lion / Muon，逐步和 `torch.optim` 的官方实现对上（Lion 没有官方实现，只核对公式）。
+3. 说清楚 Adam 的三个细节：**bias correction** 修的是什么、**ε** 什么时候起作用、**β2 = 0.95** 为什么在 LLM 里比 0.999 常用。
+4. 推导并数值演示「Adam + L2 正则 ≠ AdamW」，写出 LLM 训练里标准的 `param_groups` 分组函数（哪些参数不做 weight decay）。
+5. 把 constant / step / linear / cosine / warmup+cosine（MiniMind 的 `get_lr`）/ WSD 画在一张图上；用玩具 MiniMind 预训练比较「不 warmup 的大学习率」「warmup + cosine」「constant」「WSD」。
+
+**前置知识**
+
+- `minimind-tutorial/00_环境_PyTorch基础_Tokenizer.ipynb` 的 **0.5 节「优化器、学习率调度、梯度裁剪」**（AdamW 一句话、`clip_grad_norm_`、梯度累积）和 **0.7 节训练循环骨架**。本章不重讲梯度裁剪和梯度累积。
+- `distributed-inference-tutorial/01_显存估算_混合精度_梯度累积与检查点.ipynb` 的 **1.1 节「AdamW 为什么要 2 份状态」「混合精度 + AdamW = 每参数 16 字节」**：本章第 7 节的显存表直接引用那里的账。
+- `minimind-tutorial/02_预训练.ipynb` 的 **2.4 节参数表**（官方 `train_pretrain.py` 默认 `learning_rate 5e-4`、`warmup_ratio 0.0`、`grad_clip 1.0`）。
+- 本套教程第 01 章（归一化）里 Pre-LN / Post-LN 的讨论：第 6 节讲 warmup 时会用到。
+
+| 节 | 内容 | 对照 / 验证 |
+|---|---|---|
+| 1 | 梯度下降的几何：病态二次函数、学习率上限、条件数 | 实测收敛步数 = 理论 |
+| 2 | SGD、Momentum（重球）、Nesterov；动量 = 梯度的指数滑动平均 | 手写 = `torch.optim.SGD` |
+| 3 | AdaGrad → RMSProp → Adam；bias correction、ε；**动画** | 手写 = `torch.optim.Adagrad / RMSprop / Adam` |
+| 4 | AdamW：L2 ≠ 解耦 weight decay；`param_groups` 分组 | 手写 = `torch.optim.AdamW`；两个数值演示 |
+| 5 | 超参：β1、β2（0.999 vs 0.95）、真实模型的 AdamW 配置 | Llama 2、DeepSeek-V3 原文 |
+| 6 | 学习率调度：一张图看全；为什么要 warmup；玩具 MiniMind 实验 | `mm_lite.get_lr` |
+| 7 | 新优化器：Lion、Muon（Kimi 的 MuonClip）；优化器状态显存 | 手写 = `torch.optim.Muon` |
+| 8 | 真实训练里怎么做（8×H20 跑 MiniMind 时看什么、改什么） | 【需要 GPU，本次未运行】 |
+| 9 | 练习 | `exercise()` |
+| 10 | 本章要点、面试题、延伸阅读 | |
+
+**符号约定**
+
+```text
+θ_t        参数（第 t 步更新之后）；θ_0 是初始值
+g_t        第 t 步的（小批量）梯度 ∇L(θ_{t-1})，形状和 θ 一样
+η, lr      学习率（step size）；η_t 是调度后第 t 步的学习率
+μ          SGD 的动量系数（PyTorch 参数名 momentum）；b_t 是动量 buffer
+m_t, v_t   Adam 的一阶矩 / 二阶矩估计（形状和 θ 一样）；m̂_t, v̂_t 是做了 bias correction 的版本
+β1, β2     m、v 的指数衰减率；ε 防止除零的小常数
+λ          weight decay 系数（PyTorch 参数名 weight_decay）
+κ          条件数 = 最大曲率 / 最小曲率（λ_max / λ_min）
+```
+
+所有「逐坐标」运算（平方、开方、除法）都是 element-wise 的：Adam 对每个参数标量各自算一个步长。
+
+##CODE
+import sys, os; sys.path.insert(0, ".")
+import math, time
+import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt
+from tc_utils import setup_plot, check, exercise, show_anim
+setup_plot()
+torch.set_num_threads(1)               # 这台机器上还有别的章节在跑，只用 1 个线程
+torch.manual_seed(0); np.random.seed(0)
+T0 = time.time()                       # 记录整本 notebook 的运行时间
+print("torch", torch.__version__)
+
+##MD
+---
+## 1 梯度下降的几何
+
+### 1.1 一个病态的二次函数
+
+先忘掉神经网络，看最简单的损失：
+
+$$f(x, y)=\tfrac12\left(\lambda_1 x^2+\lambda_2 y^2\right),\qquad \lambda_1=1,\ \lambda_2=25 .$$
+
+它的等高线是**扁椭圆**：$y$ 方向的曲率是 $x$ 方向的 25 倍（条件数 $\kappa=25$）。深度网络的损失在局部也像这样——Hessian 的特征值跨好几个数量级（不同层、不同方向的曲率差很多），这就是「病态」（ill-conditioned）。
+
+梯度下降 $\theta_t=\theta_{t-1}-\eta\nabla f(\theta_{t-1})$ 在这个函数上可以**逐方向**写出解析解：梯度是 $(\lambda_1x,\ \lambda_2y)$，所以
+
+$$x_t=(1-\eta\lambda_1)\,x_{t-1},\qquad y_t=(1-\eta\lambda_2)\,y_{t-1}.$$
+
+每个方向各自乘一个**收缩因子** $|1-\eta\lambda_i|$，三件事立刻就清楚了：
+
+- **稳定的条件**：所有 $|1-\eta\lambda_i|<1$，即 $\eta<2/\lambda_{\max}=2/25=0.08$。学习率的上限由**最陡的方向**决定。
+- **之字形**：$\eta>1/\lambda_2=0.04$ 时 $1-\eta\lambda_2<0$，$y$ 每步变号——在陡的方向上来回跳。
+- **最慢的方向拖后腿**：$\eta$ 被陡方向限制住以后，平缓方向的收缩因子 $1-\eta\lambda_1$ 接近 1，要走很多步。最好的固定学习率是 $\eta^*=2/(\lambda_{\min}+\lambda_{\max})$，此时两个方向的因子都是 $\frac{\kappa-1}{\kappa+1}$（经典结论，见任何一本凸优化教材，如 Nesterov《Introductory Lectures on Convex Optimization》§2.1）。
+
+下面在同一个起点 $(-8, 2.5)$ 上跑三个学习率：0.01（太小）、0.07（接近最优的 $2/26\approx0.077$）、0.081（刚过上限 0.08）。
+
+##CODE
+LAM = torch.tensor([1.0, 25.0])                     # 两个方向的曲率 λ1, λ2（Hessian 的特征值）
+P0 = torch.tensor([-8.0, 2.5])                      # 统一的起点（动画里也用这个）
+def f_quad(p):  return 0.5 * (LAM * p ** 2).sum(-1) # f(x,y) = ½(x² + 25y²)，支持 [..., 2] 批量求值
+def g_quad(p):  return LAM * p                      # 解析梯度 (x, 25y)
+
+def run_gd(lr, n=60, p0=P0):
+    """最朴素的梯度下降：θ ← θ − lr·∇f(θ)，返回 [n+1, 2] 的轨迹"""
+    p, path = p0.clone(), [p0.clone()]
+    for _ in range(n):
+        p = p - lr * g_quad(p)
+        path.append(p.clone())
+    return torch.stack(path)
+
+def contour(ax, f, xr, yr, levels, n=200):
+    """画等高线：f 吃 [..., 2] 的张量"""
+    xs, ys = torch.linspace(*xr, n), torch.linspace(*yr, n)
+    X, Y = torch.meshgrid(xs, ys, indexing="xy")
+    Z = f(torch.stack([X, Y], -1))
+    ax.contour(X.numpy(), Y.numpy(), Z.numpy(), levels=levels, colors="#b8bccb", linewidths=0.8)
+    ax.plot(0, 0, marker="*", ms=12, color="#b7791f", zorder=5) if f is f_quad else None
+    ax.set_xlim(*xr); ax.set_ylim(*yr)
+
+LRS = [(0.01, "太小 η=0.01", "#5d5a66"), (0.07, "合适 η=0.07", "#1d2bd8"), (0.081, "太大 η=0.081（> 2/λ_max = 0.08）", "#d9480f")]
+paths = {lr: run_gd(lr) for lr, _, _ in LRS}
+lv = [0.5 * v for v in [0.05, 0.3, 1, 3, 8, 16, 32, 64, 110, 170]]
+
+fig, axes = plt.subplots(1, 4, figsize=(16, 3.7), gridspec_kw=dict(width_ratios=[1, 1, 1, 1.05]))
+for ax, (lr, name, c) in zip(axes[:3], LRS):
+    P = paths[lr][:31].numpy()
+    contour(ax, f_quad, (-9, 2), (-4, 4), lv)
+    ax.plot(P[:, 0], P[:, 1], "-o", ms=3, lw=1.2, color=c)
+    ax.set_title(name + "，前 30 步", fontsize=11); ax.set_xlabel("x（平缓方向，λ₁=1）")
+    r1, r2 = abs(1 - lr * 1), abs(1 - lr * 25)
+    ax.text(0.02, 0.03, f"收缩因子 |1−ηλ₁|={r1:.2f}\n           |1−ηλ₂|={r2:.2f}", transform=ax.transAxes, fontsize=9,
+            bbox=dict(fc="white", ec="#ddd", alpha=.9))
+axes[0].set_ylabel("y（陡峭方向，λ₂=25）")
+axes[1].annotate("y 每步变号：之字形", xy=paths[0.07][1].numpy(), xytext=(-6.5, -3.4), fontsize=9,
+                 arrowprops=dict(arrowstyle="->", color="#1d2bd8"))
+axes[2].annotate("振幅越来越大：发散", xy=paths[0.081][30].numpy(), xytext=(-8.5, 3.3), fontsize=9,
+                 arrowprops=dict(arrowstyle="->", color="#d9480f"))
+for lr, name, c in LRS:
+    axes[3].semilogy([f_quad(p).item() for p in paths[lr]], color=c, label=name.split("（")[0])
+axes[3].set_xlabel("步数 t"); axes[3].set_ylabel("f(θ_t)（对数轴）"); axes[3].set_title("损失随步数")
+axes[3].legend(fontsize=9); axes[3].grid(alpha=.3)
+plt.tight_layout(); plt.show()
+for lr, name, _ in LRS:
+    F_ = [f_quad(p).item() for p in paths[lr]]
+    print(f"{name:34s} f(θ_0)={F_[0]:.2f}  f(θ_30)={F_[30]:.3e}  f(θ_60)={F_[60]:.3e}")
+
+##MD
+**怎么读：**
+
+- **η = 0.01**：$y$ 方向因子 0.75，几步就压平了；但 $x$ 方向因子 0.99，60 步后 $f$ 还有 9.6，几乎没动。**学习率太小 = 平缓方向走不动**。
+- **η = 0.07**：$y$ 方向因子 $|1-1.75|=0.75$，但符号为负，所以轨迹在 $y$ 方向**每步翻到另一侧**（之字形），幅度按 0.75 衰减；$x$ 方向因子 0.93，60 步后 $f\approx 5\times10^{-3}$。
+- **η = 0.081**：只超了上限 0.08 一点点，$y$ 方向因子 1.025 > 1，之字形的振幅每步放大 2.5%，30 步后 $f$ 已经 343，越跑越大。**真实训练里的「loss 突然飙升然后 NaN」很多就是这个机制**：某个方向的曲率变大（或学习率调大）越过了 $2/\lambda_{\max}$。
+
+面试时怎么说：「学习率的上限由损失最陡方向的曲率决定（$\eta<2/\lambda_{\max}$），收敛速度由最平缓方向决定；两者的比值是条件数。条件数大，固定学习率的梯度下降必然又慢又之字形。」
+
+### 1.2 条件数决定收敛步数
+
+把 $\lambda_2$ 从 1 调到 1000（$\kappa$ 从 1 到 1000），每个 $\kappa$ 都用最优学习率 $\eta^*=2/(1+\kappa)$，数一数要多少步才能把 $f$ 降到初值的 $10^{-6}$，和理论值 $\lceil \log(10^{-6})/(2\log\frac{\kappa-1}{\kappa+1})\rceil$ 对比（$f$ 是二次的，所以要平方一次因子）。
+
+##CODE
+def steps_to_tol(lam2, tol=1e-6, max_steps=200000):
+    lam = torch.tensor([1.0, lam2], dtype=torch.float64)
+    p = torch.tensor([1.0, 1.0], dtype=torch.float64); lr = 2 / (1 + lam2)
+    f0 = 0.5 * (lam * p * p).sum()
+    for t in range(1, max_steps + 1):
+        p = p - lr * lam * p
+        if 0.5 * (lam * p * p).sum() < tol * f0: return t
+    return max_steps
+
+kappas = [2, 5, 10, 25, 50, 100, 300, 1000]
+meas = [steps_to_tol(k) for k in kappas]
+theory = [math.ceil(math.log(1e-6) / (2 * math.log((k - 1) / (k + 1)))) for k in kappas]
+fig, ax = plt.subplots(figsize=(6.6, 3.6))
+ax.loglog(kappas, meas, "o-", label="实测（最优固定学习率 η*=2/(1+κ)）")
+ax.loglog(kappas, theory, "x--", label="理论 log(1e-6) / (2·log((κ−1)/(κ+1)))")
+ax.loglog(kappas, [3.45 * k for k in kappas], ":", c="gray", label="≈ 3.45·κ（大 κ 时的线性近似）")
+ax.set_xlabel("条件数 κ = λ_max / λ_min"); ax.set_ylabel("把 f 降到 1e-6 倍需要的步数")
+ax.set_title("梯度下降的步数 ∝ 条件数"); ax.legend(fontsize=9); ax.grid(alpha=.3, which="both")
+plt.tight_layout(); plt.show()
+for k, a, b in zip(kappas, meas, theory): print(f"κ={k:5d}  实测 {a:6d} 步  理论 {b:6d} 步")
+
+##MD
+**怎么读：** 实测和理论逐个吻合；$\kappa$ 大时步数 $\approx\frac{\ln 10^{6}}{4}\kappa\approx3.45\kappa$，**和条件数成正比**。$\kappa=1000$ 要 3454 步，$\kappa=10$ 只要 35 步。
+
+这就是本章所有「花哨」优化器的动机：
+
+| 思路 | 代表 | 本章 |
+|---|---|---|
+| 在平缓方向上**积累速度**，在陡方向上**相互抵消** | Momentum / Nesterov | 第 2 节 |
+| 给**每个坐标**单独一个步长，把各方向的尺度拉平（对角预条件） | AdaGrad / RMSProp / Adam | 第 3 节 |
+| 对**整个权重矩阵**做预条件（把更新的奇异值拉平） | Muon、Shampoo | 第 7 节 |
+| 训练过程中**改变步长**（先小后大再小） | warmup、cosine、WSD | 第 6 节 |
+
+---
+## 2 SGD、Momentum（重球）、Nesterov
+
+### 2.1 公式
+
+**SGD**：$\theta_t=\theta_{t-1}-\eta g_t$。在大模型里「SGD」通常指小批量梯度下降，梯度带噪声。
+
+**Momentum（Polyak 1964 的重球法）**：给参数一个「速度」。PyTorch 的写法（`torch.optim.SGD` 文档的 note；dampening=0）：
+
+$$b_t=\mu\,b_{t-1}+g_t,\qquad \theta_t=\theta_{t-1}-\eta\,b_t,\qquad b_1=g_1 .$$
+
+注意两个 PyTorch 特有的细节（本机 `torch.optim.SGD.__doc__` 和源码确认）：**第一步 buffer 直接等于梯度**（不是从 0 开始）；学习率乘在外面（Sutskever et al. 2013 的写法是 $v_t=\mu v_{t-1}+\eta g_t$，把 lr 放在里面，**改学习率时两者行为不同**）。
+
+**Nesterov**：先按惯性「往前看一步」再算梯度。PyTorch 实现成一个等价的、不需要在别处求梯度的形式：
+
+$$b_t=\mu\,b_{t-1}+g_t,\qquad \theta_t=\theta_{t-1}-\eta\,(g_t+\mu\,b_t).$$
+
+直觉：重球法的更新是「当前速度」；Nesterov 的更新是「下一步的速度」的估计，在要冲过头时更早刹车。
+
+### 2.2 手写，并和 `torch.optim.SGD` 逐步对上
+
+先写一个通用的对拍工具：同一组初始参数、同一份数据（一个 6→4 的线性回归），分别交给手写版和官方版跑 25 步，比较最终参数。后面所有优化器都用它。
+
+##CODE
+torch.manual_seed(0)
+Xd, Yd = torch.randn(64, 6), torch.randn(64, 4)          # 一个小线性回归问题，所有对拍共用
+
+def make_params():
+    torch.manual_seed(1)
+    return [torch.randn(6, 4, requires_grad=True), torch.zeros(4, requires_grad=True)]   # W（矩阵）、b（向量）
+
+def loss_lr(ps):
+    W, b = ps
+    return ((Xd @ W + b - Yd) ** 2).mean()
+
+def compare(mine, ref, name, steps=25, params_fn=make_params, loss_fn=loss_lr):
+    """mine / ref：输入参数列表、返回优化器的函数。两边各跑 steps 步，逐个参数 check。"""
+    pa, pb = params_fn(), params_fn()
+    oa, ob = mine(pa), ref(pb)
+    for _ in range(steps):
+        for ps, o in ((pa, oa), (pb, ob)):
+            for p in ps: p.grad = None
+            loss_fn(ps).backward()
+            o.step()
+    for i, (a, b) in enumerate(zip(pa, pb)):
+        check(f"{name} 参数{i}（{steps} 步后）", a, b)
+
+class MySGD:
+    """手写 SGD / Momentum / Nesterov，公式与 torch.optim.SGD 相同（dampening=0、weight_decay=0）。"""
+    def __init__(self, params, lr, momentum=0.0, nesterov=False):
+        self.params, self.lr, self.mu, self.nesterov = list(params), lr, momentum, nesterov
+        self.buf = [None] * len(self.params)              # 动量 buffer b，每个参数一份（= 1 份优化器状态）
+    @torch.no_grad()
+    def step(self):
+        for i, p in enumerate(self.params):
+            g = p.grad
+            if self.mu != 0:
+                if self.buf[i] is None: self.buf[i] = g.clone()       # PyTorch：第一步 b_1 = g_1
+                else: self.buf[i].mul_(self.mu).add_(g)               # b_t = μ b_{t-1} + g_t
+                g = g + self.mu * self.buf[i] if self.nesterov else self.buf[i]   # Nesterov：g_t + μ b_t
+            p.add_(g, alpha=-self.lr)                                 # θ ← θ − η · (更新方向)
+
+compare(lambda ps: MySGD(ps, 0.05), lambda ps: torch.optim.SGD(ps, 0.05), "SGD")
+compare(lambda ps: MySGD(ps, 0.05, 0.9), lambda ps: torch.optim.SGD(ps, 0.05, momentum=0.9), "Momentum μ=0.9")
+compare(lambda ps: MySGD(ps, 0.05, 0.9, True), lambda ps: torch.optim.SGD(ps, 0.05, momentum=0.9, nesterov=True), "Nesterov μ=0.9")
+
+##MD
+### 2.3 在等高线上比较
+
+同一个起点、同一个学习率 $\eta=0.01$（第 1 节里「太小」的那个），加上 $\mu=0.9$ 的动量。
+
+##CODE
+def run2d(make_opt, f, p0, n):
+    """用任意优化器在二维函数 f 上跑 n 步，返回 [n+1, 2] 轨迹。"""
+    p = p0.clone().requires_grad_(True)
+    opt, path = make_opt([p]), [p0.clone()]
+    for _ in range(n):
+        p.grad = None
+        f(p).backward()
+        opt.step()
+        path.append(p.detach().clone())
+    return torch.stack(path)
+
+N2 = 80
+runs2 = {
+    "GD η=0.01":                 (run2d(lambda q: MySGD(q, 0.01), f_quad, P0, N2), "#5d5a66"),
+    "Momentum η=0.01, μ=0.9":    (run2d(lambda q: MySGD(q, 0.01, 0.9), f_quad, P0, N2), "#d9480f"),
+    "Nesterov η=0.01, μ=0.9":    (run2d(lambda q: MySGD(q, 0.01, 0.9, True), f_quad, P0, N2), "#0b8a64"),
+    "GD η=0.07（1.1 节的最好）": (run2d(lambda q: MySGD(q, 0.07), f_quad, P0, N2), "#1d2bd8"),
+}
+fig, ax = plt.subplots(1, 2, figsize=(14, 4.2), gridspec_kw=dict(width_ratios=[1.35, 1]))
+contour(ax[0], f_quad, (-9, 2), (-4, 4), lv)
+for name, (P, c) in runs2.items():
+    if "0.07" in name: continue
+    ax[0].plot(P[:41, 0], P[:41, 1], "-o", ms=2.6, lw=1.2, color=c, label=name)
+pm = runs2["Momentum η=0.01, μ=0.9"][0]
+k_over = int(torch.argmax(pm[:, 0]).item())
+ax[0].annotate(f"冲过头：x 最大到 {pm[k_over, 0]:.2f}（第 {k_over} 步）", xy=pm[k_over].numpy(), xytext=(-3.2, 3.2), fontsize=9,
+               arrowprops=dict(arrowstyle="->", color="#d9480f"))
+ax[0].set_title("前 40 步的轨迹（起点 (−8, 2.5)）"); ax[0].legend(fontsize=9, loc="lower left"); ax[0].set_xlabel("x"); ax[0].set_ylabel("y")
+for name, (P, c) in runs2.items():
+    ax[1].semilogy([f_quad(p).item() for p in P], color=c, label=name, ls="--" if "0.07" in name else "-")
+ax[1].set_xlabel("步数 t"); ax[1].set_ylabel("f（对数轴）"); ax[1].set_title("损失"); ax[1].legend(fontsize=9); ax[1].grid(alpha=.3)
+plt.tight_layout(); plt.show()
+for name, (P, _) in runs2.items():
+    print(f"{name:28s} f(θ_40)={f_quad(P[40]).item():.3e}   f(θ_80)={f_quad(P[80]).item():.3e}")
+
+##MD
+**怎么读：**
+
+- 同样是 $\eta=0.01$，GD 在 $x$ 方向几乎不动；加了 $\mu=0.9$ 的动量后，平缓方向上的梯度**每步同号、不断累加**，速度变大（稳态时有效学习率是 $\eta/(1-\mu)=0.1$），很快冲到原点附近。
+- 代价是**冲过头**：重球带着惯性越过原点，$x$ 变成正的再折回来（图上标出的点），所以 Momentum 的损失曲线是一起一伏的。
+- Nesterov 提前刹车，过冲小，80 步后的损失比重球低约 5 倍（打印：$3.9\times10^{-3}$ vs $2.0\times10^{-2}$）。
+- 公平地说：在这个二次函数上，「把 GD 的学习率调到最好的 0.07」80 步后损失 $2.9\times10^{-4}$，反而比 $\eta=0.01$ 的动量还低。动量的价值在于**同一个小学习率下把平缓方向加速 $1/(1-\mu)$ 倍**；真实网络里学习率被最陡的方向卡住、不能随便调大，这时动量就是在不加大 $\eta$ 的前提下提速的办法。
+
+### 2.4 动量 = 梯度的指数滑动平均
+
+把 $b_t=\mu b_{t-1}+g_t$ 展开：$b_t=\sum_{k=0}^{t-1}\mu^k g_{t-k}$。乘上 $(1-\mu)$ 就是一个**指数滑动平均（EMA）**，权重 $\mu^k$ 按指数衰减，「记忆长度」约 $1/(1-\mu)$ 步（$\mu=0.9$ 约 10 步）。
+
+EMA 对两个方向的作用正好相反：
+
+- 陡方向 $y$ 上梯度**正负交替**（之字形），平均下来**互相抵消**；
+- 平缓方向 $x$ 上梯度**一直同号**，平均下来**保留**，而 $b$ 本身是 $(1-\mu)$ 倍 EMA 的 $1/(1-\mu)$ 倍，所以被放大了。
+
+用上面 Momentum 那条轨迹的真实梯度画出来：
+
+##CODE
+# 重新跑一遍 Momentum，把每步的 g 和 buffer b 记下来
+p = P0.clone().requires_grad_(True); opt = MySGD([p], 0.01, 0.9)
+G, B = [], []
+for t in range(40):
+    p.grad = None; f_quad(p).backward(); opt.step()
+    G.append(p.grad.clone()); B.append(opt.buf[0].clone())
+G, B = torch.stack(G), torch.stack(B)
+mu = 0.9
+fig, ax = plt.subplots(1, 3, figsize=(16, 3.6))
+for k, (nm, c) in enumerate([("x（平缓）", "#1d2bd8"), ("y（陡峭）", "#d9480f")]):
+    ax[k].plot(G[:, k], "o-", ms=3, color="#b8bccb", label="梯度 g_t")
+    ax[k].plot((1 - mu) * B[:, k], "o-", ms=3, color=c, label="(1−μ)·b_t（EMA）")
+    ax[k].axhline(0, c="k", lw=.6); ax[k].set_xlabel("步数 t"); ax[k].set_title(f"{nm} 方向"); ax[k].legend(fontsize=9); ax[k].grid(alpha=.3)
+ax[1].annotate("g_y 正负交替，EMA 把它压小", xy=(6, (1 - mu) * B[6, 1].item()), xytext=(12, 40), fontsize=9, arrowprops=dict(arrowstyle="->"))
+kk = np.arange(30)
+ax[2].bar(kk, mu ** kk, color="#d9480f", alpha=.8)
+ax[2].axvline(1 / (1 - mu), ls="--", c="k"); ax[2].text(1 / (1 - mu) + .5, .8, "1/(1−μ) = 10 步", fontsize=9)
+ax[2].set_xlabel("k（k 步以前的梯度）"); ax[2].set_ylabel("权重 μ^k"); ax[2].set_title("b_t = Σ μ^k g_{t−k} 的权重")
+plt.tight_layout(); plt.show()
+print(f"前 10 步：|g_y| 的平均 {G[:10,1].abs().mean():.2f}，|(1−μ)b_y| 的平均 {((1-mu)*B[:10,1]).abs().mean():.2f}")
+print(f"前 10 步：|g_x| 的平均 {G[:10,0].abs().mean():.2f}，|(1−μ)b_x| 的平均 {((1-mu)*B[:10,0]).abs().mean():.2f}")
+
+##MD
+**怎么读：** 左图：$x$ 方向的 EMA 跟着梯度慢慢变（同号，不抵消）；中图：$y$ 方向梯度正负交替，EMA 的幅度明显小于梯度本身（前 10 步平均幅度见打印）。右图：$\mu=0.9$ 时 10 步以前的梯度权重只剩 $0.9^{10}\approx0.35$。
+
+面试时怎么说：「动量是梯度的指数滑动平均：在梯度方向一致的维度上累积速度（有效学习率放大 $1/(1-\mu)$ 倍），在来回震荡的维度上互相抵消。代价是会过冲；Nesterov 用『下一步的速度』来更新，刹车更早。」
+
+---
+## 3 AdaGrad → RMSProp → Adam
+
+### 3.1 思路：给每个坐标一个自己的步长
+
+动量没有改变「所有坐标共用一个学习率」这件事。另一条路是**对角预条件**：如果某个坐标的梯度一直很大（陡方向），就给它小步长；一直很小（平缓方向），就给它大步长。用什么估计「梯度一直多大」？用梯度平方的累积：
+
+| 算法 | 二阶统计量 | 更新 | 出处 |
+|---|---|---|---|
+| AdaGrad | $s_t=s_{t-1}+g_t^2$（**累加**，只增不减） | $\theta_t=\theta_{t-1}-\eta\,g_t/(\sqrt{s_t}+\epsilon)$ | Duchi, Hazan & Singer, JMLR 2011 |
+| RMSProp | $v_t=\alpha v_{t-1}+(1-\alpha)g_t^2$（**EMA**，会遗忘） | $\theta_t=\theta_{t-1}-\eta\,g_t/(\sqrt{v_t}+\epsilon)$ | Hinton，Coursera 课程第 6 讲讲义（未正式发表） |
+| Adam | $m_t$：$g_t$ 的 EMA；$v_t$：$g_t^2$ 的 EMA；**再做 bias correction** | $\theta_t=\theta_{t-1}-\eta\,\hat m_t/(\sqrt{\hat v_t}+\epsilon)$ | Kingma & Ba, arXiv 1412.6980, Algorithm 1 |
+
+AdaGrad 的 $s_t$ 只增不减，训练久了步长趋于 0（适合凸问题和稀疏特征，不适合长时间训练深度网络）；RMSProp 把累加换成 EMA，只记最近 $\sim1/(1-\alpha)$ 步；Adam = RMSProp 的分母 + 动量的分子 + bias correction。
+
+**Adam（arXiv 1412.6980 的 Algorithm 1，逐行）：**
+
+$$
+\begin{aligned}
+m_t&=\beta_1 m_{t-1}+(1-\beta_1)\,g_t &&\text{（一阶矩：梯度的 EMA）}\\
+v_t&=\beta_2 v_{t-1}+(1-\beta_2)\,g_t^2 &&\text{（二阶矩：梯度平方的 EMA）}\\
+\hat m_t&=m_t/(1-\beta_1^t),\quad \hat v_t=v_t/(1-\beta_2^t) &&\text{（bias correction）}\\
+\theta_t&=\theta_{t-1}-\alpha\,\hat m_t/(\sqrt{\hat v_t}+\epsilon)
+\end{aligned}
+$$
+
+$m_0=v_0=0$。论文给的默认值：$\alpha=0.001,\ \beta_1=0.9,\ \beta_2=0.999,\ \epsilon=10^{-8}$，PyTorch 的默认值和它一样（本机 `inspect.signature(torch.optim.Adam)` 确认）。
+
+**一个关键直觉**：$\hat m/\sqrt{\hat v}$ 是**无量纲**的——把梯度整体乘 100，分子分母一起乘 100，更新不变。所以 Adam 每个坐标每步大约走 $\alpha$ 那么远（$|\hat m/\sqrt{\hat v}|\le$ 约 1），**学习率直接就是「每步每个参数大约挪多少」**。这个直觉对理解 warmup（第 6 节）和 weight decay（第 4 节）都很重要。
+
+### 3.2 手写 AdaGrad、RMSProp、Adam，并和官方对上
+
+##CODE
+class MyAdagrad:
+    """s ← s + g²；θ ← θ − lr·g/(√s + ε)。与 torch.optim.Adagrad 默认一致（lr_decay=0, ε=1e-10）。"""
+    def __init__(self, params, lr=0.01, eps=1e-10):
+        self.params, self.lr, self.eps = list(params), lr, eps
+        self.s = [torch.zeros_like(p) for p in self.params]
+    @torch.no_grad()
+    def step(self):
+        for p, s in zip(self.params, self.s):
+            s.addcmul_(p.grad, p.grad)                                   # 累加梯度平方（只增不减）
+            p.addcdiv_(p.grad, s.sqrt().add_(self.eps), value=-self.lr)
+
+class MyRMSprop:
+    """v ← α v + (1−α) g²；θ ← θ − lr·g/(√v + ε)。与 torch.optim.RMSprop 默认一致（α=0.99, ε=1e-8, 无动量）。"""
+    def __init__(self, params, lr=0.01, alpha=0.99, eps=1e-8):
+        self.params, self.lr, self.alpha, self.eps = list(params), lr, alpha, eps
+        self.v = [torch.zeros_like(p) for p in self.params]
+    @torch.no_grad()
+    def step(self):
+        for p, v in zip(self.params, self.v):
+            v.mul_(self.alpha).addcmul_(p.grad, p.grad, value=1 - self.alpha)   # 梯度平方的 EMA（会遗忘）
+            p.addcdiv_(p.grad, v.sqrt().add_(self.eps), value=-self.lr)
+
+class MyAdam:
+    """Adam（arXiv 1412.6980 Algorithm 1）。weight_decay>0 时：
+       decoupled=False → Adam + L2（把 λθ 加进梯度，= torch.optim.Adam(weight_decay=λ)）
+       decoupled=True  → AdamW（直接 θ ← θ(1 − lr·λ)，= torch.optim.AdamW）
+       bias_correction=False 只用于第 3.3 节的对照实验。"""
+    def __init__(self, params, lr=1e-3, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.0, decoupled=False, bias_correction=True):
+        self.params, self.lr, self.betas, self.eps = list(params), lr, betas, eps
+        self.wd, self.decoupled, self.bc = weight_decay, decoupled, bias_correction
+        self.m = [torch.zeros_like(p) for p in self.params]     # 一阶矩（第 1 份状态）
+        self.v = [torch.zeros_like(p) for p in self.params]     # 二阶矩（第 2 份状态）
+        self.t = 0
+        self.last_update = None                                 # 记录最近一步的更新量，画图用
+    @torch.no_grad()
+    def step(self):
+        self.t += 1
+        b1, b2 = self.betas
+        ups = []
+        for p, m, v in zip(self.params, self.m, self.v):
+            g = p.grad
+            if self.wd and self.decoupled:
+                p.mul_(1 - self.lr * self.wd)                   # AdamW：衰减不经过 m、v，直接把参数往 0 拉
+            elif self.wd:
+                g = g + self.wd * p                             # Adam + L2：λθ 混进梯度，后面会被 √v 除掉
+            m.mul_(b1).add_(g, alpha=1 - b1)                    # m_t = β1 m + (1−β1) g
+            v.mul_(b2).addcmul_(g, g, value=1 - b2)             # v_t = β2 v + (1−β2) g²
+            if self.bc:
+                m_hat, v_hat = m / (1 - b1 ** self.t), v / (1 - b2 ** self.t)   # bias correction
+            else:
+                m_hat, v_hat = m, v
+            u = -self.lr * m_hat / (v_hat.sqrt() + self.eps)    # ε 加在开方之后（与论文、PyTorch 一致）
+            p.add_(u); ups.append(u)
+        self.last_update = ups
+
+compare(lambda ps: MyAdagrad(ps, 0.1), lambda ps: torch.optim.Adagrad(ps, 0.1), "AdaGrad")
+compare(lambda ps: MyRMSprop(ps, 0.01), lambda ps: torch.optim.RMSprop(ps, 0.01), "RMSProp")
+compare(lambda ps: MyAdam(ps, 0.05), lambda ps: torch.optim.Adam(ps, 0.05), "Adam")
+compare(lambda ps: MyAdam(ps, 0.05, (0.9, 0.95), 1e-5), lambda ps: torch.optim.Adam(ps, 0.05, betas=(0.9, 0.95), eps=1e-5), "Adam β2=0.95, ε=1e-5")
+
+##MD
+### 3.3 bias correction 修的是什么
+
+$m_0=v_0=0$，所以前几步的 EMA **被初值 0 拉向 0**：哪怕梯度恒为 $g$，$m_t=(1-\beta_1^t)g$、$v_t=(1-\beta_2^t)g^2$。论文第 3 节（「Initialization bias correction」）的做法就是除掉这个系数：$\hat m_t=m_t/(1-\beta_1^t)$ 恰好等于 $g$。
+
+两个矩的偏差速度不一样：$\beta_1=0.9$ 约 20 步就基本无偏，$\beta_2=0.999$ 要上千步。不修正的后果：
+
+- **两个都不修**：更新 $=\frac{(1-\beta_1^t)}{\sqrt{1-\beta_2^t}}$ 倍的 $\alpha$。第 1 步就是 $0.1/\sqrt{0.001}\approx3.2$ 倍，第 10 步左右最大约 6.5 倍——**前几百步的步长被放大好几倍**。论文第 5 节：不修正「leads to very large stepsizes and often divergence」。
+- **只修 $v$ 不修 $m$**：前十几步步长偏小（相当于自带一个很短的 warmup）。
+
+下面用手写的 `MyAdam` 在一个「梯度恒为 1」的参数上直接测：
+
+##CODE
+def effective_step(n, betas=(0.9, 0.999), bc=True, only_v=False):
+    """梯度恒为 1 时，每步 |Δθ| / lr（= 有效步长倍数）"""
+    p = torch.zeros(1, requires_grad=True)
+    opt = MyAdam([p], lr=1.0, betas=betas, bias_correction=bc)
+    out, ms, mhs = [], [], []
+    for t in range(1, n + 1):
+        p.grad = torch.ones(1)
+        if only_v:                                   # 手动模拟「只修 v、不修 m」
+            b1, b2 = betas
+            opt.m[0].mul_(b1).add_(1 - b1); opt.v[0].mul_(b2).add_(1 - b2)
+            out.append((opt.m[0] / (opt.v[0] / (1 - b2 ** t)).sqrt()).item())
+            continue
+        opt.step(); out.append(-opt.last_update[0].item())
+        ms.append(opt.m[0].item()); mhs.append((opt.m[0] / (1 - betas[0] ** t)).item())
+    return np.array(out), np.array(ms), np.array(mhs)
+
+N3 = 3000
+eff_bc, m_raw, m_hat = effective_step(N3)
+eff_no, _, _ = effective_step(N3, bc=False)
+eff_v, _, _ = effective_step(N3, only_v=True)
+fig, ax = plt.subplots(1, 2, figsize=(14, 3.9))
+t = np.arange(1, 31)
+ax[0].bar(t - 0.2, m_raw[:30], 0.4, color="#b8bccb", label="m_t（有偏）")
+ax[0].bar(t + 0.2, m_hat[:30], 0.4, color="#1d2bd8", label="m̂_t = m_t / (1−β1^t)")
+ax[0].axhline(1, ls="--", c="k", lw=.8); ax[0].text(22, 1.03, "真实梯度 g = 1", fontsize=9)
+ax[0].set_xlabel("步数 t"); ax[0].set_title("梯度恒为 1 时的一阶矩（β1 = 0.9）"); ax[0].legend(fontsize=9)
+tt = np.arange(1, N3 + 1)
+ax[1].semilogx(tt, eff_no, color="#d9480f", label="m、v 都不修正")
+ax[1].semilogx(tt, eff_v, color="#0b8a64", label="只修正 v")
+ax[1].semilogx(tt, eff_bc, color="#1d2bd8", lw=2.5, label="都修正（Adam）")
+kmax = int(np.argmax(eff_no))
+ax[1].annotate(f"最大 {eff_no[kmax]:.2f} 倍（第 {kmax+1} 步）", xy=(kmax + 1, eff_no[kmax]), xytext=(60, 5.6), fontsize=9,
+               arrowprops=dict(arrowstyle="->", color="#d9480f"))
+ax[1].set_xlabel("步数 t（对数轴）"); ax[1].set_ylabel("|Δθ| / lr"); ax[1].set_title("每步的有效步长（β1=0.9, β2=0.999）")
+ax[1].legend(fontsize=9); ax[1].grid(alpha=.3, which="both")
+plt.tight_layout(); plt.show()
+for s in [1, 10, 100, 1000, 3000]:
+    print(f"t={s:5d}  不修正 {eff_no[s-1]:.3f}   只修 v {eff_v[s-1]:.3f}   Adam {eff_bc[s-1]:.3f}")
+
+##MD
+**怎么读：** 左图：$m_t$ 第 1 步只有 0.1，第 10 步 0.65；修正后每步都正好是 1。右图（蓝线恒为 1）：**不修正**时第 1 步就 3.16 倍，第 10 步左右达到最大约 6.5 倍，第 1000 步还有 1.26 倍（因为 $1-0.999^{1000}\approx0.63$，$v$ 还没「热」起来）；**只修 $v$** 的绿线前几步小于 1、20 步后才接近 1。
+
+面试时怎么说：「$m,v$ 从 0 初始化，前期的 EMA 偏向 0；$v$ 用的 $\beta_2=0.999$ 记忆长达千步，偏差尤其严重。不修正的话分母偏小，早期步长被放大几倍，容易发散。bias correction 就是除以 $1-\beta^t$ 把这个系数抵消。」
+
+### 3.4 ε 什么时候起作用
+
+稳态时 $\hat v\approx g^2$，单步更新 $\approx\alpha\cdot\frac{|g|}{|g|+\epsilon}$：
+
+- $|g|\gg\epsilon$：$\approx\alpha$，ε 无关紧要；
+- $|g|\lesssim\epsilon$：$\approx\alpha|g|/\epsilon$，Adam **退化成学习率为 $\alpha/\epsilon$ 的 SGD**。
+
+所以 ε 不只是「防除零」，它决定了「多小的梯度算小」。Llama 2 用 $\epsilon=10^{-5}$（第 5 节表格），比默认的 $10^{-8}$ 大 1000 倍：梯度小于 $10^{-5}$ 量级的坐标就不会被放大到满步长。
+
+##CODE
+gs = np.logspace(-12, 0, 300)
+fig, ax = plt.subplots(figsize=(7.5, 3.6))
+for eps, c in [(1e-8, "#1d2bd8"), (1e-5, "#d9480f"), (1e-3, "#0b8a64")]:
+    ax.loglog(gs, gs / (gs + eps), color=c, label=f"ε = {eps:g}")
+    ax.axvline(eps, color=c, ls=":", lw=.8)
+ax.set_xlabel("梯度幅度 |g|（稳态 √v̂ ≈ |g|）"); ax.set_ylabel("每步更新 / lr = |g| / (|g| + ε)")
+ax.set_title("ε 决定「多小的梯度会被当成噪声」"); ax.legend(fontsize=9); ax.grid(alpha=.3, which="both")
+ax.text(1e-11, 0.4, "|g| ≪ ε：退化成 SGD\n（更新 ∝ |g|）", fontsize=9); ax.text(1e-3, 3e-4, "|g| ≫ ε：满步长", fontsize=9)
+plt.tight_layout(); plt.show()
+
+##MD
+### 3.5 逐坐标自适应：Adam 第一步就是 sign 下降
+
+把 $t=1$ 代进 Algorithm 1：$\hat m_1=g_1$，$\hat v_1=g_1^2$，更新 $=-\alpha\,g_1/(|g_1|+\epsilon)\approx-\alpha\,\mathrm{sign}(g_1)$。**第一步每个坐标都挪 $\alpha$，不管梯度是 0.001 还是 1000**。之后只要梯度方向稳定，$|\hat m/\sqrt{\hat v}|$ 就接近 1。
+
+在病态二次函数上，这意味着 $x$、$y$ 两个方向**一开始走同样大的步子**：轨迹先沿 45° 对角线走到 $y\approx0$，再沿 $x$ 轴直奔原点——不再之字形。下面把 GD、Momentum、Adam 放在同一张图上，再加一个更难的 Rosenbrock 函数 $f=(1-x)^2+100(y-x^2)^2$（最小值在 (1, 1)，在一条弯曲的窄谷底部）。
+
+##CODE
+def f_rosen(p): return (1 - p[..., 0]) ** 2 + 100 * (p[..., 1] - p[..., 0] ** 2) ** 2
+
+# 起点和超参：二次函数与动画一致；Rosenbrock 上 GD 的学习率受谷底曲率（≈1000）限制，只能 < 2e-3
+cfg_q = dict(f=f_quad, p0=P0, n=60, opts=[("GD η=0.07", lambda q: MySGD(q, 0.07), "#5d5a66"),
+                                         ("Momentum η=0.01, μ=0.9", lambda q: MySGD(q, 0.01, 0.9), "#d9480f"),
+                                         ("Adam η=0.3", lambda q: MyAdam(q, 0.3), "#1d2bd8")])
+cfg_r = dict(f=f_rosen, p0=torch.tensor([-1.5, 2.0]), n=3000, opts=[("GD η=1e-3", lambda q: MySGD(q, 1e-3), "#5d5a66"),
+                                         ("Momentum η=1e-3, μ=0.9", lambda q: MySGD(q, 1e-3, 0.9), "#d9480f"),
+                                         ("Adam η=0.02", lambda q: MyAdam(q, 0.02), "#1d2bd8")])
+res = {}
+fig, ax = plt.subplots(2, 2, figsize=(12.5, 7.2))
+for row, cfg, xr, yr, lvl in [(0, cfg_q, (-9, 2), (-4, 4), lv), (1, cfg_r, (-2, 2), (-0.6, 3.2), np.logspace(-1, 3, 14))]:
+    contour(ax[row, 0], cfg["f"], xr, yr, lvl)
+    if cfg["f"] is f_rosen: ax[row, 0].plot(1, 1, marker="*", ms=12, color="#b7791f", zorder=5)
+    for name, mk, c in cfg["opts"]:
+        P = run2d(mk, cfg["f"], cfg["p0"], cfg["n"]); res[(row, name)] = P
+        sl = slice(0, 41) if row == 0 else slice(0, None, 10)
+        ax[row, 0].plot(P[sl, 0], P[sl, 1], "-o", ms=2.2, lw=1.1, color=c, label=name)
+        ax[row, 1].semilogy([cfg["f"](q).item() + 1e-12 for q in P], color=c, label=name)
+    ax[row, 0].legend(fontsize=9, loc="lower left"); ax[row, 1].legend(fontsize=9); ax[row, 1].grid(alpha=.3)
+    ax[row, 1].set_xlabel("步数 t"); ax[row, 1].set_ylabel("f（对数轴）")
+ax[0, 0].set_title("病态二次函数（κ=25），前 40 步"); ax[0, 1].set_title("二次函数：损失")
+ax[1, 0].set_title("Rosenbrock，3000 步（每 10 步画一个点）"); ax[1, 1].set_title("Rosenbrock：损失")
+plt.tight_layout(); plt.show()
+for (row, name), P in res.items():
+    fn = f_quad if row == 0 else f_rosen
+    print(f"{'二次' if row == 0 else 'Rosenbrock':10s} {name:24s} 终点 ({P[-1,0]:+.3f}, {P[-1,1]:+.3f})  f={fn(P[-1]).item():.2e}")
+pa = res[(0, "Adam η=0.3")]
+print("Adam 在二次函数上前 3 步的位移：", [tuple(round(v, 3) for v in (pa[i + 1] - pa[i]).tolist()) for i in range(3)])
+
+##MD
+**怎么读：**
+
+- **二次函数**：Adam 前 3 步的位移打印出来是 $(+0.3,-0.3)$ 左右——两个坐标挪一样多，这就是 sign 下降；轨迹先走对角线、再沿 $x$ 轴，没有之字形。但注意 Adam 在原点附近会**来回小幅振荡**（损失曲线后段不再单调下降）：确定性问题上，$|\hat m/\sqrt{\hat v}|\approx1$ 意味着离最优点很近时步长也不会自动变小，要靠**学习率衰减**才能收敛到底（第 6 节）。在这个二次函数上，调好的 Momentum 反而更快——Adam 的优势不在「最快」，而在「不同坐标的梯度尺度差很多时，不用为每个坐标单独调学习率」，这正是深度网络的情况（不同层、embedding vs 注意力权重的梯度可以差几个数量级）。
+- **Rosenbrock**：GD 的学习率被谷底的大曲率限制在 $10^{-3}$，3000 步后还停在 (0.78, 0.61)，在弯曲的谷里慢慢挪；同样 $\eta=10^{-3}$ 的 Momentum 沿谷底加速，3000 步到达 (1, 1)（$f\approx6\times10^{-12}$）；Adam（$\eta=0.02$）同样走到 (1, 1)。窄而弯的谷正是「一个方向很陡、另一个方向很平」的极端情形。
+
+### 3.6 动画：同一张等高线上的 SGD、Momentum、Adam
+
+下面的动画把这一节和后面两节串起来：在第 1 节同一个病态二次函数、同一个起点上，**依次放出 SGD（之字形）、Momentum（冲过头再回来）、Adam（几乎不拐弯）三条轨迹**，每一步的 $g$、$m$、$v$、更新量都显示在下方读数里；然后看 bias correction 前几步 $m$ 和 $\hat m$ 的差、β2 对梯度突变的反应、AdamW 的衰减项怎么把参数往原点拉；最后几步切到学习率调度：MiniMind 的 `get_lr`（warmup + cosine）曲线上一个游标走过去，下面同步显示该步的 lr 和一个小模拟（16 维带噪二次函数 + Adam）里真实算出来的 loss，并和 WSD 对比。
+
+所有数字都是动画里的 JS 用固定种子真实迭代出来的（和本节的手写实现是同一套公式）。**操作**：点 ▶ 播放；← → 键或两侧按钮翻页；拖动进度条跳到任意一步；右侧列表可以直接点某一步。
+
+##CODE tags=anim:optim
+show_anim("optim", height=820)
+
+##MD
+---
+## 4 AdamW：L2 正则 ≠ 解耦 weight decay
+
+### 4.1 推导
+
+**L2 正则**：在损失上加 $\frac{\lambda}{2}\|\theta\|^2$，梯度变成 $g_t+\lambda\theta_{t-1}$。
+**weight decay**：每步直接把参数缩一点，$\theta\leftarrow(1-\eta\lambda)\theta$，再做正常的梯度更新。
+
+**对 SGD 两者等价**：$\theta_t=\theta_{t-1}-\eta(g_t+\lambda\theta_{t-1})=(1-\eta\lambda)\theta_{t-1}-\eta g_t$。Loshchilov & Hutter（arXiv 1711.05101）§2 的 Proposition 1 就是这个（论文里 weight decay 不乘学习率，所以写成 $\lambda'=\lambda/\alpha$；这也是 `torch.optim.SGD(weight_decay=λ)` 其实是 L2 却没人在意的原因）。
+
+**对 Adam 不等价**（同一节 Proposition 2）：L2 的 $\lambda\theta$ 混进了梯度，就会进 $m$、被 $\sqrt{\hat v}$ 除：
+
+$$\text{Adam+L2：}\ \theta_t=\theta_{t-1}-\eta\,\frac{\widehat{\mathrm{EMA}}(g+\lambda\theta)}{\sqrt{\widehat{\mathrm{EMA}}\big((g+\lambda\theta)^2\big)}+\epsilon}
+\qquad
+\text{AdamW：}\ \theta_t=\theta_{t-1}-\eta\Big(\frac{\hat m_t}{\sqrt{\hat v_t}+\epsilon}+\lambda\theta_{t-1}\Big)$$
+
+后果：在 Adam + L2 里，**梯度一直很大的坐标（$\sqrt{\hat v}$ 大），衰减项被除得很小，几乎不衰减**；梯度很小的坐标反而被衰减得很猛。「权重越大惩罚越大」这个 L2 的初衷被打乱了。AdamW 把衰减项**拿到自适应分母外面**，每个坐标都按同样的比例 $\eta\lambda$ 缩，这才是「decoupled weight decay」。
+
+**PyTorch 实现的一个细节**：论文 Algorithm 2 的衰减项乘的是调度系数 $\eta_t$（不乘基础学习率 $\alpha$）；`torch.optim.AdamW` 源码里是 `param.mul_(1 - lr * weight_decay)`（本机源码确认），**乘的是当前学习率**。所以在 PyTorch 里「每步衰减比例 = lr × weight_decay」：把 lr 调大 10 倍，weight decay 的实际强度也大了 10 倍；lr 跟着调度器衰减时，衰减也跟着变小。
+
+### 4.2 手写 AdamW，和 `torch.optim.AdamW` 对上
+
+##CODE
+compare(lambda ps: MyAdam(ps, 0.05, weight_decay=0.1), lambda ps: torch.optim.Adam(ps, 0.05, weight_decay=0.1), "Adam + L2（λ=0.1）")
+compare(lambda ps: MyAdam(ps, 0.05, weight_decay=0.1, decoupled=True), lambda ps: torch.optim.AdamW(ps, 0.05, weight_decay=0.1), "AdamW（λ=0.1）")
+compare(lambda ps: MyAdam(ps, 0.05, (0.9, 0.95), 1e-5, 0.1, True), lambda ps: torch.optim.AdamW(ps, 0.05, betas=(0.9, 0.95), eps=1e-5, weight_decay=0.1), "AdamW（Llama 2 的 β、ε）")
+# 反过来确认：两者确实不一样
+pa, pb = make_params(), make_params()
+oa, ob = MyAdam(pa, 0.05, weight_decay=0.1), MyAdam(pb, 0.05, weight_decay=0.1, decoupled=True)
+for _ in range(25):
+    for ps, o in ((pa, oa), (pb, ob)):
+        for p in ps: p.grad = None
+        loss_lr(ps).backward(); o.step()
+print(f"Adam+L2 与 AdamW 跑 25 步后，W 的最大差 {(pa[0] - pb[0]).abs().max():.4f}（不等价）")
+
+##MD
+### 4.3 数值演示一：两者收敛到不同的点
+
+把二次函数的最优点挪到 $c=(6, 3)$，起点 $(-2,-1)$，用一个夸张的 $\lambda=0.5$ 让差别看得见，各跑 3000 步：
+
+- **SGD + L2** 和 **Adam + L2**：都收敛到「加了 L2 的损失」的极小点 $\theta^*_i=\frac{\lambda_i c_i}{\lambda_i+\lambda}$，也就是梯度 $g+\lambda\theta=0$ 的点——Adam 只是走的路径不同，终点由梯度为 0 决定。
+- **AdamW**：终点满足 $\frac{\hat m}{\sqrt{\hat v}}=-\lambda\theta$。收敛时梯度几乎恒定，$|\hat m/\sqrt{\hat v}|\to1$，所以只要原最优点离原点比 $1/\lambda$ 远，那个坐标就停在 $|\theta_i|=1/\lambda=2$——像一个「每个坐标不超过 $1/\lambda$」的盒子约束，和曲率 $\lambda_i$ 无关。
+
+##CODE
+LAM_C, C_OPT = torch.tensor([1.0, 25.0]), torch.tensor([6.0, 3.0])
+def f_shift(p): return 0.5 * (LAM_C * (p - C_OPT) ** 2).sum(-1)
+WD = 0.5
+p0s = torch.tensor([-2.0, -1.0])
+runs4 = {"SGD + L2（η=0.02）":   (lambda q: torch.optim.SGD(q, 0.02, weight_decay=WD), "#5d5a66"),
+         "Adam + L2（η=0.05）":  (lambda q: MyAdam(q, 0.05, weight_decay=WD), "#d9480f"),
+         "AdamW（η=0.05）":      (lambda q: MyAdam(q, 0.05, weight_decay=WD, decoupled=True), "#1d2bd8")}
+l2_opt = LAM_C * C_OPT / (LAM_C + WD)
+fig, ax = plt.subplots(figsize=(8.5, 4.6))
+contour(ax, f_shift, (-3, 7), (-1.6, 3.6), [0.5 * v for v in [0.1, 0.5, 2, 6, 15, 30, 60, 100, 150]])
+ax.plot(*C_OPT.tolist(), marker="*", ms=14, color="#b7791f", label="原损失最优点 c=(6, 3)")
+ax.plot(0, 0, marker="+", ms=12, color="k"); ax.text(0.1, 0.15, "原点", fontsize=9)
+ax.add_patch(plt.Rectangle((-1 / WD, -1 / WD), 2 / WD, 2 / WD, fill=False, ls=":", ec="#1d2bd8"))
+ax.text(-1.95, 2.1, "|θ_i| ≤ 1/λ = 2", fontsize=9, color="#1d2bd8")
+for name, (mk, c) in runs4.items():
+    P = run2d(mk, f_shift, p0s, 3000)
+    ax.plot(P[::15, 0], P[::15, 1], "-", lw=1.4, color=c, label=f"{name} → ({P[-1,0]:.2f}, {P[-1,1]:.2f})")
+    ax.plot(P[-1, 0], P[-1, 1], "o", color=c, ms=7)
+    print(f"{name:20s} 3000 步后 θ = ({P[-1,0]:.4f}, {P[-1,1]:.4f})")
+print(f"L2 正则化后的理论极小点 λ_i c_i/(λ_i+λ) = ({l2_opt[0]:.4f}, {l2_opt[1]:.4f})")
+ax.legend(fontsize=8.5, loc="lower right"); ax.set_title("λ = 0.5：Adam + L2 与 AdamW 的终点不同"); ax.set_xlabel("x"); ax.set_ylabel("y")
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** SGD + L2 和 Adam + L2 都停在理论点 (4.00, 2.94)；AdamW 停在 (2, 2) 附近（盒子的角上，$y$ 还在缓慢逼近 2）。同样一个 $\lambda$，两种写法得到的模型**不一样**——所以论文和代码里说「wd = 0.1」时，一定要搞清楚是 L2 还是 decoupled，以及（PyTorch 里）有没有乘 lr。
+
+### 4.4 数值演示二：衰减强度被梯度尺度「绑架」
+
+更贴近真实训练的情形：损失对参数的梯度是**零均值的噪声**（参数已经在一个平坦区域里，只剩随机梯度），唯一的系统性力量是 weight decay。两组参数，一组梯度噪声很大（标准差 10，类似梯度大的层），一组很小（标准差 0.01）。初值都是 1，$\eta=10^{-3}$、$\lambda=1$（每步衰减比例 $\eta\lambda=10^{-3}$）。
+
+##CODE
+def decay_demo(decoupled, steps=3000, n=50, seed=0):
+    torch.manual_seed(seed)
+    scale = torch.tensor([10.0, 0.01]).view(2, 1)               # 第 0 组梯度噪声大，第 1 组小
+    p = torch.ones(2, n, requires_grad=True)
+    opt = MyAdam([p], lr=1e-3, weight_decay=1.0, decoupled=decoupled)
+    hist = []
+    for _ in range(steps):
+        p.grad = scale * torch.randn(2, n)                       # 纯噪声梯度（均值 0）
+        opt.step(); hist.append(p.detach().mean(1).clone())
+    return torch.stack(hist)
+
+hW, hL = decay_demo(True), decay_demo(False)
+ts = np.arange(1, 3001)
+fig, ax = plt.subplots(figsize=(8.5, 3.8))
+ax.plot(ts, hW[:, 0], color="#1d2bd8", lw=2, label="AdamW：梯度噪声大的组")
+ax.plot(ts, hW[:, 1], color="#1d2bd8", ls="--", lw=2, label="AdamW：梯度噪声小的组")
+ax.plot(ts, hL[:, 0], color="#d9480f", lw=2, label="Adam + L2：梯度噪声大的组")
+ax.plot(ts, hL[:, 1], color="#d9480f", ls="--", lw=2, label="Adam + L2：梯度噪声小的组")
+ax.plot(ts, (1 - 1e-3) ** ts, color="k", lw=.8, ls=":", label="(1 − ηλ)^t")
+ax.set_xlabel("步数 t"); ax.set_ylabel("参数的平均值（初值 1）"); ax.set_title("只有噪声梯度时，weight decay 实际把参数拉回 0 的速度")
+ax.legend(fontsize=8.5); ax.grid(alpha=.3)
+plt.tight_layout(); plt.show()
+for s in [500, 1000, 3000]:
+    print(f"t={s:4d}  AdamW: 大噪声组 {hW[s-1,0]:.3f} 小噪声组 {hW[s-1,1]:.3f}  |  Adam+L2: 大噪声组 {hL[s-1,0]:.3f} 小噪声组 {hL[s-1,1]:.3f}  | (1−ηλ)^t={(1-1e-3)**s:.3f}")
+
+##MD
+**怎么读：** AdamW 的两组曲线和 $(1-\eta\lambda)^t$ 重合：**衰减速度与梯度大小无关**。Adam + L2 则完全被梯度尺度左右：噪声大的那组 $\lambda\theta=1$ 被 $\sqrt{\hat v}\approx10$ 除掉，几乎不衰减；噪声小的那组 $\lambda\theta$ 主导了梯度，被归一化成每步 $\approx\eta$ 的满步长，**近似线性地**冲向 0（第 1000 步只剩 0.26，第 3000 步已归零；AdamW 同一时刻是 0.37 和 0.05）。
+
+面试时怎么说：「Adam 的 L2 正则项会被自适应分母除掉，梯度大的参数几乎不被正则、梯度小的被过度正则；AdamW 把衰减从梯度里拿出来，直接按 $\eta\lambda$ 比例缩参数，对所有参数一视同仁。对 SGD 两者等价，对 Adam 不等价。」
+
+### 4.5 哪些参数不该 decay：`param_groups`
+
+weight decay 的作用是限制「乘到输入上的矩阵」的尺度。几类参数通常**不 decay**：
+
+- **bias**：只是平移，没有「尺度过大」的问题，往 0 拉反而有害；
+- **归一化层的 γ（RMSNorm / LayerNorm 的 weight）**：它的「中性值」是 1，不是 0。往 0 拉等于把这一层的输出往 0 压。MiniMind 的 `RMSNorm.weight` 初始化为全 1（第 01 章）；
+- **embedding**：很多代码库不对它 decay（稀有 token 的 embedding 很少收到梯度，decay 会让它们一直缩），但也有代码库照常 decay，这是一个选择而不是定论。MiniMind 的 embedding 和 `lm_head` **共享权重**（`tie_word_embeddings`），所以这里的决定同时作用于输出层。
+
+实际代码里的常见规则是「**ndim < 2 的不 decay，再加上按名字排除 embedding**」：
+
+##CODE
+def build_param_groups(model, weight_decay=0.1, decay_embedding=False):
+    """返回给 torch.optim.AdamW 的两组参数：2 维及以上的权重 decay；bias、norm 的 γ（1 维）不 decay；
+    embedding 默认不 decay。named_parameters() 默认去重，共享的权重（tied embedding / lm_head）只出现一次。"""
+    decay, no_decay, names = [], [], {"decay": [], "no_decay": []}
+    for n, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        if p.ndim < 2 or (not decay_embedding and "embed" in n):
+            no_decay.append(p); names["no_decay"].append(n)
+        else:
+            decay.append(p); names["decay"].append(n)
+    groups = [{"params": decay, "weight_decay": weight_decay}, {"params": no_decay, "weight_decay": 0.0}]
+    return groups, names
+
+from mm_lite import MiniMindForCausalLM, toy_config, get_lr, read_jsonl
+toy = MiniMindForCausalLM(toy_config())                        # 默认词表 6400、hidden 128、4 层
+groups, names = build_param_groups(toy)
+cnt = lambda ps: sum(p.numel() for p in ps)
+print(f"总参数 {cnt(toy.parameters())/1e6:.3f}M")
+print(f"decay 组    {len(names['decay']):3d} 个张量  {cnt(groups[0]['params'])/1e6:.3f}M   例：{names['decay'][:3]}")
+print(f"no_decay 组 {len(names['no_decay']):3d} 个张量  {cnt(groups[1]['params'])/1e6:.3f}M   例：{names['no_decay'][:4]}")
+print("lm_head 和 embed 是同一个张量吗？", toy.lm_head.weight is toy.model.embed_tokens.weight)
+opt = torch.optim.AdamW(groups, lr=5e-4, betas=(0.9, 0.95))   # 每组可以有自己的 weight_decay（也可以有自己的 lr）
+print([(len(g["params"]), g["weight_decay"], g["betas"]) for g in opt.param_groups])
+
+##MD
+**怎么读：** 玩具 MiniMind 里 1 维的参数（各层的 `input_layernorm`、`post_attention_layernorm`、注意力里的 `q_norm`/`k_norm`、最后的 `norm`）和 embedding 进了 no_decay 组；注意力和 FFN 的投影矩阵进 decay 组。这个模型很小、词表占了一半参数，所以 no_decay 组的参数量反而接近一半；在 768×8 的官方 MiniMind 或更大的模型上，embedding 的占比会小得多。
+
+---
+## 5 常见超参：β1、β2、ε、weight decay
+
+### 5.1 β2：二阶矩对梯度突变的反应速度
+
+$v$ 是 $g^2$ 的 EMA，记忆长度约 $1/(1-\beta_2)$：$\beta_2=0.999$ 约 1000 步，$\beta_2=0.95$ 约 20 步。$\beta_1=0.9$ 的 $m$ 记忆约 10 步。
+
+设想训练中**梯度突然变大 10 倍**（遇到一批分布很不一样的数据、或者某个注意力头的 logit 开始变大）。$m$ 10 步左右就跟上了，而 $\beta_2=0.999$ 的 $v$ 要上千步才跟上：**分子变大、分母还没变**，$\hat m/\sqrt{\hat v}$ 会变成好几倍，每个参数的更新从约 $\eta$ 跳到几倍 $\eta$——正好在最危险的时候加大步长。$\beta_2=0.95$ 的 $v$ 几步就跟上，更新幅度很快回到约 $\eta$。反过来，突变结束后，0.999 的 $v$ 还会「记得」那段大梯度上千步，这段时间更新又被压得很小。
+
+这是 LLM 预训练普遍用 $\beta_2=0.95$ 的常见解释（Llama 2 和 DeepSeek-V3 原文只给了数值、没有解释理由；这里的模拟是示意）。下面模拟：200 个坐标，梯度 = 尺度 × (0.3 + 标准正态噪声)，尺度在第 400～450 步是 10，其余是 1。
+
+##CODE
+def beta2_sim(beta2, steps=1500, n=200, seed=0, t0=400, t1=450, big=10.0):
+    torch.manual_seed(seed)
+    p = torch.zeros(n, requires_grad=True)
+    opt = MyAdam([p], lr=1.0, betas=(0.9, beta2))
+    rms = []
+    for t in range(steps):
+        s = big if t0 <= t < t1 else 1.0
+        p.grad = s * (0.3 + torch.randn(n))
+        opt.step(); rms.append(opt.last_update[0].pow(2).mean().sqrt().item())   # 更新量的 RMS / lr
+    return np.array(rms)
+
+fig, ax = plt.subplots(1, 2, figsize=(15, 3.8), gridspec_kw=dict(width_ratios=[1.4, 1]))
+out5 = {}
+for b2, c in [(0.999, "#d9480f"), (0.99, "#b7791f"), (0.95, "#1d2bd8")]:
+    r = beta2_sim(b2); out5[b2] = r
+    ax[0].plot(r, color=c, lw=1.2, label=f"β2 = {b2}")
+    ax[1].plot(np.arange(380, 520), r[380:520], color=c, lw=1.6, label=f"β2 = {b2}")
+for a in ax:
+    a.axvspan(400, 450, color="#d9480f", alpha=.08); a.set_xlabel("步数 t"); a.grid(alpha=.3); a.legend(fontsize=9)
+ax[0].set_ylabel("更新量 RMS / lr"); ax[0].set_title("第 400–450 步梯度变大 10 倍（阴影）")
+ax[1].set_title("放大：突变开始和结束")
+plt.tight_layout(); plt.show()
+print(f"{'β2':6s} {'突变前':>7s} {'突变期间最大':>10s} {'结束后 150–200 步':>14s} {'结束后 950–1000 步':>15s}   （都是更新 RMS / lr）")
+for b2, r in out5.items():
+    pre = r[300:400].mean()
+    print(f"{b2:<6} {pre:7.3f} {r[400:450].max():10.2f} ({r[400:450].max()/pre:.1f}×) {r[600:650].mean():9.3f} ({r[600:650].mean()/pre:.2f}×) {r[1400:1450].mean():10.3f} ({r[1400:1450].mean()/pre:.2f}×)")
+
+##MD
+**怎么读：** 突变前三者的更新 RMS 都约 0.36 倍 lr（梯度里有噪声，$|\hat m|$ 小于 $\sqrt{\hat v}$）。
+
+- **突变期间**：β2 = 0.999 的更新 RMS 冲到 1.40，是突变前的 3.8 倍；0.99 是 2.4 倍；0.95 只有 1.3 倍——0.95 的分母几步内就跟上了。
+- **突变结束后**：分母里还「记着」那 50 步的大梯度，更新被压小。0.95 在突变结束 150 步后已回到突变前水平（0.97 倍）；0.999 在 1000 步后还只有突变前的一半左右（$v$ 的记忆约 1000 步）。
+
+大模型训练里，前者对应「梯度一变大，更新跟着放大，诱发 loss spike」，后者对应「spike 之后很长时间学不动」。
+
+代价：β2 小，$v$ 噪声大，对平稳阶段的估计没那么准；所以 β2 是在「稳」和「准」之间的权衡，大模型普遍选了 0.95。
+
+### 5.2 真实模型的 AdamW 配置（已核对原文）
+
+| | 优化器 | β1 | β2 | ε | weight decay | 梯度裁剪 | 峰值 lr | warmup | 调度 |
+|---|---|---|---|---|---|---|---|---|---|
+| Llama 2（arXiv 2307.09288 §2.2、表 1） | AdamW | 0.9 | 0.95 | 1e-5 | 0.1 | 1.0 | 7B/13B 3.0e-4；34B/70B 1.5e-4 | 2000 步 | cosine，衰减到峰值的 10% |
+| DeepSeek-V3（arXiv 2412.19437 §4.2） | AdamW | 0.9 | 0.95 | 原文未写 | 0.1 | 1.0 | 2.2e-4 | 前 2K 步从 0 线性升到峰值 | 常数到 10T token → 4.3T token 内 cosine 降到 2.2e-5 → 333B token 保持 2.2e-5 → 最后 167B token 7.3e-6 |
+| PyTorch `AdamW` 默认（本机 `inspect`） | | 0.9 | 0.999 | 1e-8 | 0.01 | — | 1e-3 | — | — |
+| MiniMind 官方 `train_pretrain.py` / `train_full_sft.py` | AdamW | — | — | — | — | 1.0 | pretrain 5e-4；full_sft 1e-5 | `warmup_ratio` 默认 0 | `get_lr`：cosine 衰减到 0.1·lr |
+
+说明：MiniMind 一行的 lr、`grad_clip`、`warmup_ratio` 来自 MiniMind 官方仓库 trainer 脚本默认参数（见 `minimind-tutorial/02_预训练.ipynb` 2.4 节的参数表）；官方脚本构造 AdamW 时只传了 lr（`minimind-tutorial` 第 2 章照抄的写法是 `torch.optim.AdamW(model.parameters(), lr=...)`），所以 β、ε、wd 用的是 PyTorch 默认值——这一点是根据教程里的写法推断，未直接核对官方仓库最新代码。DeepSeek-V3 还用了 batch size 从 3072 逐步增大到 15360（前 469B token）的调度（§4.2）。
+
+几个读表的要点：
+
+- **β2 = 0.95、wd = 0.1、clip = 1.0** 在两家完全一样，是 LLM 预训练的「默认起点」；
+- 峰值 lr 随模型变大而变小（Llama 2：34B/70B 是 7B 的一半）；
+- DeepSeek-V3 的调度其实是 **warmup → 长时间常数 → 衰减** 的形状，和第 6 节的 WSD 很像，而不是从头开始的 cosine；
+- MiniMind 用的是 PyTorch 默认 β2 = 0.999：小模型、短训练、有 QK-Norm 时问题不大，但如果你在 8×H20 上把模型放大、训练拉长，β2 = 0.95 是值得首先尝试的改动之一（第 8 节）。
+
+---
+## 6 学习率调度
+
+### 6.1 一张图看全
+
+记总步数为 $T$、峰值学习率为 $\eta_{\max}$：
+
+| 调度 | 公式 | 备注 |
+|---|---|---|
+| constant | $\eta_t=\eta_{\max}$ | 基线 |
+| step | 在 50%、75% 处各乘 0.1 | CNN 时代的经典做法 |
+| linear（带 warmup） | warmup 后线性降到 0 | BERT 等常用 |
+| cosine | $\eta_t=\eta_{\min}+\frac12(\eta_{\max}-\eta_{\min})(1+\cos\frac{\pi t}{T})$ | SGDR（arXiv 1608.03983）§3 式 (5)，不含 restart |
+| warmup + cosine（MiniMind `get_lr`） | 前 $w$ 步线性升到 $\eta_{\max}$；之后 $\eta_{\max}\big(0.1+0.45(1+\cos\pi\frac{t-w}{T-w})\big)$ | **衰减到 $0.1\eta_{\max}$，不是 0** |
+| WSD（warmup-stable-decay） | warmup → 常数 → 最后一段快速衰减 | MiniCPM（arXiv 2404.06395）§4.2 式 (1) |
+
+MiniMind 的 `get_lr`（`mm_lite.py`，与 minimind-tutorial 用的是同一份）：
+
+```python
+def get_lr(current_step, total_steps, lr, warmup_ratio=0.0):
+    warmup = max(1, int(warmup_ratio * total_steps)) if warmup_ratio > 0 else 0
+    if warmup > 0 and current_step <= warmup:
+        return lr * current_step / warmup
+    angle = math.pi * (current_step - warmup) / max(1, total_steps - warmup)
+    return lr * (0.1 + 0.45 * (1 + math.cos(angle)))
+```
+
+$0.1+0.45(1+\cos\cdot)$ 在 $\cos=1$ 时是 1、在 $\cos=-1$ 时是 0.1：**从峰值余弦衰减到峰值的 10%**——和 Llama 2「decay final learning rate down to 10% of the peak」是同一个约定。
+
+MiniCPM 的 WSD（§4.2 式 (1)）：$s<W$ 时线性 warmup，$W<s<T$ 时保持 $\eta$，$T<s<S$ 时乘一个递减函数 $f(s-T)\in(0,1]$；论文用的是指数退火，并报告**衰减段占总 token 约 10%** 就足够（2.5% 不够）。下面的 `lr_wsd` 用线性衰减到 $0.1\eta_{\max}$ 的简化版（练习 2 会让你自己写一个）。
+
+##CODE
+def lr_constant(s, T, peak): return peak
+def lr_step(s, T, peak, ms=(0.5, 0.75), gamma=0.1): return peak * gamma ** sum(s >= m * T for m in ms)
+def lr_linear(s, T, peak, warm=0.05):
+    w = int(warm * T)
+    return peak * s / w if s <= w else peak * max(0.0, (T - s) / (T - w))
+def lr_cosine(s, T, peak, eta_min=0.0): return eta_min + 0.5 * (peak - eta_min) * (1 + math.cos(math.pi * s / T))   # SGDR 式 (5)
+def lr_wsd(s, T, peak, warm=0.05, decay=0.2, final=0.1):
+    """warmup → 常数 → 最后 decay 比例的步数线性降到 final·peak（MiniCPM 用的是指数退火，这里简化成线性）"""
+    w, d0 = int(warm * T), int((1 - decay) * T)
+    if s <= w: return peak * s / w
+    if s <= d0: return peak
+    return peak * (1 - (1 - final) * (s - d0) / (T - d0))
+
+T6, PEAK = 1000, 1.0
+S = np.arange(1, T6 + 1)
+sched6 = [("constant", lambda s: lr_constant(s, T6, PEAK), "#8f877d", "-"),
+          ("step（50%、75% 处 ×0.1）", lambda s: lr_step(s, T6, PEAK), "#5d5a66", "-"),
+          ("linear（warmup 5% 后线性到 0）", lambda s: lr_linear(s, T6, PEAK), "#0b8a64", "-"),
+          ("cosine（SGDR，到 0）", lambda s: lr_cosine(s, T6, PEAK), "#b5257f", "--"),
+          ("MiniMind get_lr（warmup 5%，cosine 到 0.1）", lambda s: get_lr(s, T6, PEAK, 0.05), "#1d2bd8", "-"),
+          ("WSD（warmup 5%，最后 20% 线性到 0.1）", lambda s: lr_wsd(s, T6, PEAK), "#d9480f", "-")]
+fig, ax = plt.subplots(1, 2, figsize=(15, 4.2), gridspec_kw=dict(width_ratios=[1.6, 1]))
+for name, fn, c, ls in sched6:
+    ys = [fn(int(s)) for s in S]
+    ax[0].plot(S, ys, color=c, ls=ls, lw=2 if "MiniMind" in name or "WSD" in name else 1.4, label=name)
+    ax[1].plot(S[:120], ys[:120], color=c, ls=ls, lw=1.6)
+ax[0].axhline(0.1, color="#1d2bd8", ls=":", lw=.8); ax[0].text(20, 0.12, "MiniMind / Llama 2：终点 = 10% 峰值", fontsize=9, color="#1d2bd8")
+ax[0].set_xlabel("步数 s（总步数 T=1000）"); ax[0].set_ylabel("lr / 峰值"); ax[0].set_title("六种学习率调度"); ax[0].legend(fontsize=8.5, loc="center left"); ax[0].grid(alpha=.3)
+ax[1].set_title("放大前 120 步：warmup"); ax[1].set_xlabel("步数 s"); ax[1].grid(alpha=.3)
+plt.tight_layout(); plt.show()
+print("get_lr 几个关键点：", {s: round(get_lr(s, T6, 1.0, 0.05), 4) for s in [1, 25, 50, 51, 525, 1000]})
+print("warmup_ratio=0（MiniMind pretrain 默认）时第 1 步：", round(get_lr(1, T6, 1.0, 0.0), 6))
+
+##MD
+**怎么读：**
+
+- **cosine 系**（cosine、MiniMind `get_lr`）必须**事先知道总步数 $T$**：$T$ 定了，整条曲线就定了。训练到一半想多训一些，曲线已经降下去了，没法「接着训」。
+- **WSD** 的大部分时间是常数，**衰减段可以在任何时候开始**：想多训就把常数段延长，想出一个 checkpoint 就从当前点分叉出一段衰减。MiniCPM 论文（§4）正是因为这个性质提出它，也观察到衰减段 loss 会「显著快速下降」。DeepSeek-V3 的调度（第 5 节表格）也是这种形状。
+- `get_lr` 在 `warmup_ratio=0` 时第 1 步就是满学习率（0.999998 倍）。MiniMind 官方预训练默认就是这样——它的模型有 QK-Norm、规模也小，不 warmup 也能训；但你改大学习率或换成 Post-LN 时，就该把 warmup 加回来（6.2 节）。
+
+### 6.2 为什么要 warmup
+
+三个互相独立的理由：
+
+1. **Adam 早期的步长「方向对、尺寸不可靠」**。3.5 节说过：Adam 第一步每个坐标都走 $\pm\eta$，不管梯度多小。MiniMind 的权重初始化标准差是 0.02，峰值 lr 是 $10^{-2}$ 的话，第一步就把每个权重挪了半个标准差，网络被彻底打乱。RAdam（Liu et al., arXiv 1908.03265）的摘要把这个问题概括为「自适应学习率在训练早期方差过大」，并认为 **warmup 起的是降低方差的作用**。
+2. **初始化附近的损失地形更陡**。第 1 节：稳定条件是 $\eta<2/\lambda_{\max}$；随机初始化附近曲率往往更大，训练一段时间后进入更平坦的区域，才能承受大学习率。warmup 让学习率「跟着地形慢慢放开」。
+3. **Post-LN 结构尤其需要**（第 01 章 Pre-LN / Post-LN）：Post-LN 的残差流在输出端被归一化，靠近输出的层梯度大，不 warmup 很容易一开始就发散；Pre-LN（MiniMind、Llama 都是）对 warmup 没那么敏感，但大学习率下仍然有帮助。
+
+下面 6.3 节的实验会直接量第 1 条：每一步 Adam 的更新量占权重本身的比例 $\|\Delta\theta\|/\|\theta\|$。
+
+### 6.3 实验：玩具 MiniMind 预训练，四种调度
+
+**设置**（为了在共享 CPU 上几秒一组）：和官方结构一样的 MiniMind，hidden 64、4 层（`toy_config(hidden_size=64, num_hidden_layers=4)`）；数据是 `toy_data/pretrain_toy.jsonl`（3000 条一位数加法句子，2700 条训练、300 条验证）。本机没有 `tokenizers` 库，这里用**字符级词表**（33 个字符 + 3 个特殊 token）代替 BPE——优化器和调度的行为与分词方式无关。每组 200 步、batch 16、AdamW（β = (0.9, 0.95)，wd = 0.1，用 4.5 节的分组，**不做梯度裁剪**，好让学习率的影响直接暴露出来）。四组用同一个随机种子、同一串 batch；为了判断差别是不是噪声，**每组再换 3 个种子各跑一遍**（种子同时改变初始化和 batch 顺序）。
+
+四组：
+- **A：constant 3e-3**（保守的小学习率，不调度）
+- **B：cosine 3e-2，无 warmup**（`get_lr(s, T, 0.03, warmup_ratio=0)`，也就是 MiniMind 预训练的默认形状，大学习率直接上）
+- **C：warmup + cosine 3e-2**（`get_lr(s, T, 0.03, warmup_ratio=0.1)`）
+- **D：WSD 3e-2**（warmup 10%，最后 20% 线性降到 0.1 倍）
+
+##CODE
+from mm_lite import MiniMindForCausalLM, toy_config, get_lr, read_jsonl
+rows = read_jsonl("toy_data/pretrain_toy.jsonl")
+chars = sorted(set("".join(r["text"] for r in rows)))
+stoi = {c: i + 3 for i, c in enumerate(chars)}              # 0 pad / 1 bos / 2 eos，和 MiniMind 的特殊 token 编号一致
+VOCAB, MAXLEN = len(chars) + 3, 64
+def encode(s):
+    ids = ([1] + [stoi[c] for c in s] + [2])[:MAXLEN]
+    return ids + [0] * (MAXLEN - len(ids))
+X_all = torch.tensor([encode(r["text"]) for r in rows]); Y_all = X_all.clone(); Y_all[X_all == 0] = -100   # pad 不算 loss
+perm = torch.randperm(len(X_all), generator=torch.Generator().manual_seed(0))
+Xtr, Ytr, Xva, Yva = X_all[perm[:2700]], Y_all[perm[:2700]], X_all[perm[2700:]], Y_all[perm[2700:]]
+print(f"字符级词表 {VOCAB}，训练 {len(Xtr)} 条，验证 {len(Xva)} 条；例：{rows[0]['text']!r} → {X_all[0][:12].tolist()}…")
+
+STEPS6, BS6 = 200, 16
+def wsd_sched(s, T, peak): return lr_wsd(s, T, peak, warm=0.1, decay=0.2, final=0.1)
+PEAK6 = 3e-2
+RUNS6 = {"A constant 3e-3":           (lambda s: 3e-3, "#8f877d"),
+         "B cosine 3e-2，无 warmup":  (lambda s: get_lr(s, STEPS6, PEAK6, 0.0), "#d9480f"),
+         "C warmup+cosine 3e-2":      (lambda s: get_lr(s, STEPS6, PEAK6, 0.1), "#1d2bd8"),
+         "D WSD 3e-2":                (lambda s: wsd_sched(s, STEPS6, PEAK6), "#0b8a64")}
+
+def train_lm(lr_fn, steps=STEPS6, seed=0):
+    torch.manual_seed(seed)
+    model = MiniMindForCausalLM(toy_config(hidden_size=64, num_hidden_layers=4, vocab_size=VOCAB))
+    groups, _ = build_param_groups(model, weight_decay=0.1)
+    opt = torch.optim.AdamW(groups, lr=lr_fn(1), betas=(0.9, 0.95))
+    gen = torch.Generator().manual_seed(1 + seed)               # 同一个 seed 下，每组看到完全相同的 batch 序列
+    W = [p for p in model.parameters() if p.ndim == 2]
+    log = {"lr": [], "loss": [], "gnorm": [], "upd": []}
+    for s in range(1, steps + 1):
+        lr = lr_fn(s)
+        for g in opt.param_groups: g["lr"] = lr
+        idx = torch.randint(0, len(Xtr), (BS6,), generator=gen)
+        loss = model(Xtr[idx], labels=Ytr[idx]).loss
+        opt.zero_grad(set_to_none=True); loss.backward()
+        gn = torch.sqrt(sum((p.grad ** 2).sum() for p in model.parameters()))   # 只记录梯度范数，不裁剪
+        before = [w.detach().clone() for w in W]
+        opt.step()
+        upd = torch.sqrt(sum(((w - b) ** 2).sum() for w, b in zip(W, before))) / torch.sqrt(sum((b ** 2).sum() for b in before))
+        for k, v in zip(log, [lr, loss.item(), gn.item(), upd.item()]): log[k].append(v)
+    model.eval()
+    with torch.no_grad(): log["val"] = model(Xva, labels=Yva).loss.item()
+    return log
+
+t_start = time.time()
+logs6 = {name: train_lm(fn, seed=0) for name, (fn, _) in RUNS6.items()}          # 种子 0：完整记录，画图用
+vals6 = {name: [logs6[name]["val"]] + [train_lm(fn, seed=sd)["val"] for sd in (1, 2)] for name, (fn, _) in RUNS6.items()}
+print(f"4 组 × 3 个种子，共 12 次训练，用时 {time.time() - t_start:.0f}s")
+
+##CODE
+def smooth(x, k=10): x = np.asarray(x); return np.convolve(x, np.ones(k) / k, mode="valid")
+fig, ax = plt.subplots(2, 2, figsize=(13, 7))
+for name, (fn, c) in RUNS6.items():
+    L = logs6[name]
+    ax[0, 0].plot(L["lr"], color=c, lw=1.8, label=name)
+    ax[0, 1].plot(L["loss"], color=c, alpha=.18, lw=.8)
+    ax[0, 1].plot(np.arange(9, STEPS6), smooth(L["loss"]), color=c, lw=1.8, label=f"{name}（val {L['val']:.3f}）")
+    ax[1, 0].semilogy(np.arange(1, 41), L["upd"][:40], "o-", ms=3, color=c, label=name)
+    ax[1, 1].plot(L["gnorm"], color=c, lw=1, label=name)
+ax[0, 0].set_title("学习率"); ax[0, 0].set_ylabel("lr"); ax[0, 0].legend(fontsize=8.5)
+ax[0, 1].set_title("训练 loss（浅色：每步；深色：10 步滑动平均）"); ax[0, 1].set_ylim(0.5, 4); ax[0, 1].legend(fontsize=8.5)
+ax[1, 0].set_title("前 40 步：每步更新量 ‖Δθ‖ / ‖θ‖（所有矩阵参数）"); ax[1, 0].set_xlabel("步数")
+ax[1, 1].set_title("梯度范数（未裁剪）"); ax[1, 1].set_xlabel("步数"); ax[1, 1].legend(fontsize=8.5)
+for a in ax.flat: a.grid(alpha=.3)
+ax[1, 1].set_xlabel("步数"); ax[0, 1].set_xlabel("步数")
+plt.tight_layout(); plt.show()
+print(f"{'组':24s} {'第1步 ‖Δθ‖/‖θ‖':>14s} {'第2–30步最大loss':>15s} {'最后50步训练loss':>15s}   验证 loss（种子 0 / 1 / 2 → 平均）")
+for name, L in logs6.items():
+    v = vals6[name]
+    print(f"{name:24s} {L['upd'][0]:14.3f} {max(L['loss'][1:30]):15.2f} {np.mean(L['loss'][-50:]):15.3f}   "
+          f"{' / '.join(f'{x:.3f}' for x in v)} → {np.mean(v):.3f}")
+
+##MD
+**怎么读（这次运行的实际输出）：**
+
+- **第 1 步就看出问题**：B（不 warmup）第 1 步的 $\|\Delta\theta\|/\|\theta\|=1.50$——**一步的改动比权重本身还大**：Adam 第一步每个元素挪 $\pm0.03$，而权重初始化的标准差只有 0.02（6.2 节第 1 条）。C、D 第 1 步的学习率只有峰值的 1/20，比例 0.075；A 用 3e-3 是 0.15。左下图里 B 的更新比例从 1.5 开始，要 15 步左右才降到和其他组同一量级；右下图 B 的梯度范数在第 2 步冲到 5 以上。
+- **loss**：B 的平滑曲线在前 50 步明显高于其它组（被打乱的网络要重新学）。这个模型是 Pre-LN、又有 QK-Norm，所以没有发散，只是浪费了前几十步；换成 Post-LN 或更大的学习率就可能直接炸掉（第 09 章）。
+- **最终验证 loss（3 个种子）**：C（warmup + cosine）在 3 个种子上都是最低，平均 0.716；B 平均 0.826，是四组里最差的，甚至不如小学习率常数 A（0.770）。**同样的峰值，只差一个 10% 的 warmup，验证 loss 差了 0.11。**
+- **WSD（D）** 平均 0.749，介于 A 和 C 之间。C 和 D 前 160 步的学习率完全相同（左上图），所以左下图里两条线重合；差别全在最后 40 步：WSD 的衰减段只有 40 步，衰减结束时还没追上 cosine。MiniCPM 报告的「衰减段约占 10% 就够」是在大得多的训练上得到的；**这个玩具上没有复现出 WSD 不输 cosine**，可能的原因是总步数太短、衰减段太少、单步噪声大。
+- **只看一个种子会得出相反的结论**：种子 0 上 B 的验证 loss 0.781 甚至略好于 A 的 0.788，换两个种子就是 0.858、0.838。玩具实验的差别常常和种子噪声一样大，第 06 章（调参方法论）会专门讲怎么判断差别是不是真的。
+
+### 6.4 cosine 和 WSD 怎么选
+
+- **cosine**：调度和总步数绑定；适合「预算事先定死」的训练。多数开源模型（Llama 系列）是 warmup + cosine 到 10%。
+- **WSD**：常数段可以无限延长，衰减段可以从任意 checkpoint 分叉；同一次训练可以产出多个规模的「退火版」模型，适合不确定要训多久、或要接着做领域继续训练（continual pretraining）的情形。MiniCPM 的观察：衰减段只占约 10% 就够，loss 在衰减段快速下降。
+- **在玩具上的教训**：WSD 在常数段的 loss 看起来比 cosine 高，**不要因此判断它更差**——比较必须在衰减结束之后。这一点在第 08 章读 loss 曲线时还会遇到。
+
+---
+## 7 新优化器一瞥：Lion 与 Muon
+
+### 7.1 Lion：只看符号
+
+Chen et al., *Symbolic Discovery of Optimization Algorithms*（arXiv 2302.06675）用程序搜索找到的优化器 Lion（EvoLved Sign Momentum）。论文 Program 1：
+
+$$c_t=\beta_1 m_{t-1}+(1-\beta_1)g_t,\qquad \theta_t=\theta_{t-1}-\eta\big(\mathrm{sign}(c_t)+\lambda\theta_{t-1}\big),\qquad m_t=\beta_2 m_{t-1}+(1-\beta_2)g_t$$
+
+默认 $\beta_1=0.9,\ \beta_2=0.99$。两个特点（摘要原话）：**只存一份动量**（比 Adam 省一份状态）；**每个参数的更新幅度都一样**（sign 的结果是 ±1）。因为更新的 RMS 恒为 1（比 Adam 的大），论文建议用**更小的学习率、更大的 decoupled weight decay**，保持 $\eta\lambda$ 差不多；论文里的例子大约是 lr 小 10 倍、λ 大 10 倍（§5，作为调参起点）。PyTorch 没有内置 Lion，下面只手写并验证「更新只取 ±η 加衰减项」。
+
+##CODE
+class MyLion:
+    """Lion（arXiv 2302.06675 Program 1）：一份动量 m；更新 = sign(β1 m + (1−β1) g) + λθ"""
+    def __init__(self, params, lr=1e-4, betas=(0.9, 0.99), weight_decay=0.0):
+        self.params, self.lr, self.betas, self.wd = list(params), lr, betas, weight_decay
+        self.m = [torch.zeros_like(p) for p in self.params]
+    @torch.no_grad()
+    def step(self):
+        b1, b2 = self.betas
+        for p, m in zip(self.params, self.m):
+            c = m * b1 + p.grad * (1 - b1)                        # 插值：用于更新
+            p.add_(torch.sign(c) + self.wd * p, alpha=-self.lr)   # 符号 + decoupled weight decay
+            m.mul_(b2).add_(p.grad, alpha=1 - b2)                 # 动量用另一个 β2 更新
+
+ps = make_params(); before = [p.detach().clone() for p in ps]
+lion = MyLion(ps, lr=1e-3)
+loss_lr(ps).backward(); lion.step()
+d = (ps[0].detach() - before[0]).abs()
+print(f"Lion 第一步：W 的 |Δ| 取值 = {sorted(set(round(v, 6) for v in d.flatten().tolist()))}（都等于 lr）")
+r_lion = run2d(lambda q: MyLion(q, 0.3), f_quad, P0, 60)
+print(f"Lion η=0.3 在二次函数上 60 步后 f = {f_quad(r_lion[-1]).item():.3e}，前 2 步位移 {[(r_lion[i+1]-r_lion[i]).tolist() for i in range(2)]}")
+
+##MD
+### 7.2 Muon：把整个矩阵的更新「正交化」
+
+Adam 是**逐坐标**预条件；Muon 把一个权重矩阵的动量 $M$（形状 $A\times B$）当成整体，用 Newton–Schulz 迭代近似求 $M=U\Sigma V^\top$ 的「正交部分」$UV^\top$——把更新的**所有奇异值拉到差不多一样大**。直觉：梯度矩阵通常被少数几个方向主导（奇异值很不均匀），正交化后，那些「小但有用」的方向也能得到同样大的更新。
+
+Moonshot 的 *Muon is Scalable for LLM Training*（arXiv 2502.16982）§2：
+
+$$M_t=\mu M_{t-1}+\nabla L_t,\quad O_t=\text{Newton–Schulz}(M_t),\quad W_t=W_{t-1}-\eta_t\big(0.2\cdot O_t\cdot\sqrt{\max(A,B)}+\lambda W_{t-1}\big)$$
+
+两个让它能扩展到大模型的改动（摘要）：**加 weight decay**；**调整每个参数矩阵的更新尺度**（上式的 $0.2\sqrt{\max(A,B)}$ 让更新的 RMS 和 AdamW 对齐，于是可以直接沿用 AdamW 的学习率和 wd）。Newton–Schulz 用 5 次迭代、系数 $(a,b,c)=(3.4445,-4.7750,2.0315)$。**非矩阵参数（RMSNorm、LM head、embedding）仍然用 AdamW**。论文报告在计算最优训练下约 2 倍于 AdamW 的计算效率，并用 Muon 训练了 3B/16B 的 MoE 模型 Moonlight（5.7T token）。
+
+Kimi K2（*Kimi K2: Open Agentic Intelligence*，arXiv 2507.20534）在此基础上提出 **MuonClip**：放大规模后 Muon 更容易出现**注意力 logit 爆炸**（论文说这个问题在他们的实验里 Muon 比 AdamW 更常见），于是在每次优化器更新之后，对最大 logit 超过阈值 $\tau$ 的注意力头，把 $W_q,W_k$ 按 $\gamma_h=\min(1,\tau/S^h_{\max})$ 缩放（QK-Clip；K2 用 $\tau=100$）。论文报告 15.5T token 的预训练没有出现 loss spike。
+
+本机的 PyTorch 2.15 已经内置了 `torch.optim.Muon`（默认 momentum 0.95、Nesterov、wd 0.1、5 步 Newton–Schulz、同样的系数；`adjust_lr_fn="match_rms_adamw"` 就是上式的 $0.2\sqrt{\max(A,B)}$）。手写一份和它对上，再看正交化对奇异值做了什么：
+
+##CODE
+NS_ABC = (3.4445, -4.7750, 2.0315)
+def newton_schulz(G, steps=5, abc=NS_ABC, dtype=torch.bfloat16, eps=1e-7):
+    """五次 Newton–Schulz 迭代：X ← aX + (b·XXᵀ + c·(XXᵀ)²)X，近似 UVᵀ。和 torch.optim._muon 的实现一致（bf16 计算）。"""
+    a, b, c = abc
+    X = G.to(dtype=dtype, copy=True)
+    tr = G.size(0) > G.size(1)
+    if tr: X = X.T                                     # 让 XXᵀ 是较小的那个 Gram 矩阵
+    X = X / X.norm().clamp(min=eps)                    # Frobenius 归一化 → 谱范数 ≤ 1
+    for _ in range(steps):
+        A_ = X @ X.T                                   # Gram 矩阵
+        B_ = torch.addmm(A_, A_, A_, beta=b, alpha=c)  # b·A + c·A²
+        X = torch.addmm(X, B_, X, beta=a)              # a·X + B·X
+    return X.T if tr else X
+
+class MyMuon:
+    """Muon（只用于 2 维参数）：Nesterov 动量 → Newton–Schulz 正交化 → 按 0.2·√max(A,B) 缩放 + decoupled wd"""
+    def __init__(self, params, lr=1e-3, momentum=0.95, weight_decay=0.1):
+        self.params, self.lr, self.mu, self.wd = list(params), lr, momentum, weight_decay
+        self.buf = [torch.zeros_like(p) for p in self.params]          # 1 份状态
+    @torch.no_grad()
+    def step(self):
+        for p, b in zip(self.params, self.buf):
+            b.lerp_(p.grad, 1 - self.mu)                               # b ← μ b + (1−μ) g（torch 实现用 lerp 形式）
+            u = newton_schulz(p.grad.lerp(b, self.mu))                 # Nesterov：用 (1−μ) g + μ b 做正交化
+            p.mul_(1 - self.lr * self.wd)
+            p.add_(u, alpha=-self.lr * 0.2 * math.sqrt(max(p.shape)))  # match_rms_adamw 的缩放
+
+mk_W = lambda: [make_params()[0]]                                       # Muon 只管矩阵参数
+loss_W = lambda ps: ((Xd @ ps[0] - Yd) ** 2).mean()
+compare(lambda ps: MyMuon(ps, 0.02), lambda ps: torch.optim.Muon(ps, lr=0.02, adjust_lr_fn="match_rms_adamw"), "Muon", steps=10,
+        params_fn=mk_W, loss_fn=loss_W)
+
+# 正交化前后的奇异值：一个被少数方向主导的「梯度」矩阵
+torch.manual_seed(0)
+Gm = torch.randn(64, 4) @ torch.randn(4, 128) * 3 + 0.3 * torch.randn(64, 128)   # 秩 4 的主成分 + 小噪声
+sv_before = torch.linalg.svdvals(Gm / Gm.norm())
+sv_after = torch.linalg.svdvals(newton_schulz(Gm).float())
+sv_exact = torch.linalg.svdvals(newton_schulz(Gm, steps=30, abc=(1.5, -0.5, 0.0), dtype=torch.float32))  # 经典三次迭代、多步：→ 精确 UVᵀ
+fig, ax = plt.subplots(figsize=(9, 3.6))
+ax.semilogy(sv_before, "o-", ms=3, color="#8f877d", label="原矩阵（Frobenius 归一化后）")
+ax.semilogy(sv_after, "o-", ms=3, color="#1d2bd8", label="Muon 的 5 步 NS（系数 3.4445, −4.775, 2.0315）")
+ax.semilogy(sv_exact, "--", color="#0b8a64", label="经典 NS 迭代 30 步（≈ 精确 UVᵀ，奇异值全为 1）")
+ax.set_xlabel("奇异值序号"); ax.set_ylabel("奇异值（对数轴）"); ax.set_title("正交化把更新的奇异值拉平"); ax.legend(fontsize=9); ax.grid(alpha=.3, which="both")
+plt.tight_layout(); plt.show()
+print(f"原矩阵：最大/最小奇异值 = {sv_before[0]/sv_before[-1]:.1f}；Muon NS 后奇异值范围 [{sv_after.min():.2f}, {sv_after.max():.2f}]")
+
+##MD
+**怎么读：** 原矩阵前 4 个奇异值比其余 60 个大一两个数量级；Muon 的 5 步迭代之后，所有奇异值都落在 1 附近的一个带里（打印的范围），并不精确等于 1——PyTorch 源码注释说这种系数「故意」只把奇异值推到 0.5～1.5 左右换取更少的迭代步，实测不影响效果；用经典三次迭代多跑几步才得到精确的 $UV^\top$。
+
+### 7.3 优化器状态占多少显存
+
+`distributed-inference-tutorial` 第 1 章 1.1 节算过「混合精度 + AdamW = 每参数 16 字节」（bf16 参数 2 + bf16 梯度 2 + fp32 主权重 4 + fp32 的 $m$、$v$ 各 4）。不同优化器的差别只在「额外状态」那一项：
+
+| 优化器 | 每个参数的额外状态 | fp32 状态字节 / 参数 |
+|---|---|---|
+| SGD（无动量） | 0 | 0 |
+| SGD + Momentum / Nesterov | 1 份（$b$） | 4 |
+| AdaGrad / RMSProp | 1 份（$s$ 或 $v$） | 4 |
+| Adam / AdamW | 2 份（$m$、$v$） | 8 |
+| Lion | 1 份（$m$） | 4 |
+| Muon | 矩阵参数 1 份（$M$）；非矩阵参数走 AdamW 2 份 | ≈ 4 |
+
+下面实测一下 `torch.optim` 里各优化器真的存了几份：
+
+##CODE
+def state_numel(opt_cls, **kw):
+    lin = nn.Linear(256, 256, bias=False)
+    opt = opt_cls(lin.parameters(), **kw)
+    lin(torch.randn(4, 256)).sum().backward(); opt.step()
+    n = sum(v.numel() for s in opt.state.values() for v in s.values() if torch.is_tensor(v) and v.numel() > 1)
+    return n / lin.weight.numel()
+for name, cls, kw in [("SGD", torch.optim.SGD, dict(lr=0.1)), ("SGD momentum", torch.optim.SGD, dict(lr=0.1, momentum=0.9)),
+                      ("RMSprop", torch.optim.RMSprop, dict(lr=0.1)), ("Adam", torch.optim.Adam, dict(lr=0.1)),
+                      ("AdamW", torch.optim.AdamW, dict(lr=0.1)), ("Muon", torch.optim.Muon, dict(lr=0.1))]:
+    print(f"{name:14s} 状态元素数 / 参数元素数 = {state_numel(cls, **kw):.0f}")
+
+##MD
+---
+## 8 真实训练里怎么做（8×H20 上跑 MiniMind 官方脚本）
+
+**【需要 GPU，本次未运行】** 下面的命令和代码没有在这台 CPU 机器上执行，参数名以 `minimind-tutorial/02_预训练.ipynb` 2.4 节的官方参数表为准。
+
+**1. 先跑一个短的 lr 扫描，而不是直接全量训练。** 固定其他一切，只改 `--learning_rate`，每个值跑几百步，看 loss 曲线和梯度范数：
+
+```bash
+cd minimind/trainer
+for lr in 2e-4 5e-4 1e-3 2e-3; do
+  torchrun --nproc_per_node 8 train_pretrain.py --learning_rate $lr --warmup_ratio 0.01 \
+      --epochs 1 --batch_size 32 --accumulation_steps 1 --grad_clip 1.0 --use_wandb   # 只看前几百步
+done
+```
+
+8 卡数据并行时全局 batch 是单卡的 8 倍（DDP 见 `distributed-inference-tutorial` 第 2 章）。如果你从单卡的配置迁移过来、把 batch 放大了，学习率通常也要跟着往上试（Adam 下常见的经验是按 $\sqrt{\text{batch 倍数}}$ 放大，未核对出处，当作扫描的起点而不是结论）。
+
+**2. 训练时盯这几样东西（每 log_interval 步打到 wandb / swanlab）：**
+
+```python
+# 放在 train_epoch 里 optimizer.step() 前后（官方脚本已有 loss 和 lr 的日志）
+gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)       # 返回的是裁剪前的范数
+W = [p for p in model.parameters() if p.ndim == 2]
+before = [w.detach().clone() for w in W[:4]]                                       # 抽几个矩阵就够
+scaler.step(optimizer); scaler.update()
+upd_ratio = max(((w - b).norm() / b.norm()).item() for w, b in zip(W[:4], before))
+wandb.log({"lr": lr, "grad_norm": gnorm.item(), "update_ratio": upd_ratio,
+           "clip_frac": float(gnorm > args.grad_clip)})
+```
+
+- **lr 曲线**：确认 `get_lr` 的 warmup 和衰减确实生效（最常见的 bug 是步数算错，衰减太早或根本没衰减）；
+- **grad_norm**：持续远大于 `grad_clip=1.0` 说明几乎每步都在裁剪，相当于学习率被悄悄调小了；突然的尖峰往往先于 loss spike；
+- **update_ratio**（$\|\Delta W\|/\|W\|$）：6.3 节那张图的量。早期远大于后期是正常的；如果第一步就是 0.1 量级，说明 lr 对当前初始化太大，应该加 warmup。
+
+**3. 想改优化器超参时，按这个顺序试：**
+
+1. **加 warmup**：`--warmup_ratio 0.01`～`0.05`（官方预训练默认 0）。放大模型或学习率时最便宜的保险。
+2. **β2 = 0.95、weight decay = 0.1、按 `param_groups` 分组**：官方脚本是 `optim.AdamW(model.parameters(), lr=args.learning_rate)`，改成第 4.5 节的 `build_param_groups(model, 0.1)` 并传 `betas=(0.9, 0.95)`：
+   ```python
+   groups, _ = build_param_groups(model, weight_decay=0.1)
+   optimizer = optim.AdamW(groups, lr=args.learning_rate, betas=(0.9, 0.95))
+   ```
+3. **SFT 阶段的 lr 比预训练小一两个数量级**（官方 full_sft 默认 1e-5）：权重已经训好，大学习率会冲掉预训练学到的东西。微调和 RL 的调参在第 07 章展开。
+4. **续训（`--from_resume 1`）一定要恢复 optimizer 状态**：`m`、`v` 丢了等于第一步又变成 sign 下降，loss 会跳一下（`minimind-tutorial` 第 2 章 2.6 节）。
+
+---
+## 9 练习
+
+##MD
+**练习 1：函数式 Adam。** 不用类、不用 `torch.optim`，写一个纯函数 `adam_step(p, g, m, v, t, lr, beta1, beta2, eps)`，返回更新后的 `(p, m, v)`（都是新张量，不原地修改）。测试会和 `torch.optim.Adam` 跑 10 步比较。
+
+##CODE
+def adam_step(p, g, m, v, t, lr=1e-3, beta1=0.9, beta2=0.999, eps=1e-8):
+    """t 从 1 开始计数。返回 (p_new, m_new, v_new)。"""
+    raise NotImplementedError
+
+def test_adam_step():
+    torch.manual_seed(3)
+    w0 = torch.randn(5, 3)
+    ref = w0.clone().requires_grad_(True); opt = torch.optim.Adam([ref], lr=0.1, betas=(0.9, 0.95))
+    p, m, v = w0.clone(), torch.zeros_like(w0), torch.zeros_like(w0)
+    for t in range(1, 11):
+        tgt = torch.randn(5, 3)
+        g = 2 * (p - tgt)                                     # loss = ((p − tgt)²).sum()
+        p, m, v = adam_step(p, g, m, v, t, lr=0.1, beta1=0.9, beta2=0.95)
+        ref.grad = 2 * (ref.detach() - tgt); opt.step()
+    assert torch.allclose(p, ref.detach(), atol=1e-6), f"10 步后与 torch.optim.Adam 差 {(p - ref.detach()).abs().max():.2e}"
+
+exercise("函数式 Adam", test_adam_step)
+
+##MD
+**练习 2：WSD 调度。** 写 `wsd_lr(step, total, peak, warmup_ratio=0.05, decay_ratio=0.2, min_ratio=0.1)`：前 `int(warmup_ratio*total)` 步从 0 线性升到 `peak`（第 `w` 步正好是 `peak`）；然后保持 `peak`，直到第 `total - int(decay_ratio*total)` 步；最后一段**用余弦**从 `peak` 降到 `min_ratio*peak`（最后一步正好是 `min_ratio*peak`）。
+
+##CODE
+def wsd_lr(step, total, peak, warmup_ratio=0.05, decay_ratio=0.2, min_ratio=0.1):
+    raise NotImplementedError
+
+def test_wsd():
+    T, pk = 1000, 2e-3
+    approx = lambda a, b: abs(a - b) < 1e-12 + 1e-9 * abs(b)
+    assert approx(wsd_lr(25, T, pk), pk / 2), "warmup 中点应是 peak/2"
+    assert approx(wsd_lr(50, T, pk), pk), "warmup 结束应是 peak"
+    assert approx(wsd_lr(500, T, pk), pk) and approx(wsd_lr(800, T, pk), pk), "稳定段应保持 peak"
+    assert approx(wsd_lr(1000, T, pk), 0.1 * pk), "最后一步应是 min_ratio·peak"
+    assert approx(wsd_lr(900, T, pk), pk * (0.1 + 0.45 * (1 + math.cos(math.pi * 0.5)))), "衰减段中点应是余弦的中点"
+    vals = [wsd_lr(s, T, pk) for s in range(800, 1001)]
+    assert all(a >= b for a, b in zip(vals, vals[1:])), "衰减段应单调不增"
+
+exercise("WSD 调度", test_wsd)
+
+##MD
+**练习 3：weight decay 分组。** 写 `split_decay(model)`，返回 `(decay_names, no_decay_names)` 两个**按 `named_parameters()` 顺序**的名字列表：bias、所有 1 维参数（norm 的 γ）、名字里含 `embed` 的参数不 decay，其余 decay。
+
+##CODE
+def split_decay(model):
+    raise NotImplementedError
+
+def test_split():
+    class Tiny(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed = nn.Embedding(10, 8); self.fc = nn.Linear(8, 8); self.norm = nn.LayerNorm(8)
+            self.head = nn.Linear(8, 10, bias=False)
+    d, nd = split_decay(Tiny())
+    assert d == ["fc.weight", "head.weight"], f"decay 组不对：{d}"
+    assert nd == ["embed.weight", "fc.bias", "norm.weight", "norm.bias"], f"no_decay 组不对：{nd}"
+
+exercise("weight decay 分组", test_split)
+
+##MD
+---
+## 10 本章要点
+
+1. **学习率的上限由最陡方向决定**（$\eta<2/\lambda_{\max}$），**收敛速度由最平缓方向决定**；条件数大 ⇒ 固定学习率的梯度下降又慢又之字形，步数 ∝ 条件数。
+2. **动量是梯度的指数滑动平均**：一致的方向累积（有效学习率 $\eta/(1-\mu)$），震荡的方向抵消；代价是过冲，Nesterov 刹车更早。PyTorch 的 buffer 第一步等于梯度、lr 乘在外面。
+3. **Adam = 动量分子 + RMSProp 分母 + bias correction**；$\hat m/\sqrt{\hat v}$ 无量纲，学习率≈每步每个参数挪多少；第一步就是 sign 下降。
+4. **bias correction** 抵消 0 初始化带来的 $1-\beta^t$ 偏差；不修正时早期步长被放大好几倍。**ε** 决定多小的梯度会被当成噪声（Llama 2 用 1e-5）。
+5. **β2 = 0.95** 让二阶矩几十步内跟上梯度突变，避免「分子变大、分母没变」导致的更新放大；Llama 2 和 DeepSeek-V3 都是 β=(0.9, 0.95)、wd 0.1、clip 1.0。
+6. **Adam + L2 ≠ AdamW**：L2 项会被自适应分母除掉，衰减强度被梯度尺度左右；AdamW 直接按 $\eta\lambda$ 缩参数。PyTorch 的 AdamW 衰减乘的是当前 lr。bias、norm 的 γ（通常还有 embedding）不 decay。
+7. **调度**：warmup 防止 Adam 早期的大步长和初始化附近的陡地形；cosine 需要预知总步数，MiniMind 的 `get_lr` 衰减到 10% 峰值；WSD 常数段可延长、衰减段可分叉，比较 WSD 和 cosine 要等衰减结束。
+8. **新优化器**：Lion 只存一份动量、更新取符号（要更小的 lr、更大的 wd）；Muon 把矩阵更新的奇异值拉平，Kimi K2 加 QK-Clip 防止注意力 logit 爆炸。
+
+---
+## 面试题（附参考答案）
+
+**Q1：Adam 和 AdamW 的区别是什么？为什么对 SGD 来说 L2 和 weight decay 等价，对 Adam 却不等价？**
+<details><summary>参考答案</summary>
+
+SGD：$\theta-\eta(g+\lambda\theta)=(1-\eta\lambda)\theta-\eta g$，L2 的梯度项恰好等于每步按比例缩参数，二者等价。Adam：L2 的 $\lambda\theta$ 混进梯度，进入 $m$、被 $\sqrt{\hat v}$ 除，所以梯度大的参数衰减得少、梯度小的衰减得多（本章 4.4 节：纯噪声梯度下，大噪声组几乎不衰减，小噪声组近似线性地很快归零）。AdamW 把衰减拿到自适应分母之外：$\theta\leftarrow\theta-\eta(\hat m/(\sqrt{\hat v}+\epsilon)+\lambda\theta)$，所有参数按相同比例缩。论文 Loshchilov & Hutter（1711.05101）Proposition 1/2。补充：PyTorch 的 AdamW 衰减是 `param *= 1 - lr*wd`，乘的是当前学习率。
+</details>
+
+**Q2：Adam 为什么需要 bias correction？不做会怎样？**
+<details><summary>参考答案</summary>
+
+$m_0=v_0=0$，梯度恒定为 $g$ 时 $m_t=(1-\beta_1^t)g$、$v_t=(1-\beta_2^t)g^2$，早期都偏向 0。除以 $1-\beta^t$ 正好抵消。两个都不修时步长是 $\frac{1-\beta_1^t}{\sqrt{1-\beta_2^t}}$ 倍：$\beta_2=0.999$ 时第 1 步 3.16 倍、第 10 步左右约 6.5 倍、1000 步还有 1.26 倍，容易早期发散（论文 §3、§5）。只修 $v$ 不修 $m$ 则早期步长偏小。
+</details>
+
+**Q3：为什么 LLM 预训练常用 β2 = 0.95 而不是默认的 0.999？**
+<details><summary>参考答案</summary>
+
+$v$ 的记忆长度约 $1/(1-\beta_2)$：0.999 约 1000 步，0.95 约 20 步。梯度突然变大时，$m$（β1=0.9）十几步就跟上，0.999 的 $v$ 上千步才跟上，$\hat m/\sqrt{\hat v}$ 被放大成几倍，在最危险的时候加大了步长，诱发 loss spike；突变过后，$v$ 又记着大梯度很久，更新被压得很小。0.95 反应快得多。代价是 $v$ 的估计噪声更大。Llama 2、DeepSeek-V3 都用 (0.9, 0.95)（原文没有解释理由，这是常见解释）。
+</details>
+
+**Q4：warmup 的作用是什么？有了 bias correction 为什么还要 warmup？**
+<details><summary>参考答案</summary>
+
+bias correction 修的是 EMA 的**均值偏差**，但修完后 Adam 第一步就是 $\pm\eta$ 的 sign 步——每个参数都挪满 $\eta$，而早期 $\hat v$ 只用了很少的样本估计，方差很大（RAdam 1908.03265 的论点：warmup 起降方差作用）。另外随机初始化附近的地形更陡（$\eta<2/\lambda_{\max}$ 更紧），Post-LN 结构早期梯度不稳定。warmup 让学习率在这些风险最大的前几百/几千步里从小到大。本章玩具实验（6.3 节）里，峰值 3e-2 不 warmup 时第一步 $\|\Delta\theta\|/\|\theta\|\approx1.5$，权重被整体改写，前几十步 loss 下降明显变慢，3 个种子的验证 loss 平均 0.826；加 10% warmup 后是 0.716。
+</details>
+
+**Q5：cosine 和 WSD 调度有什么区别？各适合什么场景？**
+<details><summary>参考答案</summary>
+
+cosine 从 warmup 结束起就开始按余弦衰减，整条曲线由总步数决定，必须事先确定训练长度；中途想延长没法接着训。WSD = warmup + 长时间常数 + 最后约 10% 的快速衰减（MiniCPM 2404.06395 §4），常数段可延长，可以从任意 checkpoint 分叉做衰减，适合预算不确定、需要产出多个中间模型或做继续预训练。WSD 在衰减前 loss 偏高，衰减段 loss 快速下降，所以比较要在衰减结束后。DeepSeek-V3 的调度也是 warmup → 常数 → 衰减的形状。
+</details>
+
+**Q6：学习率太大和太小，在 loss 曲线和参数轨迹上分别是什么样？上限由什么决定？**
+<details><summary>参考答案</summary>
+
+太小：平缓方向几乎不动，loss 下降很慢但平滑。合适但偏大：陡方向来回振荡（之字形），loss 有锯齿但整体下降。超过 $2/\lambda_{\max}$：陡方向的振幅每步放大，loss 指数增长直到 NaN。上限由最陡方向的曲率决定，所以训练中曲率变大（比如注意力 logit 变大）时，原来安全的学习率也可能变得不安全。
+</details>
+
+**Q7：动量的直觉是什么？PyTorch 的 SGD momentum 和 Sutskever 写法有什么不同？**
+<details><summary>参考答案</summary>
+
+$b_t=\sum\mu^k g_{t-k}$ 是梯度的（未归一化）指数滑动平均：方向一致的维度累积速度（稳态有效学习率 $\eta/(1-\mu)$），来回震荡的维度互相抵消。PyTorch：$b=\mu b+g,\ \theta-=\eta b$，lr 在外面，第一步 $b=g$；Sutskever：$v=\mu v+\eta g,\ \theta-=v$，lr 在里面，第一步从 0 开始。学习率固定时等价，**学习率随时间变化时不等价**（PyTorch 改 lr 立刻改变整个速度的步长）。
+</details>
+
+**Q8：哪些参数不应该做 weight decay？为什么？代码里怎么做？**
+<details><summary>参考答案</summary>
+
+bias（只是平移，没有尺度问题）、归一化层的 γ（中性值是 1 而不是 0，往 0 拉会压掉这一层的输出），通常还有 embedding（稀有 token 很少有梯度，会一直被缩小；但这是选择不是定论）。实现：遍历 `named_parameters()`，`p.ndim < 2` 或名字含 embed 的放进 `weight_decay=0` 的组，其余放进 `weight_decay=0.1` 的组，把两个 dict 传给 AdamW。注意 tied embedding 时 embedding 和 lm_head 是同一个张量。
+</details>
+
+**Q9：Adam 的 ε 有什么作用？为什么有的模型用 1e-5 而不是 1e-8？**
+<details><summary>参考答案</summary>
+
+更新 ≈ $\eta|g|/(|g|+\epsilon)$：$|g|\gg\epsilon$ 时满步长，$|g|\ll\epsilon$ 时退化为学习率 $\eta/\epsilon$ 的 SGD。ε 大一些，能避免把非常小（往往是噪声或数值误差）的梯度放大成满步长，在低精度训练里也更稳。Llama 2 用 1e-5。
+</details>
+
+**Q10：Adam、AdamW、Lion、Muon 各存几份优化器状态？混合精度 AdamW 每个参数多少字节？**
+<details><summary>参考答案</summary>
+
+SGD 0 份、Momentum 1 份、Adam/AdamW 2 份（$m,v$）、Lion 1 份（$m$）、Muon 矩阵参数 1 份（动量），非矩阵参数用 AdamW。混合精度 AdamW：bf16 参数 2 + bf16 梯度 2 + fp32 主权重 4 + fp32 $m$、$v$ 各 4 = 16 字节/参数（`distributed-inference-tutorial` 第 1 章 1.1 节）。
+</details>
+
+**Q11：Muon 的核心思想是什么？Moonshot 为了把它扩展到大模型做了哪些改动？Kimi K2 的 MuonClip 解决什么问题？**
+<details><summary>参考答案</summary>
+
+Muon 对每个权重矩阵的动量做 Newton–Schulz 迭代近似正交化（$UV^\top$），让更新的各个奇异方向一样大，相当于矩阵级的预条件。Moonshot（2502.16982）加了 weight decay，并把更新乘以 $0.2\sqrt{\max(A,B)}$ 让其 RMS 和 AdamW 对齐，从而能沿用 AdamW 的超参；非矩阵参数仍用 AdamW。Kimi K2（2507.20534）发现规模变大后 Muon 更容易出现注意力 logit 爆炸，提出 QK-Clip：每步更新后，对最大 logit 超过 τ（K2 用 100）的头按 $\min(1,\tau/S_{\max})$ 缩放 $W_q,W_k$。
+</details>
+
+**Q12：给你一个新模型，你会怎么定 lr 和调度？**
+<details><summary>参考答案</summary>
+
+先抄一个相近规模的公开配置作为起点（AdamW β=(0.9,0.95)、wd 0.1、clip 1.0、warmup 几百到 2000 步、cosine 到 10% 或 WSD）。再在小规模上做短的 lr 扫描（按 2～3 倍间隔），选 loss 下降最快又不出现 spike 的最大值附近，略往小取；放大模型时峰值 lr 往小调（Llama 2：70B 是 7B 的一半）。训练时盯 lr 曲线、grad norm（有多少步在裁剪）、update/param 比，出现 spike 先查数据和 β2、warmup，再考虑降 lr。这部分在第 06 章（调参方法论）展开。
+</details>
+
+### 延伸阅读
+
+- Kingma & Ba, *Adam: A Method for Stochastic Optimization*, arXiv 1412.6980（Algorithm 1；§3 bias correction）
+- Loshchilov & Hutter, *Decoupled Weight Decay Regularization*, arXiv 1711.05101（Algorithm 2；§2 Proposition 1、2）
+- Loshchilov & Hutter, *SGDR: Stochastic Gradient Descent with Warm Restarts*, arXiv 1608.03983（§3 式 (5) cosine annealing）
+- Liu et al., *On the Variance of the Adaptive Learning Rate and Beyond*（RAdam）, arXiv 1908.03265
+- Hu et al., *MiniCPM: Unveiling the Potential of Small Language Models with Scalable Training Strategies*, arXiv 2404.06395（§4 WSD 调度）
+- Touvron et al., *Llama 2: Open Foundation and Fine-Tuned Chat Models*, arXiv 2307.09288（§2.2 训练超参）
+- DeepSeek-AI, *DeepSeek-V3 Technical Report*, arXiv 2412.19437（§4.2 超参）
+- Chen et al., *Symbolic Discovery of Optimization Algorithms*（Lion）, arXiv 2302.06675
+- Liu et al.（Moonshot AI）, *Muon is Scalable for LLM Training*, arXiv 2502.16982
+- Kimi Team, *Kimi K2: Open Agentic Intelligence*, arXiv 2507.20534（MuonClip / QK-Clip）
+
+**下一段**：第 06 章「调参方法论」——本章的每个超参，在真实训练里按什么顺序扫、看什么指标定下来。
+
+##CODE
+print(f"整本 notebook 运行时间：{time.time() - T0:.0f}s")

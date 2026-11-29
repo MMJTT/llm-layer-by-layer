@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MiniMind 原理动画</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700&family=Spectral:ital,wght@1,500;1,600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a calm course map for someone learning LLM internals step by step
+   IDEA: a transit line: one token's journey from model structure to RL, eight stations
+   PICTURE: the line itself, large, each station a link; cards with a tiny drawing of each page's key figure
+   COLOUR and TYPE: same system as the animation pages (blue / teal / amber / magenta), Noto Serif SC titles
+   LAYOUT: header, line map, then four bands of cards grouped by stage */
+/* VOICE   everyday learning: a careful textbook figure, calm and exact
+   IDEA    the figure plate of a good ML textbook, made to move: real matrices, real numbers, one step at a time
+   PICTURE the computation itself, drawn large; tensors as coloured grids whose cells carry the numbers
+   COLOUR  white (night #0d0e18), ink, ultramarine accent; Q blue, K vermilion, V green, scores berry, output amber
+   TYPE    Noto Serif SC 700 for titles, Inter + Noto Sans SC for text, Spectral italic for maths, JetBrains Mono for code
+   LAYOUT  laptop: stage left, lesson panel right; phone: title, stage, sticky controls, lesson */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf3);--ink2:light-dark(#5d5a66,#a3a2b6);
+--line:light-dark(#e2e3ea,#262940);--panel:light-dark(#f5f6fa,#131526);--accent:light-dark(#1d2bd8,#8b96ff);
+--q:light-dark(#1d2bd8,#8b96ff);--k:light-dark(#d9480f,#ff8157);--v:light-dark(#0b8a64,#3fd3a0);
+--s:light-dark(#b5257f,#f07cc4);--o:light-dark(#b7791f,#f2b84b);--x:light-dark(#3b3f4a,#c3c6d4);
+--chip:light-dark(#ffffff,#1a1c2e);--codebg:light-dark(#0f1226,#080914);--codeink:#dfe3ff}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 Inter,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;overflow-x:clip;-webkit-text-size-adjust:100%}
+a{color:var(--accent)}
+.wrap{max-width:1400px;margin:0 auto;padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+.hd{padding-top:clamp(18px,3vw,40px);padding-bottom:clamp(14px,2vw,24px);border-bottom:1px solid var(--line)}
+.hd .top{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:14px;color:var(--ink2);margin-bottom:10px}
+.hd .top a{text-decoration:none;font-weight:500}
+.hd h1{font:700 clamp(28px,4.2vw,46px)/1.1 "Noto Serif SC",serif;letter-spacing:-.01em;margin:0 0 10px;text-wrap:balance}
+.hd p{margin:0;max-width:68ch;color:var(--ink2);font-size:16px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:12px;font-size:14px;color:var(--ink2)}
+.legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.legend i{width:12px;height:12px;border-radius:3px;display:inline-block}
+.grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
+@media(min-width:1000px){.grid{grid-template-columns:minmax(0,1fr) 380px}.panel{border-left:1px solid var(--line);position:sticky;top:0;max-height:100svh;overflow:auto}}
+.stagecol{padding-top:16px}
+.fig{position:relative;min-height:300px;touch-action:manipulation}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font:500 13px/1.3 Inter,sans-serif;padding:5px 8px;border-radius:6px;opacity:0;transition:opacity .15s;white-space:nowrap;z-index:2}
+.readout{min-height:3.4em;margin:6px 0 0;padding:10px 14px;border-radius:10px;background:var(--panel);font-size:15px;line-height:1.55;color:var(--ink);overflow-wrap:anywhere}
+.readout:empty{background:transparent}
+.readout b{font-weight:600}
+.readout .m{font-family:Spectral,"Noto Serif SC",serif;font-style:italic;font-size:17px}
+.ctrl{display:flex;align-items:center;gap:8px;padding:12px 0;background:var(--bg);z-index:3}
+@media(max-width:999px){.ctrl{position:sticky;bottom:0;border-top:1px solid var(--line);padding-bottom:max(12px,env(safe-area-inset-bottom,0px))}}
+.ctrl button{flex:none;width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--chip);color:var(--ink);display:grid;place-items:center;cursor:pointer}
+.ctrl button:hover{border-color:var(--accent)}
+.ctrl button:focus-visible,.steps button:focus-visible,.ctrl input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ctrl button.play{width:52px;height:52px;background:var(--accent);border-color:var(--accent);color:#fff}
+:root[data-theme=dark] .ctrl button.play{color:#0d0e18}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .ctrl button.play{color:#0d0e18}}
+.ctrl button:disabled{opacity:.35;cursor:default}
+.ctrl svg{width:20px;height:20px}
+.ctrl input[type=range]{flex:1;appearance:none;-webkit-appearance:none;height:44px;background:transparent;cursor:pointer}
+.ctrl input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--line) var(--p,0%))}
+.ctrl input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--line) var(--p,0%))}
+.ctrl input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:var(--bg);border:3px solid var(--accent);margin-top:-8px}
+.ctrl input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:var(--bg);border:3px solid var(--accent)}
+.cnt{flex:none;font:500 14px Inter,sans-serif;color:var(--ink2);font-variant-numeric:tabular-nums;white-space:nowrap;min-width:3.6em;text-align:right}
+.panel{padding:18px 0 32px}
+@media(min-width:1000px){.panel{padding:22px 0 32px 26px}}
+.sn{font-size:14px;color:var(--accent);font-weight:600}
+.panel h2{font:700 24px/1.25 "Noto Serif SC",serif;margin:4px 0 10px;text-wrap:balance}
+.sb{font-size:16px;line-height:1.7}
+.sb p{margin:0 0 10px}
+.sb b{font-weight:600}
+.sb .q{color:var(--q);font-weight:600}.sb .k{color:var(--k);font-weight:600}.sb .v{color:var(--v);font-weight:600}.sb .s{color:var(--s);font-weight:600}.sb .o{color:var(--o);font-weight:600}
+.formula{font:italic 500 20px/1.5 Spectral,"Noto Serif SC",serif;margin:12px 0;padding:10px 14px;border-left:3px solid var(--accent);background:var(--panel);border-radius:0 8px 8px 0;overflow-x:auto;white-space:nowrap}
+.formula:empty{display:none}
+.formula .n{font-style:normal;font-family:Inter,sans-serif;font-size:16px}
+.shapes{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;margin:12px 0;font-size:15px}
+.shapes:empty{display:none}
+.shapes dt{font-family:Spectral,serif;font-style:italic;font-size:17px;white-space:nowrap}
+.shapes dd{margin:0;font-family:"JetBrains Mono",monospace;font-size:14px;color:var(--ink2);overflow-wrap:anywhere}
+.code{margin:12px 0;padding:12px 14px;border-radius:10px;background:var(--codebg);color:var(--codeink);font:13px/1.6 "JetBrains Mono",ui-monospace,monospace;overflow-x:auto;white-space:pre}
+.code:empty{display:none}
+.code .c{color:#8f97c7}
+.steps{list-style:none;margin:20px 0 0;padding:16px 0 0;border-top:1px solid var(--line);display:grid;gap:2px;counter-reset:s}
+.steps button{width:100%;text-align:left;display:flex;gap:10px;align-items:baseline;background:none;border:0;color:var(--ink2);font:15px/1.4 Inter,"Noto Sans SC",sans-serif;padding:8px 10px;border-radius:8px;cursor:pointer;min-height:40px}
+.steps button::before{counter-increment:s;content:counter(s);flex:none;width:1.6em;font-variant-numeric:tabular-nums;color:var(--ink2);text-align:right}
+.steps button:hover{background:var(--panel);color:var(--ink)}
+.steps button[aria-current=step]{background:var(--panel);color:var(--ink);font-weight:600}
+.steps button[aria-current=step]::before{color:var(--accent)}
+.ft{border-top:1px solid var(--line);padding-top:18px;padding-bottom:32px;font-size:14px;color:var(--ink2)}
+.ft p{margin:0 0 6px;max-width:80ch}
+/* svg */
+svg text{font-family:Inter,"Noto Sans SC",sans-serif;fill:var(--ink)}
+svg .nd{transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .45s}
+svg .cell{transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .35s}
+svg .cell rect{transition:fill .25s}
+svg .cell text{font:500 13px Inter,sans-serif;text-anchor:middle;pointer-events:none;transition:opacity .25s}
+svg .ml{font:600 16px Spectral,"Noto Serif SC",serif;font-style:italic;text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1)}
+svg .ms{font:13px "JetBrains Mono",monospace;fill:var(--ink2);text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1)}
+svg .rl{font:500 14px Inter,"Noto Sans SC",sans-serif;text-anchor:end;transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .3s}
+svg .cl{font:13px Inter,"Noto Sans SC",sans-serif;fill:var(--ink2);text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .3s}
+svg .hb{fill:none;stroke:var(--ink);stroke-width:2.5;transition:transform .22s ease-out,opacity .2s}
+svg .hb.a{stroke:var(--accent)}
+svg .t-big{font:italic 600 22px Spectral,"Noto Serif SC",serif}
+svg .t-mid{font:500 15px Inter,"Noto Sans SC",sans-serif}
+svg .t-sm{font:13px Inter,"Noto Sans SC",sans-serif;fill:var(--ink2)}
+svg .t-ttl{font:700 16px "Noto Serif SC",serif}
+svg .t-c{text-anchor:middle}
+svg .t-e{text-anchor:end}
+svg .bx rect{transition:fill .3s,stroke .3s}
+svg .bx text{text-anchor:middle;pointer-events:none}
+svg .clk{cursor:pointer}
+svg .clk:hover rect{stroke:var(--accent);stroke-width:2.5}
+svg .arr{fill:none;stroke:var(--ink2);stroke-width:1.6}
+svg .arr.a{stroke:var(--accent)}
+svg .pth{fill:none;transition:stroke-width .3s,opacity .3s,stroke .3s}
+@media(prefers-reduced-motion:reduce){svg .nd,svg .cell,svg .ml,svg .ms,svg .rl,svg .cl,svg .hb{transition:none}}
+svg .t-big.sm{font-size:18px}
+
+.map{position:relative;height:250px;margin:clamp(16px,3vw,32px) 0 8px}
+.map>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.map a{cursor:pointer}
+.map .st circle{transition:transform .25s ease;transform-box:fill-box;transform-origin:center}
+.map .st:hover circle.ring,.map .st:focus circle.ring{transform:scale(1.15)}
+.map .st:focus{outline:none}
+.map .st:focus-visible circle.ring{stroke:var(--ink);stroke-width:3}
+.map text{font-family:Inter,"Noto Sans SC",sans-serif}
+.map .nm{font-size:15px;font-weight:600;fill:var(--ink)}
+.map .sb{font-size:12.5px;fill:var(--ink2)}
+.map .num{font:600 15px Inter,sans-serif;fill:#fff}
+.map .grp{font-size:13px;font-weight:600}
+.how{display:flex;flex-wrap:wrap;gap:6px 20px;color:var(--ink2);font-size:14px;margin:0 0 8px}
+.how b{color:var(--ink);font-weight:600}
+.band{padding:clamp(22px,3vw,40px) 0;border-top:1px solid var(--line)}
+.band h2{font:700 22px/1.2 "Noto Serif SC",serif;margin:0 0 4px;display:flex;align-items:center;gap:10px}
+.band h2 i{width:12px;height:12px;border-radius:50%;background:var(--c);flex:none}
+.band>p{margin:0 0 18px;color:var(--ink2);max-width:70ch}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px}
+.card{display:grid;grid-template-columns:132px minmax(0,1fr);gap:14px;align-items:start;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--panel);color:inherit;text-decoration:none;transition:border-color .2s,transform .2s}
+.card:hover{border-color:var(--c);transform:translateY(-2px)}
+.card:focus-visible{outline:3px solid var(--c);outline-offset:2px}
+.card svg{width:132px;height:88px;border-radius:9px;background:var(--bg);display:block}
+.card h3{margin:0 0 4px;font:600 17px/1.3 Inter,"Noto Sans SC",sans-serif}
+.card h3 span{color:var(--c);font-variant-numeric:tabular-nums;margin-right:6px}
+.card p{margin:0 0 8px;font-size:14.5px;line-height:1.5;color:var(--ink2)}
+.card .meta{font-size:13px;color:var(--ink2)}
+.card .meta b{color:var(--c);font-weight:600}
+.th .l{stroke:var(--line);fill:none}.th .i{stroke:var(--ink2);fill:none;stroke-width:1.5}
+.fq{fill:var(--q)}.fk{fill:var(--k)}.fv{fill:var(--v)}.fs{fill:var(--s)}.fo{fill:var(--o)}.fx{fill:var(--x)}.fl{fill:var(--line)}
+.sq{stroke:var(--q)}.sk{stroke:var(--k)}.sv{stroke:var(--v)}.ss{stroke:var(--s)}.so{stroke:var(--o)}
+footer{border-top:1px solid var(--line);padding:24px 0 48px;color:var(--ink2);font-size:14px}
+footer p{max-width:75ch;margin:0 0 8px}
+@media(max-width:600px){.map{height:auto}.card{grid-template-columns:96px minmax(0,1fr);gap:12px}.card svg{width:96px;height:64px}}
+@media(prefers-reduced-motion:reduce){.map .st circle,.card{transition:none}}
+</style>
+</head>
+<body>
+<header class="hd"><div class="wrap">
+<div class="top"><span>大模型原理动画 · 目录</span></div>
+<h1>MiniMind 原理动画：从注意力一路到强化学习</h1>
+<p>8 个可以一步步播放的动画，用 MiniMind 的真实维度和名字，把模型结构、推理、微调和后训练里最核心的计算画出来。建议按线路顺序看，每站都能单独打开。</p>
+</div></header>
+<main class="wrap">
+<div class="map" id="map" aria-label="学习路线图"><svg id="msvg" role="img" aria-label="8 个动画的学习路线"></svg></div>
+<div class="how"><span><b>← →</b> 翻页</span><span><b>空格</b> 播放 / 暂停</span><span>拖动滑块跳到任意一步</span><span>带边框的方块和词可以点</span><span>悬停或点格子看数值</span></div>
+<section class="band" style="--c:var(--q)"><h2><i></i>架构基础</h2><p>先看清模型里每个零件在算什么：注意力怎么混合上下文，整机怎么搭起来，位置信息从哪来。</p><div class="cards"><a class="card" href="attention.html" style="--c:var(--q)"><svg class="th" viewBox="0 0 132 88" aria-hidden="true"><rect x="30" y="8" width="15" height="15" rx="3" class="fs" opacity="0.35"/><rect x="48" y="8" width="15" height="15" rx="3" class="fl" opacity="1"/><rect x="66" y="8" width="15" height="15" rx="3" class="fl" opacity="1"/><rect x="84" y="8" width="15" height="15" rx="3" class="fl" opacity="1"/><rect x="30" y="26" width="15" height="15" rx="3" class="fs" opacity="0.675"/><rect x="48" y="26" width="15" height="15" rx="3" class="fs" opacity="0.35"/><rect x="66" y="26" width="15" height="15" rx="3" class="fl" opacity="1"/><rect x="84" y="26" width="15" height="15" rx="3" class="fl" opacity="1"/><rect x="30" y="44" width="15" height="15" rx="3" class="fs" opacity="1.0"/><rect x="48" y="44" width="15" height="15" rx="3" class="fs" opacity="0.675"/><rect x="66" y="44" width="15" height="15" rx="3" class="fs" opacity="0.35"/><rect x="84" y="44" width="15" height="15" rx="3" class="fl" opacity="1"/><rect x="30" y="62" width="15" height="15" rx="3" class="fs" opacity="0.5125"/><rect x="48" y="62" width="15" height="15" rx="3" class="fs" opacity="1.0"/><rect x="66" y="62" width="15" height="15" rx="3" class="fs" opacity="0.675"/><rect x="84" y="62" width="15" height="15" rx="3" class="fs" opacity="0.35"/></svg><div><h3><span>1</span>注意力 QKV</h3><p>4 个 token、2 个头，从 embedding 逐格算到 softmax、加权求和、W_O 和残差，最后看 MiniMind 的 GQA（8 个 Q 头共用 4 组 KV）。</p><div class="meta"><b>16 步</b> · Q·Kᵀ、掩码、softmax</div></div></a><a class="card" href="architecture.html" style="--c:var(--q)"><svg class="th" viewBox="0 0 132 88" aria-hidden="true"><rect x="34" y="8" width="64" height="11" rx="3" class="fx" opacity="0.22"/><rect x="30" y="23" width="72" height="11" rx="3" class="fx" opacity="0.22"/><rect x="26" y="38" width="80" height="11" rx="3" class="fq" opacity="1"/><rect x="30" y="53" width="72" height="11" rx="3" class="fx" opacity="0.22"/><rect x="34" y="68" width="64" height="11" rx="3" class="fx" opacity="0.22"/><path d="M66 19v4M66 34v4M66 49v4M66 64v4" class="i"/></svg><div><h3><span>2</span>整体架构</h3><p>tokenizer → embedding → 8 个 Block → lm_head → 采样，每个方框都能点进去；RMSNorm、SwiGLU、温度和 top-p，以及 63.9M 参数都花在了哪。</p><div class="meta"><b>13 步</b> · 一个 token 从进到出</div></div></a><a class="card" href="rope.html" style="--c:var(--q)"><svg class="th" viewBox="0 0 132 88" aria-hidden="true"><circle cx="66" cy="44" r="32" class="l" stroke-width="1.5"/><path d="M66 44L92 26" class="sq" stroke-width="4" stroke-linecap="round"/><path d="M66 44L96 52" class="sk" stroke-width="4" stroke-linecap="round"/><path d="M84 33A22 22 0 0 1 87 50" fill="none" class="ss" stroke-width="2"/></svg><div><h3><span>3</span>RoPE</h3><p>为什么注意力本身分不清词序，旋转如何让分数只看相对距离；rotate_half 的配对方式、cos/sin 表、远程衰减和 YaRN 外推。</p><div class="meta"><b>11 步</b> · 用旋转写入位置</div></div></a></div></section>
+<section class="band" style="--c:var(--v)"><h2><i></i>推理</h2><p>模型训好以后怎么高效地一个 token 一个 token 往外吐。</p><div class="cards"><a class="card" href="kvcache.html" style="--c:var(--v)"><svg class="th" viewBox="0 0 132 88" aria-hidden="true"><rect x="38" y="8" width="24" height="11" rx="2" class="fk" opacity="0.45"/><rect x="70" y="8" width="24" height="11" rx="2" class="fv" opacity="0.45"/><rect x="38" y="23" width="24" height="11" rx="2" class="fk" opacity="0.45"/><rect x="70" y="23" width="24" height="11" rx="2" class="fv" opacity="0.45"/><rect x="38" y="38" width="24" height="11" rx="2" class="fk" opacity="0.45"/><rect x="70" y="38" width="24" height="11" rx="2" class="fv" opacity="0.45"/><rect x="38" y="53" width="24" height="11" rx="2" class="fk" opacity="0.45"/><rect x="70" y="53" width="24" height="11" rx="2" class="fv" opacity="0.45"/><rect x="38" y="68" width="24" height="11" rx="2" class="fk" opacity="1"/><rect x="70" y="68" width="24" height="11" rx="2" class="fv" opacity="1"/></svg><div><h3><span>4</span>KV Cache</h3><p>不用 cache 时的重复计算，prefill 和 decode 两个阶段，cache 一行行长大；每个 token 占多少显存，GQA 为什么能把它砍半。</p><div class="meta"><b>10 步</b> · prefill 与 decode</div></div></a></div></section>
+<section class="band" style="--c:var(--o)"><h2><i></i>微调</h2><p>让预训练模型学会对话：只在回答上算 loss，以及只训练一小撮参数的 LoRA。</p><div class="cards"><a class="card" href="lora.html" style="--c:var(--o)"><svg class="th" viewBox="0 0 132 88" aria-hidden="true"><rect x="14" y="12" width="56" height="56" rx="4" class="fx" opacity=".2"/><rect x="84" y="12" width="10" height="56" rx="2" class="fv"/><rect x="100" y="12" width="22" height="10" rx="2" class="fk"/><text x="42" y="82" text-anchor="middle" font-size="10" fill="currentColor" opacity=".6">W₀</text><text x="104" y="82" text-anchor="middle" font-size="10" fill="currentColor" opacity=".6">B·A</text></svg><div><h3><span>5</span>LoRA</h3><p>全参微调的代价，ΔW = B·A 的低秩分解，主路加旁路的前向，B = 0 初始化，只有 A、B 拿梯度，以及合并和插拔 adapter。</p><div class="meta"><b>11 步</b> · 低秩旁路</div></div></a><a class="card" href="sft.html" style="--c:var(--o)"><svg class="th" viewBox="0 0 132 88" aria-hidden="true"><rect x="10.0" y="34" width="9" height="20" rx="2" class="fl"/><rect x="21.4" y="34" width="9" height="20" rx="2" class="fl"/><rect x="32.8" y="34" width="9" height="20" rx="2" class="fl"/><rect x="44.2" y="34" width="9" height="20" rx="2" class="fl"/><rect x="55.6" y="34" width="9" height="20" rx="2" class="fl"/><rect x="67.0" y="34" width="9" height="20" rx="2" class="fl"/><rect x="78.4" y="34" width="9" height="20" rx="2" class="fo"/><rect x="89.8" y="34" width="9" height="20" rx="2" class="fo"/><rect x="101.2" y="34" width="9" height="20" rx="2" class="fo"/><rect x="112.60000000000001" y="34" width="9" height="20" rx="2" class="fo"/><path d="M10 64h63" class="i" stroke-dasharray="3 3"/><path d="M78 64h43" class="so" stroke-width="2"/></svg><div><h3><span>6</span>SFT</h3><p>labels 为什么错一位，每个位置一次 6400 选 1 的交叉熵；套上 chat template 后用 −100 只在助手回答上算 loss，还有截断的坑。</p><div class="meta"><b>9 步</b> · loss mask</div></div></a></div></section>
+<section class="band" style="--c:var(--s)"><h2><i></i>后训练</h2><p>用偏好和奖励继续调：DPO 直接学「哪个更好」，PPO / GRPO 用强化学习推高好回答。</p><div class="cards"><a class="card" href="dpo.html" style="--c:var(--s)"><svg class="th" viewBox="0 0 132 88" aria-hidden="true"><path d="M14 46h104" class="l" stroke-width="1.5"/><rect x="36" y="14" width="22" height="32" rx="3" class="fv"/><rect x="74" y="46" width="22" height="26" rx="3" class="fk"/><path d="M47 10l-5 6h10z" class="fv"/><path d="M85 78l-5-6h10z" class="fk"/></svg><div><h3><span>7</span>DPO</h3><p>同一问题一好一坏，四个序列 log 概率怎样变成 −log σ(β·h)；梯度给排错的样本更大权重，从 RLHF 目标推出 DPO，和常见失败模式。</p><div class="meta"><b>11 步</b> · 偏好直接变 loss</div></div></a><a class="card" href="grpo.html" style="--c:var(--s)"><svg class="th" viewBox="0 0 132 88" aria-hidden="true"><rect x="50" y="8" width="24" height="70" class="fq" opacity=".12"/><path d="M12 72L74 26H120" fill="none" class="sv" stroke-width="3"/><path d="M74 26L120 -8" fill="none" class="i" stroke-dasharray="3 3"/><path d="M12 78H124" class="l" stroke-width="1.5"/></svg><div><h3><span>8</span>PPO / GRPO</h3><p>策略梯度和基线，PPO 的比率、clip 和 GAE；GRPO 一题采 6 个回答、组内标准化得到优势，k3 KL 惩罚，以及为什么省掉了 critic。</p><div class="meta"><b>12 步</b> · clip 与组内优势</div></div></a></div></section>
+</main>
+<footer><div class="wrap">
+<p>配套教程：<b>minimind-tutorial</b> 里的 notebook（01 模型结构逐行精读、SFT、LoRA、DPO、RL 各章）。代码片段来自 MiniMind 提交 96de892。</p>
+<p>数字说明：维度、参数量、分词 id、loss mask 都是真实的；为了能把每个数画出来，注意力、RoPE、LoRA 等页用了缩小的玩具维度和固定种子的随机权重，采样候选词和 DPO / GRPO 里的概率是示意值，每页底部都写明了哪些是示意。</p>
+</div></footer>
+<script>
+{
+const ST = [{"n": 1, "name": "注意力 QKV", "short": "Q·Kᵀ、掩码、softmax", "url": "attention.html"}, {"n": 2, "name": "整体架构", "short": "一个 token 从进到出", "url": "architecture.html"}, {"n": 3, "name": "RoPE", "short": "用旋转写入位置", "url": "rope.html"}, {"n": 4, "name": "KV Cache", "short": "prefill 与 decode", "url": "kvcache.html"}, {"n": 5, "name": "LoRA", "short": "低秩旁路", "url": "lora.html"}, {"n": 6, "name": "SFT", "short": "loss mask", "url": "sft.html"}, {"n": 7, "name": "DPO", "short": "偏好直接变 loss", "url": "dpo.html"}, {"n": 8, "name": "PPO / GRPO", "short": "clip 与组内优势", "url": "grpo.html"}];
+const GR = [{"name": "架构基础", "c": "--q", "from": 0, "to": 2}, {"name": "推理", "c": "--v", "from": 3, "to": 3}, {"name": "微调", "c": "--o", "from": 4, "to": 5}, {"name": "后训练", "c": "--s", "from": 6, "to": 7}];
+const svg = document.getElementById('msvg'), box = document.getElementById('map');
+const NS = 'http://www.w3.org/2000/svg';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
+function draw() {
+  const W = box.clientWidth, nar = W < 860;
+  let pts, H, out = '';
+  if (!nar) {
+    H = 250; box.style.height = H + 'px';
+    const pad = 92, y = 128, step = (W - 2 * pad) / (ST.length - 1);
+    pts = ST.map((s, i) => [pad + i * step, y]);
+    GR.forEach(g => {
+      const a = pts[g.from][0], b = pts[g.to][0];
+      out += `<path d="M${a} ${y}L${b} ${y}" stroke="var(${g.c})" stroke-width="10" stroke-linecap="round"/>`;
+      out += `<text class="grp" x="${(a + b) / 2}" y="${y - 52}" text-anchor="middle" fill="var(${g.c})">${esc(g.name)}</text>`;
+      out += `<path d="M${a - 14} ${y - 40}L${b + 14} ${y - 40}" stroke="var(${g.c})" stroke-width="1.5" opacity=".45"/>`;
+    });
+    for (let i = 0; i + 1 < GR.length; i++) {
+      const a = pts[GR[i].to][0], b = pts[GR[i + 1].from][0];
+      out += `<path d="M${a} ${y}L${b} ${y}" stroke="var(--line)" stroke-width="10" stroke-dasharray="2 8" stroke-linecap="round"/>`;
+    }
+    ST.forEach((s, i) => {
+      const [x] = pts[i], c = GR.find(g => i >= g.from && i <= g.to).c, small = step < 120;
+      out += `<a class="st" href="${esc(s.url)}" aria-label="${esc(s.n + ' ' + s.name)}"><circle class="ring" cx="${x}" cy="${y}" r="19" fill="var(${c})" stroke="var(--bg)" stroke-width="4"/>`
+        + `<text class="num" x="${x}" y="${y + 5}" text-anchor="middle">${s.n}</text>`
+        + `<text class="nm" x="${x}" y="${y + 50}" text-anchor="middle">${esc(s.name)}</text>`
+        + (small ? '' : `<text class="sb" x="${x}" y="${y + 70}" text-anchor="middle">${esc(s.short)}</text>`) + '</a>';
+    });
+  } else {
+    const rowH = 58, top = 26, x = 34;
+    H = top + ST.length * rowH + GR.length * 34; box.style.height = H + 'px';
+    let yy = top; pts = [];
+    GR.forEach((g, gi) => {
+      out += `<text class="grp" x="${x + 32}" y="${yy + 2}" fill="var(${g.c})">${esc(g.name)}</text>`;
+      yy += 34;
+      const ys = [];
+      for (let i = g.from; i <= g.to; i++) { pts[i] = [x, yy]; ys.push(yy); yy += rowH; }
+      out += `<path d="M${x} ${ys[0]}L${x} ${ys[ys.length - 1]}" stroke="var(${g.c})" stroke-width="8" stroke-linecap="round"/>`;
+      if (gi + 1 < GR.length) out += `<path d="M${x} ${ys[ys.length - 1] + 20}L${x} ${yy + 8}" stroke="var(--line)" stroke-width="8" stroke-dasharray="2 7" stroke-linecap="round"/>`;
+    });
+    ST.forEach((s, i) => {
+      const [px, py] = pts[i], c = GR.find(g => i >= g.from && i <= g.to).c;
+      out += `<a class="st" href="${esc(s.url)}" aria-label="${esc(s.n + ' ' + s.name)}"><rect x="0" y="${py - 24}" width="${W}" height="48" fill="transparent"/>`
+        + `<circle class="ring" cx="${px}" cy="${py}" r="16" fill="var(${c})" stroke="var(--bg)" stroke-width="3"/>`
+        + `<text class="num" x="${px}" y="${py + 5}" text-anchor="middle">${s.n}</text>`
+        + `<text class="nm" x="${px + 32}" y="${py - 2}">${esc(s.name)}</text>`
+        + `<text class="sb" x="${px + 32}" y="${py + 16}">${esc(s.short)}</text></a>`;
+    });
+  }
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.innerHTML = out;
+}
+const mapRO = new ResizeObserver(draw);
+mapRO.observe(box);
+draw();
+}
+</script>
+</body>
+</html>

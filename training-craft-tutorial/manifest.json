@@ -1,0 +1,222 @@
+{
+ "name": "训练基本功：深度学习基础件、调参与 Debug",
+ "folder": "training-craft-tutorial",
+ "updated": "2026-11-28",
+ "placement": {
+  "parts": "01～05：MiniMind 第 0 章之后、第 1 章模型结构之前",
+  "tune": "06～10：MiniMind 训练流程（第 2～6 章）之后"
+ },
+ "how_animation_is_embedded": "每本 notebook 里只有一个代码格带 metadata.tags = [\"anim:<id>\"]，内容是 show_anim(\"<id>\")，输出 <iframe src=\"animations/<id>.html\">。",
+ "topics": [
+  {
+   "order": 1,
+   "id": "norm",
+   "title": "第 01 章：归一化——BatchNorm、LayerNorm、RMSNorm 与 Pre/Post-Norm",
+   "notebook": "01_归一化_BN_LN_RMSNorm.ipynb",
+   "stage": "parts",
+   "animation": {
+    "path": "animations/norm.html",
+    "notebook_cell_tag": "anim:norm",
+    "notebook_cell_index": 17,
+    "notebook_section": "2.3 动画：一步步算 BN、LN、γβ、RMSNorm、running stats、GroupNorm 与 Pre/Post-LN",
+    "h1": "归一化：到底在哪个轴上算均值方差"
+   },
+   "sources": {
+    "notebook": "_src/nb/norm.txt",
+    "animation": [
+     "_src/anim/pages/norm.js",
+     "_src/anim/pages/norm.meta.json"
+    ]
+   }
+  },
+  {
+   "order": 2,
+   "id": "pool",
+   "title": "第 02 章：池化与序列聚合（Pooling & Sequence Aggregation）",
+   "notebook": "02_池化与序列聚合.ipynb",
+   "stage": "parts",
+   "animation": {
+    "path": "animations/pool.html",
+    "notebook_cell_tag": "anim:pool",
+    "notebook_cell_index": 12,
+    "notebook_section": "2.3 动画：从 2D 池化到序列聚合",
+    "h1": "池化与序列聚合：从 2×2 窗口到句向量"
+   },
+   "sources": {
+    "notebook": "_src/nb/pool.txt",
+    "animation": [
+     "_src/anim/pages/pool.js",
+     "_src/anim/pages/pool.meta.json"
+    ]
+   }
+  },
+  {
+   "order": 3,
+   "id": "act",
+   "title": "第 03 章：激活函数与 FFN（从 sigmoid 到 SwiGLU）",
+   "notebook": "03_激活函数与FFN_SwiGLU.ipynb",
+   "stage": "parts",
+   "animation": {
+    "path": "animations/act.html",
+    "notebook_cell_tag": "anim:act",
+    "notebook_cell_index": 27,
+    "notebook_section": "5.3 动画：从激活函数到 SwiGLU FFN",
+    "h1": "从 sigmoid 到 SwiGLU：激活函数和 FFN 是怎么算的"
+   },
+   "sources": {
+    "notebook": "_src/nb/act.txt",
+    "animation": [
+     "_src/anim/pages/act.js",
+     "_src/anim/pages/act.meta.json"
+    ]
+   }
+  },
+  {
+   "order": 4,
+   "id": "init",
+   "title": "第 04 章：初始化、残差缩放与 Dropout",
+   "notebook": "04_初始化_残差缩放_Dropout.ipynb",
+   "stage": "parts",
+   "animation": {
+    "path": "animations/init.html",
+    "notebook_cell_tag": "anim:init",
+    "notebook_cell_index": 19,
+    "notebook_section": "2.5 动画：一个 batch 穿过 8 层网络",
+    "h1": "初始化：信号和梯度怎样一层层穿过网络"
+   },
+   "sources": {
+    "notebook": "_src/nb/init.txt",
+    "animation": [
+     "_src/anim/pages/init.js",
+     "_src/anim/pages/init.meta.json"
+    ]
+   }
+  },
+  {
+   "order": 5,
+   "id": "optim",
+   "title": "第 05 章：优化器与学习率调度",
+   "notebook": "05_优化器与学习率调度.ipynb",
+   "stage": "parts",
+   "animation": {
+    "path": "animations/optim.html",
+    "notebook_cell_tag": "anim:optim",
+    "notebook_cell_index": 21,
+    "notebook_section": "3.6 动画：同一张等高线上的 SGD、Momentum、Adam",
+    "h1": "优化器：参数每一步往哪走、走多远"
+   },
+   "sources": {
+    "notebook": "_src/nb/optim.txt",
+    "animation": [
+     "_src/anim/pages/optim.js",
+     "_src/anim/pages/optim.meta.json"
+    ]
+   }
+  },
+  {
+   "order": 6,
+   "id": "tune",
+   "title": "第 06 章：调参方法论：学习率、batch 与梯度裁剪",
+   "notebook": "06_调参方法论_学习率_batch_裁剪.ipynb",
+   "stage": "tune",
+   "animation": {
+    "path": "animations/tune.html",
+    "notebook_cell_tag": "anim:tune",
+    "notebook_cell_index": 11,
+    "notebook_section": "2.1 动画：一个小模型上看完本章的五个现象",
+    "h1": "调参：学习率、batch 与梯度裁剪"
+   },
+   "sources": {
+    "notebook": "_src/nb/tune.txt",
+    "animation": [
+     "_src/anim/pages/tune.js",
+     "_src/anim/pages/tune.meta.json"
+    ]
+   }
+  },
+  {
+   "order": 7,
+   "id": "ftknobs",
+   "title": "第 07 章：微调与 RL 调参：SFT、LoRA、DPO、GRPO 的每个旋钮",
+   "notebook": "07_微调与RL调参_SFT_LoRA_DPO_GRPO.ipynb",
+   "stage": "tune",
+   "animation": {
+    "path": "animations/ftknobs.html",
+    "notebook_cell_tag": "anim:ftknobs",
+    "notebook_cell_index": 20,
+    "notebook_section": "动画：旋钮面板",
+    "h1": "SFT、LoRA、DPO、GRPO 的旋钮：拨一下，曲线怎么变"
+   },
+   "sources": {
+    "notebook": "_src/nb/ftknobs.txt",
+    "animation": [
+     "_src/anim/pages/ftknobs.js",
+     "_src/anim/pages/ftknobs.meta.json"
+    ]
+   }
+  },
+  {
+   "order": 8,
+   "id": "curves",
+   "title": "第 08 章：读懂 loss 曲线",
+   "notebook": "08_读懂loss曲线.ipynb",
+   "stage": "tune",
+   "animation": {
+    "path": "animations/curves.html",
+    "notebook_cell_tag": "anim:curves",
+    "notebook_cell_index": 23,
+    "notebook_section": "3.0 先看动画：一个「诊断台」",
+    "h1": "读懂 loss 曲线：看一眼就知道该查什么"
+   },
+   "sources": {
+    "notebook": "_src/nb/curves.txt",
+    "animation": [
+     "_src/anim/pages/curves.js",
+     "_src/anim/pages/curves.meta.json"
+    ]
+   }
+  },
+  {
+   "order": 9,
+   "id": "nan",
+   "title": "第 09 章：NaN、梯度爆炸/消失与混合精度排查",
+   "notebook": "09_NaN_梯度爆炸与混合精度排查.ipynb",
+   "stage": "tune",
+   "animation": {
+    "path": "animations/nan.html",
+    "notebook_cell_tag": "anim:nan",
+    "notebook_cell_index": 23,
+    "notebook_section": "2.2 工具 b：前向 hook 找「第一个」坏掉的模块",
+    "h1": "一个 NaN 怎样毁掉整个模型，以及怎样把它找出来"
+   },
+   "sources": {
+    "notebook": "_src/nb/nan.txt",
+    "animation": [
+     "_src/anim/pages/nan.js",
+     "_src/anim/pages/nan.meta.json"
+    ]
+   }
+  },
+  {
+   "order": 10,
+   "id": "bugs",
+   "title": "第 10 章：数据与实现 bug、显存与 DDP 排查清单",
+   "notebook": "10_数据与实现bug_显存_DDP排查清单.ipynb",
+   "stage": "tune",
+   "animation": {
+    "path": "animations/bugs.html",
+    "notebook_cell_tag": "anim:bugs",
+    "notebook_cell_index": 17,
+    "notebook_section": "10.2.4 动画：一条 SFT 样本上的 bug 巡检",
+    "h1": "一条 SFT 样本上的 bug 巡检：shift、mask、因果性与 zero_grad"
+   },
+   "sources": {
+    "notebook": "_src/nb/bugs.txt",
+    "animation": [
+     "_src/anim/pages/bugs.js",
+     "_src/anim/pages/bugs.meta.json"
+    ]
+   }
+  }
+ ]
+}

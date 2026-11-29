@@ -1,0 +1,1004 @@
+##MD
+# 进阶专题 05：线性注意力 → DeltaNet → Gated DeltaNet → KDA（Kimi Linear）
+
+> 2025 年以来，「混合线性注意力」成了长上下文模型的主流路线之一：大部分层用**固定大小状态**的线性注意力（RNN），少数层保留全局注意力。Kimi Linear（arXiv 2510.26692）把这条路线推进到 48B 总参 / 3B 激活的规模：KDA 层 + MLA 层 + MoE。本章从零推一遍这条演化链，每一步都写成能在 CPU 上跑的 PyTorch 代码，并和朴素实现逐元素对比。
+
+**本章目标**
+
+1. 理解 softmax 注意力的两个代价（训练 $O(T^2)$、解码 KV cache 随长度线性增长），以及线性注意力为什么等价于一个**固定大小状态的 RNN**。
+2. 把状态 $S$ 看成「键 → 值」的**关联记忆**，用实验看清纯累加的容量问题。
+3. 推导 delta rule（DeltaNet）＝在线最小二乘的一步 SGD，能「改写」记忆；再加门控得到 Gated DeltaNet。
+4. 手写 KDA：逐通道（channel-wise）衰减 $\mathrm{Diag}(\alpha_t)$，按官方代码的参数化写一个完整 KDA 层，验证它在特殊情况下退化成 GDN / DeltaNet。
+5. 写一个分块并行（chunkwise）实现（UT 变换），和逐 token 递推对比结果与速度。
+6. 在合成联想回忆任务上训练 5 种小模型对比；最后用 Kimi Linear 的真实配置算混合架构的 KV cache。
+
+**前置知识**：MiniMind 教程第 1 章（`01_模型结构逐行精读.ipynb`：注意力、因果掩码、KV cache）；本系列 01（MoE）、02（MLA：Kimi Linear 的全局注意力层就是 MLA）。
+
+| 节 | 内容 | 对照 / 检查 |
+|---|---|---|
+| 5.1 | softmax 注意力的代价 | 计时 + KV cache 账 |
+| 5.2 | 线性注意力 = RNN：并行形式与递推形式 | `check` 两种形式相等 |
+| 5.3 | 关联记忆的容量：写入 N 对 (k, v) 再检索 | 误差 vs 理论 $\sqrt{(N-1)/d_k}$ |
+| 5.4 | Delta rule（DeltaNet）：在线 SGD、改写记忆 | autograd 梯度 = delta 更新；练习 1 |
+| 5.5 | 门控：Mamba2 式衰减、Gated DeltaNet | 「清空上下文」小实验 |
+| 5.6 | KDA：逐通道衰减 + 完整 KDA 层（**动画**） | 退化成 GDN / DeltaNet；递推 = 逐 token 解码；练习 2 |
+| 5.7 | 分块并行（chunkwise）与 DPLR | chunk = 递推，计时 |
+| 5.8 | 合成任务：覆写型联想回忆，5 种模型对比 | 学到的逐通道衰减 |
+| 5.9 | 混合架构与真实规模：Kimi Linear 的参数量与 KV cache | 用 HF config 计算 |
+| 5.10 | 面试题、延伸阅读 | |
+
+**符号与形状约定**（全章统一，采用 Kimi Linear 论文的写法）：
+
+```text
+x            [B, T, D]            B=batch, T=序列长, D=hidden
+q, k         [B, H, T, d_k]       H=头数；q、k 做 L2 归一化（‖k‖=1）
+v            [B, H, T, d_v]
+S            [B, H, d_k, d_v]     状态（关联记忆）：行 = key 通道，列 = value 通道
+读出         o_t = S_t^T q_t      ∈ R^{d_v}
+写入         k_t v_t^T            外积，[d_k, d_v]
+β_t          [B, H, T]            写入强度（每头一个标量，∈(0,1)）
+g_t = log α_t  [B, H, T, d_k]     KDA 的逐通道 log 衰减；GDN 时 d_k 个通道取同一个值
+```
+
+注意：DeltaNet（arXiv 2406.06484）和 Gated DeltaNet（arXiv 2412.06464）原文用的是转置的约定 $S\in\mathbb R^{d_v\times d_k}$、$o_t=S_tq_t$，公式里的转移矩阵写在右边。两种写法完全等价，本章统一用 Kimi Linear 的 $S\in\mathbb R^{d_k\times d_v}$、$o_t=S_t^\top q_t$。
+
+##CODE
+import sys, os; sys.path.insert(0, ".")
+import math, time, torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt
+from adv_utils import setup_plot, check, exercise, show_anim
+torch.set_num_threads(2)          # 和别的 notebook 共享 CPU，只用 2 个线程
+setup_plot(); _ = torch.manual_seed(0)
+T_START = time.time()
+print("torch", torch.__version__)
+
+##MD
+---
+## 5.1 softmax 注意力的代价
+
+$$o_t=\sum_{i\le t}\frac{\exp(q_t^\top k_i/\sqrt d)}{\sum_{j\le t}\exp(q_t^\top k_j/\sqrt d)}\,v_i$$
+
+softmax 把所有 $q_t^\top k_i$ 绑在一个归一化里，没法拆开，于是：
+
+- **训练**：要算 $T\times T$ 的分数矩阵，计算 $O(T^2d)$。FlashAttention 不存整个矩阵，但计算量不变。
+- **解码**：第 $t$ 步要拿新的 $q_t$ 和**所有**历史 $k_i,v_i$ 做运算，所以 K、V 都得存着（KV cache），显存随 $t$ 线性增长，每步计算和读显存也是 $O(t)$。
+
+下面量一下：朴素注意力前向的时间随 $T$ 平方增长；KV cache 随 $T$ 线性增长，而后面要讲的线性注意力只存一个 $d_k\times d_v$ 的状态，和 $T$ 无关。
+
+##CODE
+d = 64
+Ts = [256, 512, 1024, 2048]
+times = []
+for T in Ts:
+    q, k, v = torch.randn(3, 1, T, d).unbind(0)
+    mask = torch.ones(T, T, dtype=torch.bool).tril()
+    best = 1e9
+    for _ in range(5):                                             # 取 5 次中最快的一次，减少 CPU 争用的干扰
+        t0 = time.time()
+        s = (q @ k.transpose(-1, -2) / math.sqrt(d)).masked_fill(~mask, float("-inf"))
+        o = torch.softmax(s, -1) @ v
+        best = min(best, time.time() - t0)
+    times.append(best * 1000)
+for T, ms in zip(Ts, times):
+    print(f"T={T:5d}  朴素因果注意力前向 {ms:7.2f} ms   分数矩阵 {T*T*4/2**20:6.1f} MB")
+
+fig, ax = plt.subplots(1, 2, figsize=(11, 3.2))
+ax[0].plot(Ts, times, "o-"); ax[0].set_xlabel("序列长度 T"); ax[0].set_ylabel("前向时间 (ms)")
+ax[0].set_title("softmax 注意力：时间 ~ T²（单头 d=64）")
+Tl = torch.arange(0, 4097, 256)
+ax[1].plot(Tl, 2 * Tl * d, label="softmax：KV cache = 2·T·d 个数")
+ax[1].plot(Tl, torch.full_like(Tl, d * d), label="线性注意力：状态 d×d 个数")
+ax[1].set_xlabel("已生成长度 t"); ax[1].set_ylabel("每头要存的数"); ax[1].legend(); ax[1].set_title("解码时要存的东西")
+plt.tight_layout(); plt.show()
+
+##MD
+---
+## 5.2 线性注意力：去掉 softmax，就是一个 RNN
+
+Katharopoulos et al.（arXiv 2006.16236，第 3.2 节式 4–5）把 softmax 的相似度 $\exp(q^\top k)$ 换成特征映射的内积 $\phi(q)^\top\phi(k)$，于是求和可以用结合律重排：
+
+$$o_t=\sum_{i\le t}(q_t^\top k_i)\,v_i=\Big(\sum_{i\le t}k_iv_i^\top\Big)^{\!\top} q_t = S_t^\top q_t,\qquad S_t=S_{t-1}+k_tv_t^\top .$$
+
+（这里把 $\phi$ 吸收进 $q,k$。原论文的因果形式见第 3.3 节式 10–12，还带一个归一化分母 $\phi(q_t)^\top\sum_i\phi(k_i)$；第 3.4 节标题就是「Transformers are RNNs」。现代变体（DeltaNet、GDN、KDA）都去掉了这个分母，改用 $q,k$ 的 L2 归一化 + 输出 RMSNorm，Kimi Linear 论文 2.2 节写的就是这个无分母形式。）
+
+两种算法算的是**同一个东西**：
+
+- **并行形式**（训练用）：$O=(QK^\top\odot M)V$，$M$ 是下三角因果掩码。就是去掉 softmax 的注意力，$O(T^2d)$。
+- **递推形式**（解码用）：维护 $S_t\in\mathbb R^{d_k\times d_v}$，每步加一个外积、读一次。每步 $O(d_kd_v)$，**状态大小和 $T$ 无关**。
+
+**关联记忆的视角**：$S=\sum_i k_iv_i^\top$ 是一张「键 → 值」的表。用某个 $k_j$ 去查：$S^\top k_j=\sum_i (k_i^\top k_j)v_i$。如果所有 key 两两正交且单位长，就精确返回 $v_j$；不正交时，别的值会按内积大小「串」进来。这就是 5.3 节的容量问题。
+
+##CODE
+def linear_attn_parallel(q, k, v):
+    # q, k: [B, H, T, dk]  v: [B, H, T, dv]
+    T = q.shape[-2]
+    M = torch.ones(T, T, dtype=torch.bool, device=q.device).tril()   # 因果掩码：i ≤ t
+    A = (q @ k.transpose(-1, -2)).masked_fill(~M, 0.0)               # [B,H,T,T]，没有 softmax
+    return A @ v                                                     # [B,H,T,dv]
+
+def linear_attn_recurrent(q, k, v):
+    B, H, T, dk = k.shape
+    S = k.new_zeros(B, H, dk, v.shape[-1])                            # 固定大小的状态
+    outs = []
+    for t in range(T):
+        S = S + k[:, :, t, :, None] * v[:, :, t, None, :]           # S += k_t v_t^T（外积）
+        outs.append(torch.einsum("bhk,bhkv->bhv", q[:, :, t], S))   # o_t = S_t^T q_t
+    return torch.stack(outs, 2), S
+
+B, H, T, dk, dv = 2, 3, 20, 8, 6
+q, k = F.normalize(torch.randn(B, H, T, dk), dim=-1), F.normalize(torch.randn(B, H, T, dk), dim=-1)
+v = torch.randn(B, H, T, dv)
+o_par = linear_attn_parallel(q, k, v)
+o_rec, S_T = linear_attn_recurrent(q, k, v)
+check("线性注意力：并行形式 = 递推形式", o_rec, o_par)
+check("最终状态 S_T = K^T V", S_T, k.transpose(-1, -2) @ v)
+print("状态形状:", tuple(S_T.shape), "—— 不管 T 多长都是这么大")
+
+##MD
+---
+## 5.3 关联记忆的容量：纯累加会互相干扰
+
+实验：$d_k=d_v=64$。随机生成 $N$ 对 (k, v)（k、v 都是单位向量），全部写进 $S=\sum_i k_iv_i^\top$，再用每个 $k_j$ 查询，看相对误差 $\|S^\top k_j-v_j\|/\|v_j\|$。
+
+- 如果 key 正交（最多 $d_k$ 个），检索精确，误差 0。
+- 随机单位 key 在高维里近似正交但不完全：$S^\top k_j-v_j=\sum_{i\ne j}(k_i^\top k_j)v_i$，每个内积的方差约 $1/d_k$，$N-1$ 项加起来误差约 $\sqrt{(N-1)/d_k}$。$N$ 接近 $d_k$ 时误差就和信号一样大了。
+- 更糟的是**无法覆写**：同一个 key 写两次，得到的是两个值的和（5.4 节）。
+
+##CODE
+def retrieval_error(S, K, V):
+    R = K @ S                                                       # 每行 = S^T k_j
+    return ((R - V).norm(dim=-1) / V.norm(dim=-1))
+
+torch.manual_seed(0)
+dk = dv = 64
+Ns = [4, 8, 16, 32, 64, 96, 128, 192, 256]
+err_rand, err_orth = [], []
+for N in Ns:
+    K = F.normalize(torch.randn(N, dk), dim=-1); V = F.normalize(torch.randn(N, dv), dim=-1)
+    err_rand.append(retrieval_error(K.T @ V, K, V).mean().item())
+    if N <= dk:
+        Ko = torch.linalg.qr(torch.randn(dk, dk))[0][:N]           # N 个正交单位 key
+        err_orth.append(retrieval_error(Ko.T @ V, Ko, V).mean().item())
+for N, e in zip(Ns, err_rand):
+    print(f"N={N:3d}  随机 key 的平均相对误差 {e:.3f}   理论 √((N-1)/d_k) = {math.sqrt((N-1)/dk):.3f}")
+plt.figure(figsize=(6, 3.4))
+plt.plot(Ns, err_rand, "o-", label="随机单位 key（实测）")
+plt.plot(Ns, [math.sqrt((n - 1) / dk) for n in Ns], "--", label="理论 √((N−1)/d_k)")
+plt.plot(Ns[:len(err_orth)], err_orth, "s-", label="正交 key（N ≤ d_k）")
+plt.axvline(dk, color="gray", lw=0.8); plt.text(dk + 3, 1.6, "N = d_k", color="gray")
+plt.xlabel("写入的 (k, v) 对数 N"); plt.ylabel("检索相对误差"); plt.title("线性注意力的记忆容量（d_k = 64）"); plt.legend()
+plt.tight_layout(); plt.show()
+
+##MD
+**解读**（以本次运行输出为准）：随机 key 的误差和 $\sqrt{(N-1)/d_k}$ 几乎重合；$N=64=d_k$ 时误差约 1，也就是检索出来的东西里噪声和信号一样大。正交 key 在 $N\le d_k$ 时误差为 0，但一个 $d_k$ 维的状态最多只有 $d_k$ 个正交方向，这是**硬上限**。所以线性注意力的状态大小 $d_k\times d_v$ 直接决定了它能「记住」多少东西，而纯累加的写法还把这个容量浪费在互相干扰上。
+
+---
+## 5.4 Delta rule（DeltaNet）：先读旧值，再按误差改写
+
+Schlag et al.（arXiv 2102.11174）指出线性注意力就是「快速权重编程器」，并提出把纯累加换成 **delta rule**；Yang et al.（arXiv 2406.06484）给出了可并行训练的算法。Kimi Linear 论文 2.2 节的写法：
+
+$$S_t=S_{t-1}-\beta_t\,k_t\big(k_t^\top S_{t-1}-v_t^\top\big)=(I-\beta_tk_tk_t^\top)S_{t-1}+\beta_tk_tv_t^\top .$$
+
+分三步读：
+
+1. **读旧值（预测）**：$\hat v_t=S_{t-1}^\top k_t$，状态里 $k_t$ 这个键当前存的值；
+2. **算误差**：$v_t-\hat v_t$；
+3. **按 $\beta_t$ 写回误差**：$S_t=S_{t-1}+\beta_t\,k_t(v_t-\hat v_t)^\top$。
+
+$\beta_t=1$ 且 $\|k_t\|=1$ 时，写完后 $S_t^\top k_t=v_t$ 精确成立：旧值被**替换**，而不是相加。
+
+**在线学习解释**：把 $S$ 当作一个线性回归的权重，每来一个 token 就在损失 $\mathcal L_t(S)=\tfrac12\|S^\top k_t-v_t\|^2$ 上走一步学习率为 $\beta_t$ 的 SGD。$\nabla_S\mathcal L_t=k_t(S^\top k_t-v_t)^\top$，正好就是上面的更新（DeltaNet 论文 2.2 节；对照：线性注意力等价于在线性损失 $-\langle S^\top k_t,v_t\rangle$ 上做 SGD，梯度和 $S$ 无关，所以只会累加）。
+
+**为什么 k 要 L2 归一化**：转移矩阵 $I-\beta_tk_tk_t^\top$ 的特征值是 1（$d_k-1$ 重）和 $1-\beta_t\|k_t\|^2$。要让递推稳定，特征值的绝对值不能超过 1；$\|k\|=1$、$\beta\in(0,1)$ 时第二个特征值 $1-\beta\in(0,1)$（DeltaNet 论文 3.3 节；Kimi Linear 论文第 4 节也说 L2Norm 是为了「eigenvalues stability」）。$\beta=1$ 时它是投影矩阵：精确擦掉 $k_t$ 方向，其余方向不动。
+
+##CODE
+def delta_rule_recurrent(q, k, v, beta, S0=None):
+    # beta: [B, H, T]，每头每步一个写入强度
+    B, H, T, dk = k.shape
+    S = k.new_zeros(B, H, dk, v.shape[-1]) if S0 is None else S0
+    outs = []
+    for t in range(T):
+        kt, vt, bt = k[:, :, t], v[:, :, t], beta[:, :, t, None]
+        v_old = torch.einsum("bhk,bhkv->bhv", kt, S)                  # 1) 读旧值 S^T k
+        S = S + kt[..., None] * (bt * (vt - v_old))[..., None, :]     # 2)3) 写回 β·误差 的外积
+        outs.append(torch.einsum("bhk,bhkv->bhv", q[:, :, t], S))     # o_t = S_t^T q_t
+    return torch.stack(outs, 2), S
+
+# 检查 1：一步更新 = 损失 ½‖S^T k − v‖² 上学习率 β 的 SGD（用 autograd 求梯度）
+dk, dv = 8, 6
+S0 = torch.randn(dk, dv, requires_grad=True)
+kt, vt, bt = F.normalize(torch.randn(dk), dim=0), torch.randn(dv), 0.7
+loss = 0.5 * ((S0.T @ kt - vt) ** 2).sum()
+loss.backward()
+S_sgd = S0.detach() - bt * S0.grad
+S_delta = (torch.eye(dk) - bt * torch.outer(kt, kt)) @ S0.detach() + bt * torch.outer(kt, vt)
+check("delta 更新 = 一步 SGD（autograd 梯度）", S_delta, S_sgd)
+
+# 检查 2：β = 1 时转移矩阵是投影：特征值 = 1（7 个）和 0（1 个）
+ev = torch.linalg.eigvalsh(torch.eye(dk) - torch.outer(kt, kt))
+print("I − k k^T 的特征值:", [round(x, 3) for x in ev.tolist()])
+
+##MD
+### 同一个 key 写两次：线性注意力「混合」，delta rule「改写」
+
+$d_k=d_v=4$，同一个单位 key $k$ 先写 $v_1$、再写 $v_2$（中间还写了一个和 $k$ 正交的 $k'$），然后用 $k$ 查询。
+
+##CODE
+k1 = torch.tensor([1.0, 0, 0, 0]); k2 = torch.tensor([0, 1.0, 0, 0])
+v1 = torch.tensor([1.0, 0, 0, 0]); vmid = torch.tensor([0, 0, 1.0, 0]); v2 = torch.tensor([0, 1.0, 0, 0])
+ks = torch.stack([k1, k2, k1])[None, None]; vs = torch.stack([v1, vmid, v2])[None, None]
+_, S_lin = linear_attn_recurrent(ks, ks, vs)
+_, S_del = delta_rule_recurrent(ks, ks, vs, torch.ones(1, 1, 3))
+print("用 k 查询，线性注意力 :", (S_lin[0, 0].T @ k1).tolist(), "  ← v1 + v2 混在一起")
+print("用 k 查询，delta rule :", (S_del[0, 0].T @ k1).tolist(), "  ← 只剩 v2")
+print("用 k' 查询，delta rule:", (S_del[0, 0].T @ k2).tolist(), "  ← 正交方向没被碰到")
+
+##MD
+### 容量实验再做一次：delta rule 换来了什么
+
+和 5.3 节同样的设置（$d_k=64$，随机单位 key，$\beta=1$ 依次写入），这次把误差按「写入顺序」拆开看：$N=128>d_k$ 时，最后写入的 8 个和最早写入的 8 个分别检索得怎样。
+
+##CODE
+torch.manual_seed(0)
+rows = []
+for N in [16, 32, 64, 128, 256]:
+    K = F.normalize(torch.randn(N, 64), dim=-1); V = F.normalize(torch.randn(N, 64), dim=-1)
+    e_lin = retrieval_error(K.T @ V, K, V)
+    _, S = delta_rule_recurrent(K[None, None], K[None, None], V[None, None], torch.ones(1, 1, N))
+    e_del = retrieval_error(S[0, 0], K, V)
+    rows.append((N, e_lin.mean().item(), e_del.mean().item(), e_del[-8:].mean().item(), e_del[:8].mean().item()))
+print(" N   线性-全部  delta-全部  delta-最近8个  delta-最早8个")
+for r in rows:
+    print(f"{r[0]:3d}   {r[1]:.3f}      {r[2]:.3f}       {r[3]:.3f}         {r[4]:.3f}")
+N = 128
+K = F.normalize(torch.randn(N, 64), dim=-1); V = F.normalize(torch.randn(N, 64), dim=-1)
+_, S = delta_rule_recurrent(K[None, None], K[None, None], V[None, None], torch.ones(1, 1, N))
+plt.figure(figsize=(6.4, 3.2))
+plt.plot(retrieval_error(K.T @ V, K, V), ".", alpha=.6, label="线性注意力")
+plt.plot(retrieval_error(S[0, 0], K, V), ".", alpha=.6, label="delta rule（β=1）")
+plt.xlabel("写入顺序（越右越新）"); plt.ylabel("检索相对误差"); plt.title("N = 128 对写进 d_k = 64 的状态"); plt.legend()
+plt.tight_layout(); plt.show()
+
+##MD
+**解读**（以上面的表为准）：delta rule 没有凭空增加容量（状态还是 $64\times64$），但它改变了**容量怎么分配**：每次写入都把 $k_t$ 方向上的旧内容擦掉再写新的，所以最近写入的记忆检索误差很小（$N=128$、$256$ 时最近 8 个的平均误差约 0.3 和 0.15），最早的记忆被逐渐覆盖（$N\ge128$ 时最早 8 个的误差超过 1.3，比线性注意力的平均误差还大）。线性注意力则是所有记忆一起被噪声淹没。对语言模型来说，「新的覆盖旧的」通常比「全都模糊」有用得多。
+
+---
+### 练习 1：写出 delta rule 的单步更新
+
+给定状态 `S [dk, dv]`、单位 key `k [dk]`、value `v [dv]`、标量 `beta`，返回更新后的状态。只能用 `@`、`torch.outer` 等基本运算。
+
+##CODE
+def delta_step(S, k, v, beta):
+    # S_t = S_{t-1} + beta * k (v - S_{t-1}^T k)^T
+    raise NotImplementedError
+
+print("写好 delta_step 后运行下一格测试")
+
+##CODE
+def _test_delta_step():
+    torch.manual_seed(1)
+    K = F.normalize(torch.randn(10, 8), dim=-1); V = torch.randn(10, 5); Bt = torch.rand(10)
+    S = torch.zeros(8, 5)
+    for t in range(10):
+        S = delta_step(S, K[t], V[t], Bt[t].item())
+    _, S_ref = delta_rule_recurrent(K[None, None], K[None, None], V[None, None], Bt[None, None])
+    check("delta_step 连续 10 步", S, S_ref[0, 0])
+    S1 = delta_step(torch.zeros(8, 5), K[0], V[0], 1.0)
+    check("β=1 写入后精确读出", S1.T @ K[0], V[0])
+exercise("delta rule 单步", _test_delta_step)
+
+##MD
+---
+## 5.5 门控：Mamba2 式衰减与 Gated DeltaNet
+
+delta rule 只能**沿着写入的 key 方向**擦除。如果上下文切换了（换了话题、换了文档），旧记忆里有大量和新 key 无关的方向，delta rule 不会去动它们，它们会一直「泄漏」进后面的读出里。
+
+**Mamba2 式标量衰减**（Mamba2，arXiv 2405.21060；GDN 论文 Preliminary 中写作线性注意力 + 衰减）：每一步先把整个状态乘一个 $\alpha_t\in(0,1)$ 再写入：
+
+$$S_t=\alpha_tS_{t-1}+k_tv_t^\top .$$
+
+**Gated DeltaNet**（Yang、Kautz、Hatamizadeh，arXiv 2412.06464，ICLR 2025；Kimi Linear 论文 2.2 节的写法）：两者结合，
+
+$$S_t=\alpha_t\,(I-\beta_tk_tk_t^\top)S_{t-1}+\beta_tk_tv_t^\top,\qquad \alpha_t\in[0,1]\ \text{每头一个标量}.$$
+
+GDN 论文摘要的原话是：gating enables rapid memory erasure while the delta rule facilitates targeted updates——**门控负责快速清除，delta 负责精准改写**。$\alpha_t\to0$ 一步清空，$\alpha_t\to1$ 退回 DeltaNet。Kimi Linear 论文 2.2 节把 $\alpha_t$ 解释成快速权重上的 weight decay。
+
+先写一个**通用**的递推：衰减用 log 形式 $g_t=\log\alpha_t$，形状 $[B,H,T,d_k]$，每个 key 通道一个值。GDN 就是这 $d_k$ 个值都相同；DeltaNet 就是 $g\equiv0$。5.6 节的 KDA 用的也是它。
+
+##CODE
+def kda_recurrent(q, k, v, g, beta, S0=None):
+    """S_t = (I − β_t k_t k_t^T) Diag(α_t) S_{t−1} + β_t k_t v_t^T,  o_t = S_t^T q_t,  α_t = exp(g_t)
+    q, k: [B,H,T,dk]  v: [B,H,T,dv]  g: [B,H,T,dk]（log 衰减，≤0）  beta: [B,H,T]"""
+    B, H, T, dk = k.shape
+    S = k.new_zeros(B, H, dk, v.shape[-1]) if S0 is None else S0
+    outs = []
+    for t in range(T):
+        kt, vt, bt = k[:, :, t], v[:, :, t], beta[:, :, t, None]
+        S = g[:, :, t].exp()[..., None] * S                           # 1) 衰减：Diag(α_t) S，第 i 行乘 α_t[i]
+        v_old = torch.einsum("bhk,bhkv->bhv", kt, S)                  # 2) 读旧值（在衰减之后读）
+        S = S + kt[..., None] * (bt * (vt - v_old))[..., None, :]     # 3) 去旧 + 写新
+        outs.append(torch.einsum("bhk,bhkv->bhv", q[:, :, t], S))     # 4) 读出
+    return torch.stack(outs, 2), S
+
+def gdn_recurrent(q, k, v, alpha, beta):
+    """按 GDN 公式逐字写：S_t = α_t (I − β_t k_t k_t^T) S_{t−1} + β_t k_t v_t^T，alpha: [B,H,T] 标量"""
+    B, H, T, dk = k.shape
+    S = k.new_zeros(B, H, dk, v.shape[-1]); I = torch.eye(dk); outs = []
+    for t in range(T):
+        kt, vt = k[:, :, t], v[:, :, t]
+        P = I - beta[:, :, t, None, None] * kt[..., :, None] * kt[..., None, :]   # [B,H,dk,dk]
+        S = alpha[:, :, t, None, None] * (P @ S) + beta[:, :, t, None, None] * kt[..., :, None] * vt[..., None, :]
+        outs.append(torch.einsum("bhk,bhkv->bhv", q[:, :, t], S))
+    return torch.stack(outs, 2), S
+
+torch.manual_seed(0)
+B, H, T, dk, dv = 2, 2, 16, 8, 6
+q, k = F.normalize(torch.randn(B, H, T, dk), dim=-1), F.normalize(torch.randn(B, H, T, dk), dim=-1)
+v, beta = torch.randn(B, H, T, dv), torch.rand(B, H, T)
+alpha = torch.rand(B, H, T) * 0.5 + 0.5
+o_gen, _ = kda_recurrent(q, k, v, alpha.log()[..., None].expand(B, H, T, dk), beta)
+check("通用递推（d_k 个通道同一个 α）= GDN 公式", o_gen, gdn_recurrent(q, k, v, alpha, beta)[0])
+check("通用递推（g ≡ 0）= DeltaNet", kda_recurrent(q, k, v, torch.zeros(B, H, T, dk), beta)[0],
+      delta_rule_recurrent(q, k, v, beta)[0])
+g_ch = -torch.rand(B, H, T, dk); S_init = torch.randn(B, H, dk, dv)
+check("β ≡ 0：不写入，只按通道衰减 S_T = Diag(Πα) S_0", kda_recurrent(q, k, v, g_ch, torch.zeros(B, H, T), S0=S_init)[1],
+      g_ch.sum(2).exp()[..., None] * S_init)
+
+##MD
+### 小实验：上下文切换时，门控一步清空
+
+$d_k=64$。先写入「上下文 A」的 32 对 (k, v)，在边界处放一个 $\alpha=0$ 的 token（只对 GDN；DeltaNet 没有这个开关），再写入「上下文 B」的 32 对。之后：
+
+- 用 A 的 key 查询：理想情况下读出里不应该再有 A 的旧值（A 已经过时了）。看读出向量和 A 的旧值 $v_A$ 的余弦相似度。
+- 用 B 的 key 查询：看检索误差。
+
+##CODE
+torch.manual_seed(0)
+dk = dv = 64; NA = NB = 32
+KA, KB = F.normalize(torch.randn(NA, dk), dim=-1), F.normalize(torch.randn(NB, dk), dim=-1)
+VA, VB = F.normalize(torch.randn(NA, dv), dim=-1), F.normalize(torch.randn(NB, dv), dim=-1)
+Kall, Vall = torch.cat([KA, KB])[None, None], torch.cat([VA, VB])[None, None]
+for name, a_boundary in [("DeltaNet（无门控）", 1.0), ("GDN（边界处 α=0）", 0.0)]:
+    g = torch.zeros(1, 1, NA + NB, dk); g[:, :, NA] = math.log(max(a_boundary, 1e-30))   # 在 B 的第一个 token 之前衰减
+    _, S = kda_recurrent(Kall, Kall, Vall, g, torch.ones(1, 1, NA + NB))
+    S = S[0, 0]
+    stale = F.cosine_similarity(KA @ S, VA, dim=-1).mean().item()    # 读出和 A 的旧值有多像
+    print(f"{name:18s}  用 A 的 key 读出 vs A 的旧值：余弦相似度 {stale:+.3f}   B 的检索误差 {retrieval_error(S, KB, VB).mean():.3f}")
+
+##MD
+**解读**（以上面的输出为准）：DeltaNet 写完 B 之后，用 A 的 key 读出的东西和 A 的旧值仍然明显相似（余弦约 0.5）：B 的写入只擦掉了 B 的 key 方向，A 的内容大部分还在，会泄漏到和 A 相关的读出里。GDN 在边界把 $\alpha$ 置 0，读出和 A 的旧值不再相关（余弦约 0）。B 本身的检索误差两者差不多（都在 0.5 左右，来自 B 内部 32 个随机 key 的相互干扰）：delta rule 写入时本来就会先擦掉 $k_t$ 方向的旧内容，所以对「刚写入的键」影响不大。门控解决的是「整体失效」的旧记忆，delta 解决的是「某个键要改值」——这就是两者的分工。
+
+---
+## 5.6 KDA：把标量门控换成逐通道门控
+
+GDN 的 $\alpha_t$ 是每头一个标量：整张状态**一起**变淡。但状态的每一行对应一个 key 通道，不同通道里存的东西寿命可能完全不同（比如有的通道记住「这篇文档的主题」，有的通道记住「上一个词」）。标量门控只能在「都记住」和「都忘掉」之间折中。
+
+**Kimi Delta Attention**（Kimi Linear 论文第 3 节，式 1）：
+
+$$S_t=\big(I-\beta_tk_tk_t^\top\big)\,\mathrm{Diag}(\alpha_t)\,S_{t-1}+\beta_tk_tv_t^\top\in\mathbb R^{d_k\times d_v},\qquad o_t=S_t^\top q_t\in\mathbb R^{d_v}$$
+
+$\alpha_t\in[0,1]^{d_k}$，论文称 $\mathrm{Diag}(\alpha_t)$ 为细粒度对角化门控（fine-grained diagonalized gate）。$\mathrm{Diag}(\alpha_t)S$ 的效果是**第 $i$ 行乘 $\alpha_t[i]$**：每个 key 通道有自己的遗忘速度。注意顺序：先衰减，再在衰减后的状态上读旧值、去旧、写新；$\alpha$ 是标量时 $\alpha(I-\beta kk^\top)S=(I-\beta kk^\top)\alpha S$，所以 GDN 是 KDA 的特例。
+
+一步 KDA 的顺序：**衰减 → 读旧值 → 去旧写新 → 读出**。下面的动画用 $d_k=d_v=4$ 的真实数字把整条演化链走一遍。
+
+##MD
+### 动画：从线性注意力到 KDA
+
+动画共 13 步：softmax 的 KV cache 一列列变长 → 线性注意力的外积写入与读出 → 同一个 key 写两次 → delta rule 的预测、误差、写回 → GDN 整体衰减 → KDA 逐行衰减 → 完整一步 KDA → Kimi Linear 的 3:1 混合层叠与缓存量对比。点 ▶ 播放，← → 翻页，拖动进度条跳到任意一步；把鼠标放在格子上可以看精确数值。
+
+##CODE tags=anim:kda
+show_anim("kda", height=820)
+
+##MD
+### 逐通道衰减有什么用：一个构造出来的例子
+
+$d_k=8$。时刻 0 写入两类记忆：通道 0–3 存「长期事实」（以后还要用），通道 4–7 存「旧上下文」（以后应当忘掉）。之后 40 步没有新的写入（$\beta=0$），只有衰减。比较：
+
+- GDN（标量）：$\alpha=0.9$，所有行一起衰减；
+- KDA（逐通道）：通道 0–3 的 $\alpha=1$，通道 4–7 的 $\alpha=0.85$。
+
+（这是为了看清机制而人为设定的门控值，不是训练出来的；5.8 节会看训练学到的门控。）
+
+##CODE
+dk = dv = 8; Tn = 41
+Kw = torch.eye(dk)                                                 # 时刻 0：8 个正交 key 一次写入
+Vw = F.normalize(torch.randn(dk, dv), dim=-1)
+S0 = Kw.T @ Vw                                                     # 写入后的状态（行 i = 通道 i 存的值）
+alpha_gdn = torch.full((dk,), 0.9)
+alpha_kda = torch.tensor([1, 1, 1, 1, .85, .85, .85, .85])
+def run_decay(alpha):
+    S, hist, z = S0[None, None].clone(), [], torch.zeros(1, 1, 1, dk)
+    for t in range(Tn):                                            # β = 0：没有写入，只有衰减
+        hist.append(S[0, 0].clone())
+        _, S = kda_recurrent(z, z, torch.zeros(1, 1, 1, dv), alpha.log().view(1, 1, 1, dk), torch.zeros(1, 1, 1), S0=S)
+    return hist
+H_gdn, H_kda = run_decay(alpha_gdn), run_decay(alpha_kda)
+fact = lambda Hs: [(Kw[:4] @ S).norm(dim=-1).mean().item() for S in Hs]   # 长期事实还剩多少
+old = lambda Hs: [(Kw[4:] @ S).norm(dim=-1).mean().item() for S in Hs]    # 旧上下文还剩多少
+fig = plt.figure(figsize=(12, 3.4))
+for j, (Hs, nm) in enumerate([(H_gdn, "GDN 标量 α=0.9"), (H_kda, "KDA 逐通道 α")]):
+    for c, t in enumerate([0, 10, 40]):
+        ax = fig.add_subplot(1, 8, j * 3 + c + 1)
+        ax.imshow(Hs[t].abs(), vmin=0, vmax=S0.abs().max(), cmap="Purples"); ax.set_xticks([]); ax.set_yticks([0, 4, 7])
+        ax.set_title(f"{nm.split()[0]} t={t}", fontsize=9)
+ax = fig.add_subplot(1, 4, 4)
+ax.plot(fact(H_gdn), "C0--", label="GDN：长期事实"); ax.plot(old(H_gdn), "C0:", label="GDN：旧上下文")
+ax.plot(fact(H_kda), "C1-", label="KDA：长期事实"); ax.plot(old(H_kda), "C1:", label="KDA：旧上下文")
+ax.set_xlabel("步数"); ax.set_ylabel("读出范数"); ax.legend(fontsize=8)
+plt.tight_layout(); plt.show()
+print(f"40 步后  GDN：事实剩 {fact(H_gdn)[40]:.3f}，旧上下文剩 {old(H_gdn)[40]:.3f}")
+print(f"40 步后  KDA：事实剩 {fact(H_kda)[40]:.3f}，旧上下文剩 {old(H_kda)[40]:.3f}")
+
+##MD
+左边 6 张小图是 $|S|$ 的热力图（行 = key 通道）：GDN 所有行一起变淡，40 步后事实和旧上下文都只剩 $0.9^{40}\approx0.015$；KDA 上半部分（通道 0–3）不变，下半部分按 $0.85^{40}\approx0.0015$ 消失。标量门控必须二选一，逐通道门控可以同时满足两种寿命。代价是门控参数多了：每步要算 $d_k$ 个 $\alpha$ 而不是 1 个（Kimi Linear 用一个低秩投影来生成它，见下）。
+
+### 完整的 KDA 层（按官方代码的参数化）
+
+Kimi Linear 论文第 4 节和 HF 上的 `modeling_kimi.py`（`KimiDeltaAttention`）给出的结构（每个头 $h$）：
+
+$$q_t,k_t=\mathrm{L2Norm}(\mathrm{SiLU}(\mathrm{ShortConv}(W_{q/k}x_t))),\quad v_t=\mathrm{SiLU}(\mathrm{ShortConv}(W_vx_t))$$
+$$g_t=-\exp(A_{\log})\cdot\mathrm{softplus}(W^\uparrow_\alpha W^\downarrow_\alpha x_t+b_{dt}),\quad \alpha_t=\exp(g_t)\in(0,1)^{d_k},\qquad \beta_t=\mathrm{sigmoid}(W_\beta x_t)$$
+$$o_t=W_o\Big(\mathrm{sigmoid}(W^\uparrow_gW^\downarrow_gx_t)\odot\mathrm{RMSNorm}(\mathrm{KDA}(q_t,k_t,v_t,\alpha_t,\beta_t))\Big)$$
+
+和代码的对应（HF `modeling_kimi.py`，经 WebFetch 读取）：
+
+| 论文符号 | 代码 | 形状（真实配置） |
+|---|---|---|
+| $W_q,W_k,W_v$ | `q_proj/k_proj/v_proj`，无 bias，后接 `ShortConvolution(activation='silu')` | 2304 → 32×128 |
+| $W^\downarrow_\alpha,W^\uparrow_\alpha$ | `f_a_proj`（hidden → head_dim）、`f_b_proj`（head_dim → 32×128） | 低秩，秩 = 128 |
+| $A_{\log}$、$b_{dt}$ | `A_log`（每头一个，$\log U[1,16]$ 初始化）、`dt_bias`（32×128，float32） | |
+| $W_\beta$ | `b_proj`（hidden → 每头一个），`beta = b_proj(h).float().sigmoid()` | 2304 → 32 |
+| 输出门 | `g_a_proj/g_b_proj` 低秩，`o_norm = FusedRMSNormGated(head_dim, activation='sigmoid')` | |
+| L2Norm | kernel 调用带 `use_qk_l2norm_in_kernel=True` | |
+
+门控公式 $-\exp(A_{\log})\cdot\mathrm{softplus}(\cdot+b_{dt})$ 是 `fused_kda_gate` 的行为（来自 AMD Primus 对照文档的描述，官方 kernel 源码本章没有逐行核对）。`dt_bias` 在 HF 文件里只是 `torch.empty` 创建，这里按 Mamba2 / FLA 常见做法初始化成 $\mathrm{softplus}^{-1}(dt)$、$dt\sim\mathrm{LogUniform}[10^{-3},10^{-1}]$（**未核对**官方初始化）。
+
+下面的实现支持三种算法：`recurrent`（逐 token 递推）、`chunk`（5.7 节的分块并行）、以及**逐 token 解码**（带短卷积缓存和固定大小的递推状态）。
+
+##CODE
+class ShortConv(nn.Module):
+    """因果深度卷积（每个通道一个长度 K 的卷积核）+ SiLU。state 缓存最近 K−1 个输入，供逐 token 解码。"""
+    def __init__(self, C, K=4):
+        super().__init__(); self.K = K
+        self.weight = nn.Parameter(torch.randn(C, K) / K)
+    def forward(self, x, state=None):                     # x: [B, T, C]
+        B, T, C = x.shape
+        if state is None: state = x.new_zeros(B, self.K - 1, C)
+        xx = torch.cat([state, x], 1)                     # [B, K−1+T, C]，左边补历史（或 0）
+        win = xx.unfold(1, self.K, 1)                     # [B, T, C, K]：每个位置的最近 K 个输入
+        return F.silu((win * self.weight).sum(-1)), xx[:, -(self.K - 1):]
+
+def gated_rmsnorm(o, gate, weight, eps=1e-5):
+    # FusedRMSNormGated(activation='sigmoid')：RMSNorm(o) * weight * sigmoid(gate)，在 head_dim 上归一化
+    o = o * torch.rsqrt(o.pow(2).mean(-1, keepdim=True) + eps)
+    return o * weight * torch.sigmoid(gate)
+
+class KDALayer(nn.Module):
+    def __init__(self, D, H, dk, conv_K=4):
+        super().__init__()
+        self.H, self.dk, P = H, dk, H * dk                # P = projection_size（这里 d_v = d_k）
+        self.q_proj, self.k_proj, self.v_proj = (nn.Linear(D, P, bias=False) for _ in range(3))
+        self.q_conv, self.k_conv, self.v_conv = (ShortConv(P, conv_K) for _ in range(3))
+        self.f_a_proj, self.f_b_proj = nn.Linear(D, dk, bias=False), nn.Linear(dk, P, bias=False)   # 衰减：低秩
+        self.b_proj = nn.Linear(D, H, bias=False)                                                   # β：每头一个
+        self.A_log = nn.Parameter(torch.log(torch.empty(H).uniform_(1, 16)))
+        dt = torch.exp(torch.rand(P) * (math.log(1e-1) - math.log(1e-3)) + math.log(1e-3))
+        self.dt_bias = nn.Parameter(dt + torch.log(-torch.expm1(-dt)))                              # softplus^{-1}(dt)
+        self.g_a_proj, self.g_b_proj = nn.Linear(D, dk, bias=False), nn.Linear(dk, P, bias=False)   # 输出门：低秩
+        self.o_norm_weight = nn.Parameter(torch.ones(dk))
+        self.o_proj = nn.Linear(P, D, bias=False)
+
+    def forward(self, x, mode="recurrent", cache=None, chunk=8):
+        B, T, D = x.shape; H, dk = self.H, self.dk
+        cq, ck, cv, S0 = cache if cache is not None else (None, None, None, None)
+        q, cq = self.q_conv(self.q_proj(x), cq)
+        k, ck = self.k_conv(self.k_proj(x), ck)
+        v, cv = self.v_conv(self.v_proj(x), cv)
+        heads = lambda z: z.view(B, T, H, dk).transpose(1, 2)                      # [B,T,P] -> [B,H,T,dk]
+        q, k, v = F.normalize(heads(q), dim=-1), F.normalize(heads(k), dim=-1), heads(v)   # q、k 做 L2Norm
+        g = -self.A_log.exp().view(1, H, 1, 1) * F.softplus(heads(self.f_b_proj(self.f_a_proj(x)) + self.dt_bias))
+        beta = torch.sigmoid(self.b_proj(x)).transpose(1, 2)                        # [B,H,T]
+        if mode == "recurrent":
+            o, S = kda_recurrent(q, k, v, g, beta, S0)
+        else:
+            o, S = kda_chunk(q, k, v, g, beta, C=chunk, S0=S0)
+        gate = self.g_b_proj(self.g_a_proj(x)).view(B, T, H, dk)
+        o = gated_rmsnorm(o.transpose(1, 2), gate, self.o_norm_weight)             # [B,T,H,dk]
+        return self.o_proj(o.reshape(B, T, H * dk)), (cq, ck, cv, S)
+
+print("KDALayer 定义完成：forward(x, mode='recurrent' | 'chunk', cache=...)")
+
+##MD
+`kda_chunk` 在 5.7 节定义（Python 在调用时才查找名字，所以这里先用 `recurrent` 模式检查）。检查三件事：
+
+1. 整段前向（prefill）的输出 = 一个 token 一个 token 解码（只带短卷积的 3 个缓存 + 递推状态 $S$）的输出。这说明 KDA 层推理时**只需要固定大小的缓存**。
+2. 递推状态的大小与序列长度无关。
+3. 参数个数。
+
+##CODE
+torch.manual_seed(0)
+layer = KDALayer(D=32, H=2, dk=8)
+x = torch.randn(2, 24, 32)
+with torch.no_grad():
+    y_full, cache_full = layer(x, mode="recurrent")
+    cache, ys = None, []
+    for t in range(x.shape[1]):                                # 逐 token 解码
+        y_t, cache = layer(x[:, t:t + 1], mode="recurrent", cache=cache)
+        ys.append(y_t)
+check("KDA 层：整段前向 = 逐 token 解码", torch.cat(ys, 1), y_full)
+check("最终递推状态一致", cache[3], cache_full[3])
+print("解码缓存：短卷积 3 ×", tuple(cache[0].shape), "  递推状态", tuple(cache[3].shape), "—— 和已生成长度无关")
+print("参数量:", sum(p.numel() for p in layer.parameters()))
+
+##MD
+### 练习 2：写出 KDA 的单步更新
+
+给定状态 `S [dk, dv]`，当前步的 `q [dk]`、`k [dk]`（单位向量）、`v [dv]`、log 衰减 `g [dk]`、标量 `beta`，返回 `(S_new, o)`。顺序：衰减 → 读旧值 → 去旧写新 → 读出。
+
+##CODE
+def kda_step(S, q, k, v, g, beta):
+    # S_t = (I − β k k^T) Diag(exp(g)) S_{t−1} + β k v^T ;  o = S_t^T q
+    raise NotImplementedError
+
+print("写好 kda_step 后运行下一格测试")
+
+##CODE
+def _test_kda_step():
+    torch.manual_seed(2)
+    T, dk, dv = 12, 8, 5
+    q, k = F.normalize(torch.randn(T, dk), dim=-1), F.normalize(torch.randn(T, dk), dim=-1)
+    v, g, b = torch.randn(T, dv), -torch.rand(T, dk), torch.rand(T)
+    S, outs = torch.zeros(dk, dv), []
+    for t in range(T):
+        S, o = kda_step(S, q[t], k[t], v[t], g[t], b[t].item())
+        outs.append(o)
+    o_ref, S_ref = kda_recurrent(q[None, None], k[None, None], v[None, None], g[None, None], b[None, None])
+    check("kda_step 输出", torch.stack(outs), o_ref[0, 0])
+    check("kda_step 状态", S, S_ref[0, 0])
+exercise("KDA 单步", _test_kda_step)
+
+##MD
+---
+## 5.7 分块并行（chunkwise）：块内并行、块间递推
+
+逐 token 递推每步只做 $O(d_kd_v)$ 的小运算，GPU 吃不饱；并行形式 $O(T^2)$ 又回到了 softmax 的老问题（而且 delta rule 没有简单的并行形式）。**分块算法**把序列切成长度 $C$ 的块：块与块之间传递状态 $S$（$T/C$ 步递推），块内用矩阵乘法并行。
+
+**推导**（DeltaNet 论文 3.2 节的 WY 表示 / UT 变换思路，这里推广到 KDA 的对角衰减；记块起点状态 $S_0$，块内位置 $t=1..C$，累积 log 衰减 $G_t=\sum_{j\le t}g_j$，$\gamma_t=e^{G_t}$）：
+
+1. 把每步写入的东西记成「伪值」$u_t=\beta_t\big(v_t-(\mathrm{Diag}(\alpha_t)S_{t-1})^\top k_t\big)$，则 $S_t=\mathrm{Diag}(\alpha_t)S_{t-1}+k_tu_t^\top$，展开得
+   $S_t=\mathrm{Diag}(\gamma_t)S_0+\sum_{i\le t}\mathrm{Diag}(\gamma_t/\gamma_i)\,k_iu_i^\top$。
+2. 代回 $u_t$ 的定义：$u_t=\beta_t\big(v_t-S_0^\top(\gamma_t\odot k_t)-\sum_{i<t}u_i\,\langle k_t,k_i\rangle_{\gamma_t/\gamma_i}\big)$，其中 $\langle a,b\rangle_w=\sum_c a_cb_cw_c$。
+   写成矩阵：$(I+\mathrm{Diag}(\beta)A_{kk})U=\mathrm{Diag}(\beta)\big(V-(\Gamma\odot K)S_0\big)$，$A_{kk}$ 是严格下三角。**解一个单位下三角方程**就得到整块的 $U$（这就是 UT 变换）。
+3. 输出 $O=(\Gamma\odot Q)S_0+A_{qk}U$（$A_{qk}$ 含对角线），块末状态 $S_C=\mathrm{Diag}(\gamma_C)S_0+(K\odot\gamma_C/\Gamma)^\top U$。
+
+复杂度：块内 $O(C^2d)$ 的矩阵乘 + $O(Cd^2)$ 的状态读写，总共 $O(TCd+Td^2)$，只有 $T/C$ 步串行（DeltaNet 论文 2.1 节给出同样的量级，并说典型 $C$ 取 64 或 128；Kimi Linear 论文 6.3 节的 FLOPs 分析用 $C=64$）。
+
+下面是「最直白」的实现：块内的 $\gamma_t/\gamma_i$ 用 $\exp(G_t-G_i)$（$t\ge i$ 时指数 $\le0$，数值稳定）显式展开成 $[C,C,d_k]$ 的张量。真实 kernel 不会构造这个大张量。
+
+##CODE
+def kda_chunk(q, k, v, g, beta, C=16, S0=None):
+    B, H, T, dk = k.shape; dv = v.shape[-1]
+    assert T % C == 0, "为了简单，要求 T 是 C 的整数倍"
+    S = k.new_zeros(B, H, dk, dv) if S0 is None else S0
+    incl = torch.ones(C, C, dtype=torch.bool).tril()           # t ≥ i
+    strict = torch.ones(C, C, dtype=torch.bool).tril(-1)       # t > i
+    I, outs = torch.eye(C), []
+    for s in range(0, T, C):
+        qc, kc, vc, gc, bc = (z[:, :, s:s + C] for z in (q, k, v, g, beta))
+        G = gc.cumsum(2)                                                      # [B,H,C,dk] 块内累积 log 衰减
+        Dec = (G[:, :, :, None] - G[:, :, None, :]).masked_fill(~incl[:, :, None], float("-inf")).exp()  # [B,H,C,C,dk] = γ_t/γ_i
+        Akk = torch.einsum("bhtc,bhic,bhtic->bhti", kc, kc, Dec).masked_fill(~strict, 0)   # 严格下三角
+        Aqk = torch.einsum("bhtc,bhic,bhtic->bhti", qc, kc, Dec)                            # 含对角线
+        rhs = bc[..., None] * (vc - (kc * G.exp()) @ S)                       # β ⊙ (V − (Γ⊙K) S0)
+        U = torch.linalg.solve_triangular(I + bc[..., None] * Akk, rhs, upper=False, unitriangular=True)  # UT 变换
+        outs.append((qc * G.exp()) @ S + Aqk @ U)                             # 块间贡献 + 块内贡献
+        GC = G[:, :, -1:]                                                     # 块末累积衰减
+        S = GC.transpose(-1, -2).exp() * S + (kc * (GC - G).exp()).transpose(-1, -2) @ U
+    return torch.cat(outs, 2), S
+
+torch.manual_seed(0)
+B, H, T, dk, dv = 2, 2, 64, 16, 12
+q, k = F.normalize(torch.randn(B, H, T, dk), dim=-1), F.normalize(torch.randn(B, H, T, dk), dim=-1)
+v, beta = torch.randn(B, H, T, dv), torch.rand(B, H, T)
+g = -F.softplus(torch.randn(B, H, T, dk))                              # 逐通道衰减
+o_rec, S_rec = kda_recurrent(q, k, v, g, beta)
+for C in [4, 16, 64]:
+    o_ch, S_ch = kda_chunk(q, k, v, g, beta, C=C)
+    check(f"KDA chunk(C={C}) = 递推（输出）", o_ch, o_rec)
+check("KDA chunk 最终状态", S_ch, S_rec)
+check("DeltaNet（g=0）chunk = 递推", kda_chunk(q, k, v, torch.zeros_like(g), beta)[0], delta_rule_recurrent(q, k, v, beta)[0])
+# 5.6 节的 KDA 层：chunk 模式 = recurrent 模式
+with torch.no_grad():
+    check("KDA 层：chunk 模式 = recurrent 模式", layer(x, mode="chunk", chunk=8)[0], layer(x, mode="recurrent")[0])
+
+##MD
+### 计时：递推 vs 分块
+
+单头组合 $H=4$、$d_k=d_v=64$、$T=2048$。CPU 上 Python 循环的开销很大，所以这个对比主要说明「串行步数从 $T$ 降到 $T/C$」的意义；GPU 上差距更悬殊。
+
+##CODE
+torch.manual_seed(0)
+T = 2048
+q, k = F.normalize(torch.randn(1, 4, T, 64), dim=-1), F.normalize(torch.randn(1, 4, T, 64), dim=-1)
+v, beta, g = torch.randn(1, 4, T, 64), torch.rand(1, 4, T), -0.1 * F.softplus(torch.randn(1, 4, T, 64))
+t0 = time.time(); o_rec, _ = kda_recurrent(q, k, v, g, beta); t_rec = time.time() - t0
+res = {}
+for C in [8, 16, 32, 64]:
+    t0 = time.time(); o_ch, _ = kda_chunk(q, k, v, g, beta, C=C); res[C] = time.time() - t0
+    check(f"T=2048, C={C}", o_ch, o_rec, atol=1e-4)
+print(f"逐 token 递推：{t_rec*1000:7.1f} ms（{T} 步串行）")
+for C, tt in res.items():
+    print(f"分块 C={C:3d}  ：{tt*1000:7.1f} ms（{T//C} 步串行，块内张量 [C,C,d_k] = {C*C*64:,} 个数/头）")
+
+##MD
+**解读**（以上面的计时为准）：分块版比逐 token 递推快，但 $C$ 不是越大越好：我们这个直白实现里块内要构造 $[C,C,d_k]$ 的衰减张量，$C$ 大了这部分开销会超过省下的循环开销。真实 kernel 用不同的方式处理块内衰减（不构造这个张量），并在硬件上调 $C$。
+
+### DPLR 与 KDA 的「特化」
+
+把 KDA 的转移矩阵展开：$(I-\beta_tk_tk_t^\top)\mathrm{Diag}(\alpha_t)=\mathrm{Diag}(\alpha_t)-\beta_tk_t(k_t\odot\alpha_t)^\top$，是「**对角 + 低秩**」（Diagonal-Plus-Low-Rank，DPLR）矩阵 $\mathrm{Diag}(\alpha_t)-a_tb_t^\top$ 的特例。一般 DPLR 的 $a_t,b_t$ 是两个独立向量；KDA 把它们都绑在 $k_t$ 上。Kimi Linear 摘要说自定义的 chunkwise 算法基于 DPLR 转移矩阵的一个特化变体（specialized variant），比一般 DPLR 显著省计算、也更接近经典 delta rule；论文 6.2 节称之为约束 $a=b=k$ 的变体，这样可以省掉两步二级分块和大约三次矩阵乘，3.2 节和图 2 报告算子效率比一般 DPLR 提升约 100%（接近 2 倍，经 WebFetch 摘要读取）。上面的推导里你也能看到这种简化：块内只需要 $K$ 与 $K$、$Q$ 与 $K$ 两种内积矩阵。
+
+---
+## 5.8 合成任务：覆写型联想回忆
+
+**任务**（MQAR 类任务的变体；MQAR 出自 Zoology，arXiv 2312.04927）：16 个可能的 key、32 个可能的 value。序列前 32 个位置是写入 $(k_i,v_i)$，key **可以重复**，同一个 key 后写的值覆盖先写的；后 8 个位置是查询 $k$，要输出这个 key **最后一次**写入的值。为了让 CPU 几十秒就能训出来，每个写入 token 直接用「key 嵌入 + value 嵌入」表示（查询 token = key 嵌入 + 一个「查询」标记），模型只有 1 层混合器（mixer）+ RMSNorm + 输出头，$D=64$、2 个头（$d_k=32$）。
+
+五种混合器只在「状态怎么更新」上不同，其余完全一样（同样的 q/k/v 投影、L2 归一化、β 投影）：
+
+| 模型 | 更新 |
+|---|---|
+| 线性注意力 | $S_t=S_{t-1}+k_tv_t^\top$ |
+| DeltaNet | $S_t=(I-\beta_tk_tk_t^\top)S_{t-1}+\beta_tk_tv_t^\top$ |
+| GDN | 再乘每头标量 $\alpha_t$ |
+| KDA | 逐通道 $\mathrm{Diag}(\alpha_t)$，低秩生成 |
+| softmax（NoPE） | 因果 softmax 注意力，**没有位置编码** |
+
+训练用的分块函数是 `kda_chunk` 的快速版：块内把 $e^{G_t-G_i}$ 分解成 $e^{G_t-G_r}\cdot e^{G_r-G_i}$（$r$ = 块中点），这样只需两个 $[C,d_k]$ 矩阵相乘，不用构造 $[C,C,d_k]$ 张量；代价是 $e^{G_r-G_i}$ 可能很大，所以要给 $g$ 设下界（这里 $g\ge-5$、$C=8$，指数最多 20）。这正是真实 kernel 需要小心处理块内衰减的原因。（为了省时间，这里的混合器没有短卷积和输出门。）
+
+##CODE
+def kda_chunk_fast(q, k, v, g, beta, C=8, S0=None):
+    """训练用：块内用 exp(G_t−G_r)·exp(G_r−G_i) 分解（r = 块中点）。要求 g 有下界，否则会溢出。"""
+    B, H, T, dk = k.shape
+    S = k.new_zeros(B, H, dk, v.shape[-1]) if S0 is None else S0
+    strict = torch.ones(C, C, dtype=torch.bool).tril(-1); incl = torch.ones(C, C, dtype=torch.bool).tril()
+    I, outs = torch.eye(C), []
+    for s in range(0, T, C):
+        qc, kc, vc, gc, bc = (z[:, :, s:s + C] for z in (q, k, v, g, beta))
+        G = gc.cumsum(2); Gr = G[:, :, C // 2:C // 2 + 1]
+        kp, km, qp = kc * (G - Gr).exp(), kc * (Gr - G).exp(), qc * (G - Gr).exp()
+        Akk = (kp @ km.transpose(-1, -2)).masked_fill(~strict, 0)
+        Aqk = (qp @ km.transpose(-1, -2)).masked_fill(~incl, 0)
+        U = torch.linalg.solve_triangular(I + bc[..., None] * Akk, bc[..., None] * (vc - (kc * G.exp()) @ S),
+                                          upper=False, unitriangular=True)
+        outs.append((qc * G.exp()) @ S + Aqk @ U)
+        GC = G[:, :, -1:]
+        S = GC.transpose(-1, -2).exp() * S + (kc * (GC - G).exp()).transpose(-1, -2) @ U
+    return torch.cat(outs, 2), S
+
+torch.manual_seed(0)
+q, k = F.normalize(torch.randn(2, 2, 40, 16), dim=-1), F.normalize(torch.randn(2, 2, 40, 16), dim=-1)
+v, beta, g = torch.randn(2, 2, 40, 16), torch.rand(2, 2, 40), (-2 * F.softplus(torch.randn(2, 2, 40, 16))).clamp(min=-5)
+check("快速版 chunk = 递推", kda_chunk_fast(q, k, v, g, beta)[0], kda_recurrent(q, k, v, g, beta)[0])
+
+##CODE
+class Mixer(nn.Module):
+    def __init__(self, D, H, kind):
+        super().__init__(); self.H, self.dk, self.kind = H, D // H, kind
+        self.qkv = nn.Linear(D, 3 * D, bias=False); self.b_proj = nn.Linear(D, H)
+        if kind == "gdn": self.a_proj = nn.Linear(D, H)                                   # 每头一个标量门控
+        if kind == "kda": self.f_a = nn.Linear(D, self.dk, bias=False); self.f_b = nn.Linear(self.dk, D, bias=False)  # 低秩逐通道门控
+        if kind in ("gdn", "kda"):
+            self.A_log = nn.Parameter(torch.log(torch.empty(H).uniform_(1, 16)))
+            n = D if kind == "kda" else H
+            dt = torch.exp(torch.rand(n) * (math.log(0.1) - math.log(0.001)) + math.log(0.001))
+            self.dt_bias = nn.Parameter(dt + torch.log(-torch.expm1(-dt)))
+        self.o = nn.Linear(D, D, bias=False)
+
+    def gates(self, x):
+        B, T, D = x.shape; H, dk = self.H, self.dk
+        if self.kind == "gdn":
+            return (-self.A_log.exp() * F.softplus(self.a_proj(x) + self.dt_bias)).transpose(1, 2)[..., None].expand(B, H, T, dk)
+        f = (self.f_b(self.f_a(x)) + self.dt_bias).view(B, T, H, dk).transpose(1, 2)
+        return -self.A_log.exp().view(1, H, 1, 1) * F.softplus(f)
+
+    def forward(self, x):
+        B, T, D = x.shape; H, dk = self.H, self.dk
+        q, k, v = (z.view(B, T, H, dk).transpose(1, 2) for z in self.qkv(x).chunk(3, -1))
+        if self.kind == "softmax":
+            o = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        else:
+            q, k = F.normalize(q, dim=-1), F.normalize(k, dim=-1)
+            if self.kind == "linear":
+                o = linear_attn_parallel(q, k, v)
+            else:
+                beta = torch.sigmoid(self.b_proj(x)).transpose(1, 2)
+                g = torch.zeros_like(k) if self.kind == "deltanet" else self.gates(x).clamp(min=-5)
+                o, _ = kda_chunk_fast(q, k, v, g, beta, C=8)
+        return self.o(o.transpose(1, 2).reshape(B, T, D))
+
+class RecallNet(nn.Module):
+    def __init__(self, NK, NV, D, H, kind):
+        super().__init__()
+        self.ek, self.ev = nn.Embedding(NK, D), nn.Embedding(NV + 1, D)      # 第 NV 个 value 嵌入 = 「查询」标记
+        self.n1, self.mix, self.n2, self.head = nn.RMSNorm(D), Mixer(D, H, kind), nn.RMSNorm(D), nn.Linear(D, NV)
+    def forward(self, kk, vv):
+        h = self.ek(kk) + self.ev(vv)
+        h = h + self.mix(self.n1(h))
+        return self.head(self.n2(h))
+
+def recall_batch(Bn, N, M, NK, NV, gen):
+    keys = torch.randint(0, NK, (Bn, N), generator=gen)                    # key 可重复 → 会被覆写
+    vals = torch.randint(0, NV, (Bn, N), generator=gen)
+    qk = keys.gather(1, torch.randint(0, N, (Bn, M), generator=gen))       # 只查出现过的 key
+    last = ((keys[:, None, :] == qk[:, :, None]) * torch.arange(N)).argmax(-1)   # 该 key 最后一次写入的位置
+    ans = vals.gather(1, last)
+    kk, vv = torch.cat([keys, qk], 1), torch.cat([vals, torch.full((Bn, M), NV)], 1)
+    y = torch.full_like(kk, -100); y[:, N:] = ans
+    return kk, vv, y
+
+NK, NV, D, H, N, M = 16, 32, 64, 2, 32, 8
+kk, vv, y = recall_batch(1, N, M, NK, NV, torch.Generator().manual_seed(0))
+print("一条样本  写入 key :", kk[0, :N].tolist())
+print("          写入 value:", vv[0, :N].tolist())
+print("          查询 key  :", kk[0, N:].tolist(), " → 答案（最后一次写入的值）:", y[0, N:].tolist())
+
+##CODE
+def train_recall(kind, steps=500, Bn=32, lr=1e-2, seed=0):
+    torch.manual_seed(seed); gen = torch.Generator().manual_seed(seed + 7)
+    net = RecallNet(NK, NV, D, H, kind)
+    opt = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=0.0)
+    sch = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps, pct_start=0.15)
+    losses, t0 = [], time.time()
+    for it in range(steps):
+        kk, vv, y = recall_batch(Bn, N, M, NK, NV, gen)
+        loss = F.cross_entropy(net(kk, vv).reshape(-1, NV), y.reshape(-1))
+        opt.zero_grad(); loss.backward(); opt.step(); sch.step()
+        losses.append(loss.item())
+    return net, losses, time.time() - t0
+
+@torch.no_grad()
+def eval_recall(net, Nw, n=512):
+    kk, vv, y = recall_batch(n, Nw, M, NK, NV, torch.Generator().manual_seed(123))
+    p, m = net(kk, vv).argmax(-1), y != -100
+    return (p[m] == y[m]).float().mean().item()
+
+nets, curves, results = {}, {}, {}
+for kind in ["linear", "deltanet", "gdn", "kda", "softmax"]:
+    net, losses, sec = train_recall(kind)
+    nets[kind], curves[kind] = net, losses
+    results[kind] = (eval_recall(net, 32), eval_recall(net, 64), sec)
+    print(f"{kind:9s}  准确率：32 次写入 {results[kind][0]:.3f}  |  64 次写入（比训练长）{results[kind][1]:.3f}   训练 {sec:.0f}s")
+
+##CODE
+names = {"linear": "线性注意力", "deltanet": "DeltaNet", "gdn": "Gated DeltaNet", "kda": "KDA", "softmax": "softmax（NoPE）"}
+fig, ax = plt.subplots(1, 2, figsize=(12, 3.4))
+sm = lambda a, w=20: torch.tensor(a).unfold(0, w, 1).mean(-1)
+for kind in curves:
+    ax[0].plot(sm(curves[kind]), label=names[kind])
+ax[0].set_xlabel("训练步"); ax[0].set_ylabel("交叉熵（滑动平均）"); ax[0].set_yscale("log"); ax[0].legend(); ax[0].set_title("训练曲线")
+xs = torch.arange(len(results)); w = 0.38
+ax[1].bar(xs - w / 2, [results[k][0] for k in results], w, label="32 次写入（同训练）")
+ax[1].bar(xs + w / 2, [results[k][1] for k in results], w, label="64 次写入（更长）")
+ax[1].set_xticks(xs, [names[k] for k in results], fontsize=9); ax[1].set_ylabel("查询准确率"); ax[1].set_ylim(0, 1.05)
+ax[1].axhline(1 / NV, color="gray", ls=":", lw=1); ax[1].legend(fontsize=8); ax[1].set_title("覆写型联想回忆")
+plt.tight_layout(); plt.show()
+
+##MD
+**结果**（本次运行，单个随机种子）：
+
+| 模型 | 32 次写入（同训练） | 64 次写入（更长，没训练过） |
+|---|---|---|
+| 线性注意力 | 48% | 31% |
+| DeltaNet | 100% | 100% |
+| Gated DeltaNet | 100% | 100% |
+| KDA | 100% | 100% |
+| softmax（NoPE） | 48% | 30% |
+
+（随机猜的准确率是 1/32 ≈ 3%。上表数字取自上面的输出。）
+
+- **线性注意力**：同一个 key 的几次写入被加在一起，模型分不清哪个是最后一次；序列更长、覆写更多时更差。
+- **softmax（NoPE）**：注意力能精确找到所有 key 相同的写入位置，但没有位置编码，它不知道哪一个是「最后」的，只能在几个候选值里猜，所以和线性注意力差不多。这从侧面说明了 Kimi Linear 的 MLA 层为什么能用 NoPE：先后顺序由 KDA 层提供，单独一层 NoPE 的 softmax 注意力做不到。
+- **delta 家族**：写入时先擦掉同一个 key 的旧值，「覆写」是这条更新规则自带的，三者都学到 100%，并且直接外推到 2 倍长度。训练曲线上 GDN 和 KDA 比 DeltaNet 稍早开始下降，但这只是一个种子、一个简单任务，**不能据此排出 GDN 和 KDA 的高下**。论文 5.1 节在 Palindrome、MQAR、Stack 三个合成任务（2 层、2 头、head_dim 128）上报告 KDA 准确率最高，并且在 Palindrome 和 MQAR 上收敛明显快于 GDN（经 WebFetch 摘要读取）；要复现那种差距需要更难的任务和更大的规模。
+
+### 学到的逐通道衰减
+
+把训练好的 KDA 和 GDN 在一批测试数据上跑一遍，统计每个 key 通道的平均衰减 $\bar\alpha$，换算成「半衰期」$\log 0.5/\log\bar\alpha$（多少步后记忆剩一半）。
+
+##CODE
+with torch.no_grad():
+    kk, vv, _ = recall_batch(256, N, M, NK, NV, torch.Generator().manual_seed(5))
+    out = {}
+    for kind in ["gdn", "kda"]:
+        net = nets[kind]; h = net.n1(net.ek(kk) + net.ev(vv))
+        out[kind] = net.mix.gates(h).clamp(min=-5)[:, :, :N].exp().mean((0, 2))     # [H, dk]：写入阶段的平均 α
+fig, ax = plt.subplots(1, 2, figsize=(12, 3.2))
+for hh in range(H):
+    a_k = out["kda"][hh].sort(descending=True).values
+    ax[0].plot(a_k, "o-", ms=3, label=f"KDA 头 {hh}（{len(a_k)} 个通道，已排序）")
+    ax[0].axhline(out["gdn"][hh, 0], color=f"C{hh}", ls="--", lw=1, label=f"GDN 头 {hh}（标量）")
+    hl = (math.log(0.5) / a_k.clamp(max=1 - 1e-6).log()).clamp(max=1e3)
+    ax[1].semilogy(hl, "o-", ms=3, label=f"KDA 头 {hh}")
+ax[0].set_xlabel("通道（按 ᾱ 从大到小）"); ax[0].set_ylabel("平均 α"); ax[0].legend(fontsize=8); ax[0].set_title("每个通道的平均衰减")
+ax[1].set_xlabel("通道（同左）"); ax[1].set_ylabel("半衰期（步，上限 1000）"); ax[1].legend(fontsize=8); ax[1].set_title("不同通道的遗忘速度")
+plt.tight_layout(); plt.show()
+for hh in range(H):
+    a_k = out["kda"][hh]
+    print(f"头 {hh}：KDA 通道 α 范围 [{a_k.min():.3f}, {a_k.max():.3f}]，α>0.9 的通道 {(a_k > 0.9).sum().item()} 个，"
+          f"α<0.5 的通道 {(a_k < 0.5).sum().item()} 个；GDN 标量 α = {out['gdn'][hh, 0]:.3f}")
+
+##MD
+**解读**（以上面的图和输出为准）：GDN 两个头学到的标量 $\alpha$ 都几乎等于 1：这个任务要记住全部 32 次写入，标量门控只能选择「什么都不忘」。KDA 则把每个头的通道分成了两类：大部分通道（每头 24～25 个 $\bar\alpha>0.9$）$\alpha\approx1$，半衰期超过 1000 步；另外 7～8 个通道 $\bar\alpha$ 很小（图上都在 0.4 以下，半衰期不到 1 步），每一步几乎清空，只保留当前 token 的信息。同一个头里同时存在「长期」和「即时」两种寿命的记忆，这正是逐通道门控比标量门控多出来的自由度。（那几个快速遗忘的通道具体起什么作用，这里没有进一步验证。）
+
+---
+## 5.9 混合架构与真实规模：Kimi Linear
+
+纯线性注意力的状态是固定大小的，5.3 节已经看到它能精确记住的东西有上限，长上下文里的精确检索（「大海捞针」类任务）仍然是全局注意力的强项。Kimi Linear 的做法是**逐层混合**：
+
+- 每 3 层 KDA 配 1 层全局 MLA（论文第 4 节：a uniform 3:1 ratio；5.2 节的消融：7:1 的验证困惑度更差，1:1 推理开销更大，纯全注意力表现也不好——经 WebFetch 摘要读取）。
+- **MLA 层用 NoPE**（不加位置编码）：位置信息交给 KDA 层（KDA 的递推本身就有先后顺序；5.8 节的 softmax（NoPE）实验正好说明了「没有位置信息的注意力分不清新旧」）。论文还提到 NoPE 让 MLA 在推理时可以转成纯 MQA、长上下文训练时也不用调 RoPE 频率（第 4 节、6.1 节，经 WebFetch 摘要读取）。HF 代码里 MLA 层 `assert self.use_nope`，config 里 `mla_use_nope: true`。
+- FFN 是 MoE（本系列 01）。
+
+**HF `moonshotai/Kimi-Linear-48B-A3B-Instruct` 的 config.json**（经 WebFetch 读取）：27 层、hidden 2304；`linear_attn_config`：KDA 32 个头、head_dim 128、短卷积核 4，`kda_layers` 20 层，`full_attn_layers` = 第 4, 8, 12, 16, 20, 24, 27 层（7 层）；MLA：32 头、`kv_lora_rank` 512、`qk_nope_head_dim` 128、`qk_rope_head_dim` 64、`v_head_dim` 128、`q_lora_rank` null；256 专家、每 token 8 个、1 个共享专家、sigmoid 路由；词表 163,840；`model_max_length` 1,048,576。
+
+注意：27 层里 7 层全注意力、20 层 KDA，比例是 20:7 ≈ 2.86:1，**严格说不是精确的 3:1**（最后一层第 27 层也是全注意力，打破了每 4 层一组的规律）。
+
+### 一层 KDA 和一层 MLA 的参数量
+
+##CODE
+D_, Hk, dkk, convK = 2304, 32, 128, 4                       # KDA：hidden、头数、head_dim、短卷积核
+P_ = Hk * dkk
+kda_params = {
+    "q/k/v_proj": 3 * D_ * P_,
+    "短卷积 ×3（深度卷积，不计 bias）": 3 * P_ * convK,
+    "f_a_proj + f_b_proj（衰减，低秩）": D_ * dkk + dkk * P_,
+    "b_proj（β）": D_ * Hk,
+    "A_log + dt_bias": Hk + P_,
+    "g_a_proj + g_b_proj（输出门，低秩）": D_ * dkk + dkk * P_,
+    "o_norm weight": dkk,
+    "o_proj": P_ * D_,
+}
+Hm, r_kv, d_nope, d_rope, d_v = 32, 512, 128, 64, 128       # MLA（q_lora_rank = null → q 直接投影）
+mla_params = {
+    "q_proj": D_ * Hm * (d_nope + d_rope),
+    "kv_a_proj_with_mqa": D_ * (r_kv + d_rope),
+    "kv_a_layernorm": r_kv,
+    "kv_b_proj": r_kv * Hm * (d_nope + d_v),
+    "o_proj": Hm * d_v * D_,
+}
+for nm, dct in [("KDA 层", kda_params), ("MLA 层", mla_params)]:
+    print(f"—— {nm} ——")
+    for a, b in dct.items(): print(f"  {a:34s} {b:>12,}")
+    print(f"  {'合计':34s} {sum(dct.values()):>12,}")
+print(f"KDA 每层每个序列的状态：递推 {Hk}×{dkk}×{dkk} = {Hk*dkk*dkk:,} 个数；短卷积缓存 3×{P_}×{convK-1} = {3*P_*(convK-1):,} 个数")
+
+##MD
+MLA 层的结构按 DeepSeek-V2 式 MLA（本系列 02）和 `modeling_kimi.py` 里的字段名推算：`kv_a_proj_with_mqa` 输出 `kv_lora_rank + qk_rope_head_dim`，这一点经 WebFetch 读代码确认；不计 layernorm 以外的小参数。注意 KDA 层的参数量（约 39.5M）比 MLA 层（约 29.1M）还多，KDA 省的不是参数，而是**推理时的缓存和每步计算**。
+
+### KV cache 随上下文长度的变化：混合 vs 全 MLA
+
+按 MLA 的标准做法（本系列 02），推理时每层每 token 只缓存压缩的 latent $c^{KV}$（512 维）+ 解耦的 $k^{R}$（64 维），共 576 个数。KDA 层的缓存是固定的：递推状态 + 短卷积缓存。
+
+- 全 MLA：27 层 × 576 × $T$
+- Kimi Linear：7 层 × 576 × $T$ + 20 层 × (524,288 + 36,864)
+
+（HF 参考实现 `modeling_kimi.py` 的 MLA 缓存的是 `kv_b_proj` 展开后的逐头 K、V，每层每 token $32\times(192+128)=10{,}240$ 个数，比 latent 大得多；那种写法下比例也一样是 7/27。下面按 latent 计算，按 bf16 每个数 2 字节，batch = 1。KDA 状态在 kernel 里常用 float32，这里统一按 2 字节，影响的只是常数项。）
+
+##CODE
+n_layers, n_mla, n_kda = 27, 7, 20
+mla_tok = r_kv + d_rope                                         # 576
+kda_state = Hk * dkk * dkk + 3 * P_ * (convK - 1)               # 每层固定
+bytes_per = 2
+Ts = torch.logspace(10, 20, 41, base=2)                         # 1K → 1M
+full = n_layers * mla_tok * Ts * bytes_per
+hyb = (n_mla * mla_tok * Ts + n_kda * kda_state) * bytes_per
+for T in [4096, 32768, 131072, 1048576]:
+    f_ = n_layers * mla_tok * T * bytes_per; h_ = (n_mla * mla_tok * T + n_kda * kda_state) * bytes_per
+    print(f"T={T:>9,}  全 MLA {f_/2**30:7.3f} GiB   Kimi Linear {h_/2**30:7.3f} GiB   减少 {1-h_/f_:6.1%}")
+print(f"T → ∞ 的极限减少比例 = 1 − 7/27 = {1-7/27:.1%}；精确 3:1（1/4 层是 MLA）时为 75%")
+T_eq = kda_state / mla_tok
+print(f"一层 KDA 的固定状态 ≈ 一层 MLA 在 T ≈ {T_eq:.0f} 个 token 时的 cache")
+
+fig, ax = plt.subplots(1, 2, figsize=(12, 3.4))
+ax[0].loglog(Ts, full / 2**20, label="全 MLA（27 层）"); ax[0].loglog(Ts, hyb / 2**20, label="Kimi Linear（7 MLA + 20 KDA）")
+ax[0].set_xlabel("上下文长度 T"); ax[0].set_ylabel("缓存 (MiB, batch=1)"); ax[0].legend(); ax[0].set_title("缓存大小")
+ax[1].semilogx(Ts, 1 - hyb / full); ax[1].axhline(1 - 7 / 27, ls="--", color="gray"); ax[1].axhline(0.75, ls=":", color="gray")
+ax[1].text(Ts[0], 1 - 7 / 27 - 0.06, "极限 1−7/27 ≈ 74.1%", color="gray"); ax[1].text(Ts[0], 0.77, "75%（精确 3:1）", color="gray")
+ax[1].set_ylim(0, 0.88); ax[1].set_xlabel("上下文长度 T"); ax[1].set_ylabel("相对全 MLA 减少"); ax[1].set_title("缓存减少比例")
+plt.tight_layout(); plt.show()
+
+##MD
+**解读**：短上下文时（几千 token 以内）KDA 的固定状态反而不小：一层 KDA 的状态相当于一层 MLA 存了约 974 个 token，所以 $T=4096$ 时混合架构只省了约 56%；上下文越长，固定项越可以忽略，减少比例逼近 $1-7/27\approx74.1\%$。论文摘要报告「KV cache 用量最多减少 75%」，和这里的极限一致（论文按 3:1 说）。
+
+论文摘要还报告 1M 上下文下**解码吞吐最高 6×**（HF 模型卡写的是 TPOT 6.3×）。按 WebFetch 对论文 6.3 节的摘要，这个数依赖于更小的 cache 允许更大的 batch；batch = 1 时 1M 上下文的加速约 2.3×。所以「吞吐 6×」不等于「单条请求快 6×」。其他已核对的数字：48B 总参 / 3B 激活；主要对比实验用 1.4T token，同样训练配方下在所有评测任务上超过全 MLA；发布的模型训练了 5.7T token、支持 1M 上下文（论文 5.4.1 节、HF 模型卡）。
+
+**解码每步的计算**：MLA 层每步要和 $T$ 个 cache 做注意力，$O(T)$；KDA 层每步对每个头做几次 $d_k\times d_v=128\times128$ 的矩阵-向量运算，$O(1)$。上下文越长，KDA 层的优势越大。
+
+##CODE
+print(f"整本 notebook 运行时间：{time.time() - T_START:.0f} 秒")
+
+##MD
+---
+## 5.10 面试题
+
+**Q1：为什么说线性注意力是 RNN？**
+<details><summary>参考答案</summary>
+
+去掉 softmax 后 $o_t=\sum_{i\le t}(q_t^\top k_i)v_i=(\sum_{i\le t}k_iv_i^\top)^\top q_t$，括号里的和可以递推：$S_t=S_{t-1}+k_tv_t^\top$，$o_t=S_t^\top q_t$。这就是隐状态为 $d_k\times d_v$ 矩阵的线性 RNN。训练用并行形式 $(QK^\top\odot M)V$ 或分块形式，解码用递推形式，每步 $O(d_kd_v)$，状态大小与长度无关（Katharopoulos et al. 2020，第 3.4 节）。
+</details>
+
+**Q2：线性注意力的记忆容量问题是什么？**
+<details><summary>参考答案</summary>
+
+状态 $S=\sum k_iv_i^\top$ 是关联记忆，用 $k_j$ 查询得到 $v_j+\sum_{i\ne j}(k_i^\top k_j)v_i$。key 不正交就有串扰，随机单位 key 的误差约 $\sqrt{(N-1)/d_k}$；正交方向最多 $d_k$ 个，是硬上限。而且纯累加无法覆写，同一个 key 写两次得到两个值的和。
+</details>
+
+**Q3：delta rule 的在线学习解释？**
+<details><summary>参考答案</summary>
+
+把 $S$ 当成线性回归权重，每个 token 在 $\mathcal L_t=\frac12\|S^\top k_t-v_t\|^2$ 上做一步学习率 $\beta_t$ 的 SGD：$S_t=S_{t-1}-\beta_tk_t(S_{t-1}^\top k_t-v_t)^\top=(I-\beta_tk_tk_t^\top)S_{t-1}+\beta_tk_tv_t^\top$。先读旧值，按误差写回，所以能改写某个 key 的值。线性注意力对应线性损失 $-\langle S^\top k_t,v_t\rangle$，梯度不依赖 $S$，只会累加。
+</details>
+
+**Q4：为什么 DeltaNet / KDA 要对 k 做 L2 归一化？**
+<details><summary>参考答案</summary>
+
+转移矩阵 $I-\beta kk^\top$ 的特征值是 1（$d_k-1$ 重）和 $1-\beta\|k\|^2$。不归一化时 $\|k\|$ 可能很大，特征值绝对值大于 1，递推会爆炸。$\|k\|=1$、$\beta\in(0,1)$ 保证特征值在 $(0,1]$；$\beta=1$ 时是投影，精确擦掉 $k$ 方向。q 也归一化是为了读出尺度稳定。
+</details>
+
+**Q5：门控和 delta rule 的分工？**
+<details><summary>参考答案</summary>
+
+门控 $\alpha_t$ 对整个状态（或整行）乘一个衰减，能一步清空过时的上下文（$\alpha\to0$）；delta rule 只沿当前 key 方向擦写，适合「某个 key 改值」的精准更新，但清不掉和当前 key 无关的旧内容。GDN 论文摘要的总结：gating enables rapid memory erasure while the delta rule facilitates targeted updates。
+</details>
+
+**Q6：KDA 比 Gated DeltaNet 多了什么？代价是什么？**
+<details><summary>参考答案</summary>
+
+GDN 的 $\alpha_t$ 是每头一个标量，KDA 换成每个 key 通道一个，$S_t=(I-\beta_tk_tk_t^\top)\mathrm{Diag}(\alpha_t)S_{t-1}+\beta_tk_tv_t^\top$，不同通道可以有不同的遗忘速度（多时间尺度记忆）。代价：要生成 $d_k$ 维的门控（Kimi Linear 用秩 = head_dim 的低秩投影 `f_a_proj/f_b_proj`），chunkwise 算法里衰减不再是每块一个标量，块内要按通道处理，kernel 更复杂；Kimi Linear 用约束版 DPLR（$a=b=k$）把这部分开销压下来。
+</details>
+
+**Q7：chunkwise 算法的复杂度？块大小怎么取舍？**
+<details><summary>参考答案</summary>
+
+块内并行 $O(C^2d)$、状态更新 $O(Cd^2)$，总 $O(TCd+Td^2)$，串行步数 $T/C$。$C$ 越大并行度越高、串行步越少，但块内 $C^2$ 项和数值问题（块内衰减累积）越大；$C$ 太小又退化成递推。实际取 64 或 128（DeltaNet 论文；Kimi Linear 的 FLOPs 分析用 64）。核心步骤是用 UT 变换解一个单位下三角方程得到块内的「伪值」$U$。
+</details>
+
+**Q8：既然线性注意力这么省，为什么 Kimi Linear 还要保留全局注意力层？比例怎么定？**
+<details><summary>参考答案</summary>
+
+固定大小状态的容量有限，长上下文的精确检索（大海捞针、多跳检索）仍然需要能直接访问所有历史 token 的全局注意力。Kimi Linear 按 3:1 逐层交错（HF config：27 层中 7 层 MLA、20 层 KDA），论文消融显示 7:1 质量更差、1:1 推理开销更大。逐层混合比逐头混合更简单、训练更稳定。
+</details>
+
+**Q9：为什么 Kimi Linear 的 MLA 层可以不用位置编码（NoPE）？**
+<details><summary>参考答案</summary>
+
+KDA 层是递推的，天然知道先后顺序，短卷积也提供局部顺序信息；经过 KDA 层后的隐状态已经带了位置信息，MLA 层只负责内容检索。好处：不用为长上下文调整 RoPE 频率（外推更简单），推理时 MLA 可以转成纯 MQA 形式。本章 5.8 节的实验也说明，单独一层 NoPE 的 softmax 注意力分不清「最后一次写入」。
+</details>
+
+**Q10：「KV cache 减少 75%」怎么来的？「1M 上下文吞吐 6×」意味着单请求快 6 倍吗？**
+<details><summary>参考答案</summary>
+
+KDA 层的缓存是固定大小的状态，长上下文时可忽略；只有 1/4 的层（MLA）的 cache 随长度增长，所以减少比例趋于 75%（按 HF config 的 7/27 算是 74.1%）。吞吐 6× 主要来自 cache 变小后能开更大的 batch，单条请求（batch = 1）在 1M 上下文的加速据论文 6.3 节约 2.3×（经 WebFetch 摘要）。
+</details>
+
+**Q11：KDA 层的转移矩阵为什么叫 DPLR 的特化？**
+<details><summary>参考答案</summary>
+
+$(I-\beta kk^\top)\mathrm{Diag}(\alpha)=\mathrm{Diag}(\alpha)-\beta k(k\odot\alpha)^\top$，是对角加秩 1 矩阵。一般 DPLR 是 $\mathrm{Diag}(\alpha)-ab^\top$，$a,b$ 独立；KDA 把 $a,b$ 都绑到 $k$ 上，chunkwise 时少算几个矩阵乘、少几步二级分块，论文报告算子效率比一般 DPLR 高约一倍，同时更接近经典 delta rule。
+</details>
+
+**Q12：解码时，KDA 层的「KV cache」里存什么？**
+<details><summary>参考答案</summary>
+
+不存历史 K、V。每层存两样固定大小的东西：每个头一个 $d_k\times d_v$ 的递推状态 $S$（真实配置 32×128×128），以及 q/k/v 三个短卷积各自最近 $K-1=3$ 个输入。本章 5.6 节验证了「整段前向」和「只带这些缓存逐 token 解码」结果完全一致。
+</details>
+
+---
+## 延伸阅读
+
+- Katharopoulos et al., *Transformers are RNNs: Fast Autoregressive Transformers with Linear Attention*, ICML 2020，arXiv 2006.16236
+- Schlag, Irie, Schmidhuber, *Linear Transformers Are Secretly Fast Weight Programmers*, ICML 2021，arXiv 2102.11174
+- Yang et al., *Parallelizing Linear Transformers with the Delta Rule over Sequence Length*，arXiv 2406.06484（DeltaNet 的 chunkwise / UT 变换）
+- Dao, Gu, *Transformers are SSMs: Generalized Models and Efficient Algorithms Through Structured State Space Duality*（Mamba2），ICML 2024，arXiv 2405.21060
+- Yang, Kautz, Hatamizadeh, *Gated Delta Networks: Improving Mamba2 with Delta Rule*，ICLR 2025，arXiv 2412.06464
+- Kimi Team, *Kimi Linear: An Expressive, Efficient Attention Architecture*，arXiv 2510.26692
+- Arora et al., *Zoology: Measuring and Improving Recall in Efficient Language Models*（MQAR），arXiv 2312.04927
+- 代码：HF `moonshotai/Kimi-Linear-48B-A3B-Instruct` 的 `modeling_kimi.py`、`config.json`

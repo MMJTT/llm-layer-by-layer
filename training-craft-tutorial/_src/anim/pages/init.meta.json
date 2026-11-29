@@ -1,0 +1,8 @@
+{
+ "title": "初始化、残差缩放与 Dropout 动画",
+ "h1": "初始化：信号和梯度怎样一层层穿过网络",
+ "kicker": "训练基本功动画 · 04 / 初始化与残差",
+ "lede": "一个 128 个样本的 batch 穿过 8 层、宽 64 的 MLP：σ 太小时分布塌到 0，σ 太大时 tanh 饱和，Xavier 和 Kaiming 让每层的方差乘 1；然后看梯度从上往下传、残差连接的直通路、残差流随深度长大与 1/√(2N) 缩放，最后是 inverted dropout 的置零、放大与期望不变。每个直方图、每个 std 都是用固定种子的随机矩阵在页面里真实算出来的。",
+ "legend": [["输入 / 残差流", "var(--x)"], ["σ 太小 / 被丢弃", "var(--k)"], ["σ 太大", "var(--s)"], ["Xavier / 缩放后", "var(--q)"], ["Kaiming / 掩码", "var(--v)"], ["梯度 / ReLU+Xavier", "var(--o)"]],
+ "foot": "<p>对应教程：<b>training-craft-tutorial / 04_初始化_残差缩放_Dropout.ipynb</b> 的 2.5 节（动画格所在处）；各步分别对应 1.2–1.3 节（方差逐层相乘、50 层 MLP 实验）、2.1–2.3 节（Xavier、Kaiming）、4.1–4.2 节（残差与梯度）、3.1、3.3 节（GPT-2 残差缩放、残差流增长）、6.1、6.3 节（inverted dropout、eval）。代码片段与 notebook 中的实现一致。</p><p>玩具规模：8 层、宽 64、batch 128 的无归一化 MLP，每层用同一个标准正态矩阵乘不同的 σ（0.01、0.2、Xavier 0.125、Kaiming 0.177）；反向时第 8 层收到 std = 1 的固定随机梯度。残差流一步模拟 24 个 Pre-RMSNorm block（每个 2 次残差相加、32 个 token、宽 64，分支为 W₂·ReLU(W₁·x)，W₁ 用 Kaiming、W₂ 的 std = 1/√64），对比原样与写回投影 × 1/√48。Dropout 用 Xavier-tanh 网络第 4 层第 0 个样本的 16 个激活，p = 0.25。公式出处：Glorot & Bengio 2010 式 (12)；He et al. 2015（arXiv 1502.01852）§2.2 式 (10)；GPT-2 论文 §2.3。方向键 ← → 翻页，空格播放。</p>"
+}

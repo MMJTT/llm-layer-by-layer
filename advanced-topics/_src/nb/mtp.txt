@@ -1,0 +1,833 @@
+##MD
+# 进阶专题 03：MTP 多 token 预测（Multi-Token Prediction）
+
+> 对照论文：DeepSeek-AI, *DeepSeek-V3 Technical Report*（arXiv 2412.19437）§2.2、§4.2、§4.5.1；Gloeckle et al., *Better & Faster Large Language Models via Multi-token Prediction*（arXiv 2404.19737）。
+> 这是三个架构专题（MoE → MLA → MTP）的最后一个。学完这一章，DeepSeek-V3 的三块关键结构（DeepSeekMoE、MLA、MTP）就都手写过一遍了。
+
+**本章目标**
+
+1. 说清楚 MTP 想解决什么：标准语言模型每个位置只学「下一个 token」，MTP 让每个位置再多预测几步之后的 token。
+2. 分清两种做法：Gloeckle et al. 的**并行独立输出头**，和 DeepSeek-V3 的**顺序 MTP 模块**（每个深度保留完整因果链）。
+3. 把 V3 的式 (21)～(25) 写成代码，弄清每个张量的形状，以及「哪段序列参与哪个深度的 loss」，并用朴素实现逐元素对比。
+4. 在一个玩具任务上对比「只用 next-token」和「加 MTP」，如实看结果。
+5. 推理时：①丢掉 MTP 模块，主模型照常工作；②把 MTP 模块当草稿头做**自投机解码**，证明贪心结果和普通解码逐 token 一致，统计接受率和「每次前向平均产出 token 数」。
+6. 用 V3 的真实配置算一个 MTP 模块有多大。
+
+**前置知识**
+
+- MiniMind 第 2 章（`minimind-tutorial/02_预训练.ipynb`）：预训练目标就是「错一位」的交叉熵（第 1 章 1.7 节 `MiniMindForCausalLM.forward`）。本章的 MTP 只是把「错一位」推广到「错 k+1 位」。
+- MiniMind 第 1 章 1.1 节 RMSNorm、1.3 节因果注意力。
+- 投机解码：`distributed-inference-tutorial/06_FlashAttention_投机解码.ipynb` 的 6.2 节（draft → verify → accept/reject，期望接受长度 $\frac{1-\alpha^{\gamma+1}}{1-\alpha}$）。本章 3.6 节直接用到。
+- 进阶专题 01（MoE）、02（MLA）：3.7 节算 V3 的 MTP 模块参数量时会用到 V3 的 MoE 和 MLA 配置。
+
+| 节 | 内容 | 检查方式 |
+|---|---|---|
+| 3.1 | 动机：next-token 之外还能学什么 | 数一数每个位置的监督信号 |
+| 3.2 | 两种做法：并行独立头 vs 顺序 MTP 模块 | 结构对比 + 并行头的最小实现 |
+| 3.3 | V3 的 MTP 模块：公式、形状、对齐关系（**动画**） | 打印每个深度的输入 / 标签错位表 |
+| 3.4 | 最小实现：主模型 + MTP 模块 + loss（D=1、D=2） | 和逐位置朴素实现 `check()`；因果性检查 |
+| 3.5 | 玩具训练：只用 next-token vs 加 MTP | 主头 next-token 准确率曲线 |
+| 3.6 | 推理：丢掉 MTP / 自投机解码 | 和普通贪心解码逐 token 断言相同；接受率、每次前向 token 数 |
+| 3.7 | 真实规模：V3 的一个 MTP 模块有多大 | 用 V3 配置算参数量，对照官方说明 |
+| — | 练习、面试题、延伸阅读 | |
+
+**符号与形状约定**（和 V3 论文 §2.2 一致）
+
+```text
+t_1 … t_{T+1}      一条训练序列（token id）。主模型输入 t_1..t_T，标签 t_2..t_{T+1}
+D                  MTP 深度（额外预测几个 token）。V3 里 D = 1
+h^0_i              主模型在位置 i 的表示（最后一层输出），h^0: [B, T, d]
+h'^k_i, h^k_i      第 k 个 MTP 模块在位置 i 的输入组合 / 输出，长度 T−k： [B, T−k, d]
+Emb(·)             token embedding（和主模型共享）；OutHead(·) 输出头（和主模型共享）
+P^k_{i+k+1}        深度 k 在位置 i 对 t_{i+k+1} 的预测分布，[B, T−k, V]
+λ                  MTP loss 权重。V3：前 10T token 取 0.3，后 4.8T token 取 0.1
+```
+
+代码里位置从 0 开始数：主模型输入是 `ids[:, :T]`，深度 k 的 embedding 输入是 `ids[:, k:T]`，标签是 `ids[:, k+1:T+1]`。
+
+##CODE
+import sys, os; sys.path.insert(0, ".")
+import math, time, torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt
+from adv_utils import setup_plot, check, exercise, show_anim
+torch.set_num_threads(2)
+setup_plot(); _ = torch.manual_seed(0)
+T_START = time.time()
+print("torch", torch.__version__, "| threads", torch.get_num_threads())
+
+##MD
+---
+## 3.1 动机：next-token 之外还能学什么
+
+标准预训练（MiniMind 第 2 章）的目标是
+
+$$\mathcal{L}_{\text{Main}}=-\frac{1}{T}\sum_{i=1}^{T}\log P_\theta(t_{i+1}\mid t_{1:i}).$$
+
+每个位置只被要求预测**紧挨着的下一个** token。这有两个常被提到的问题：
+
+1. **监督信号「近视」**。很多 token 只靠局部模式就能猜对（比如「苹」后面是「果」），模型不一定被逼着去形成「往后看几步」的表示。
+2. **训练和推理的错配**。训练时永远是 teacher forcing（喂真实前缀），推理时却要一步步自己往前走。
+
+MTP 的想法很直接：让位置 $i$ 的表示**再多预测几步之后**的 token（$t_{i+2}, t_{i+3},\dots$）。
+
+- **训练时**：同一条序列多出 $D$ 份交叉熵，监督信号更密。DeepSeek-V3 §2.2 的说法是：MTP 让训练信号更密集、可能提高数据效率，并且可能让模型**预先规划**表示，以便更好地预测未来 token。注意这里论文用的是「may」：这是动机，不是定理。
+- **推理时**：这些额外的预测可以直接当「草稿」，做投机解码（3.6 节）。
+
+下面先用一个小例子数一下：长度 $T+1=8$ 的序列，next-token 和 $D=2$ 的 MTP 各提供多少个监督目标。
+
+##CODE
+seq = ["我", "爱", "吃", "苹", "果", "和", "梨", "。"]           # t_1 .. t_8，T = 7
+T_demo = len(seq) - 1
+print("next-token：每个位置 i 预测 t_{i+1}")
+for i in range(T_demo):
+    print(f"  位置 {i+1}（看到 {''.join(seq[:i+1]):<7s}）→ 预测 {seq[i+1]}")
+for D in [1, 2]:
+    n_extra = sum(T_demo - k for k in range(1, D + 1))      # 深度 k 只有 T-k 个位置有标签
+    print(f"D = {D}：监督目标 {T_demo} + {n_extra} = {T_demo + n_extra} 个（深度 k 只剩 T−k 个位置有标签）")
+
+##MD
+深度 $k$ 的位置 $i$ 要预测 $t_{i+k+1}$，所以最后 $k$ 个位置没有标签，**每多一个深度序列就短一格**。这是后面所有形状推导的出发点。
+
+---
+## 3.2 两种做法：并行独立头 vs 顺序 MTP 模块
+
+### (a) Gloeckle et al. 2024：共享主干 + n 个独立输出头
+
+论文（arXiv 2404.19737 §2）把 $n$ 个未来 token 的预测写成
+
+$$P_\theta(x_{t+i}\mid x_{t:1})=\text{softmax}\Big(f_u\big(f_{h_i}(f_s(x_{t:1}))\big)\Big),\quad i=1,\dots,n$$
+
+- $f_s$：共享主干（shared trunk），算出位置 $t$ 的隐状态 $z_{t:1}$；
+- $f_{h_i}$：第 $i$ 个**独立**输出头，用 Transformer 层实现（附录 B 说用的是单个 Transformer 层）；
+- $f_u$：**共享**的 unembedding 矩阵。
+
+$n$ 个头**并行**地从同一个 $z_t$ 出发，彼此不看对方的结果：第 2 个头预测 $x_{t+2}$ 时，**不知道** $x_{t+1}$ 是什么。论文摘要说 $n=4$ 的模型推理最多快 3 倍，13B 模型在 HumanEval / MBPP 上分别多解出 12% / 17% 的题；同时图 3 的结论是：**小模型上 MTP 比 baseline 差，规模大了才反超**。论文还提出一个省显存的技巧：主干前向后，**逐个头**做前向+反向并把梯度累加回主干，峰值显存从 $O(nV+d)$ 降到 $O(V+d)$。
+
+### (b) DeepSeek-V3：D 个顺序的 MTP 模块
+
+V3（§2.2）用 $D$ 个**顺序**模块预测 $D$ 个额外 token。第 $k$ 个模块拿到两样东西：上一深度的表示 $h^{k-1}_i$，以及**真实的**未来 token $t_{i+k}$ 的 embedding。于是预测 $t_{i+k+1}$ 时，它已经「知道」$t_{i+1},\dots,t_{i+k}$，论文的说法是「在每个预测深度保持完整的因果链」（keep the complete causal chain at each prediction depth）。
+
+| | Gloeckle 并行头 | DeepSeek-V3 顺序模块 |
+|---|---|---|
+| 第 2 个额外 token 的输入 | 只有 $z_t$ | $h^{1}$ + Emb($t_{i+2}$)，已知中间的真实 token |
+| 各头 / 模块之间 | 互相独立、可并行 | 第 k 个依赖第 k−1 个的输出，顺序计算 |
+| 输出头 / embedding | unembedding 共享 | embedding 和输出头都和主模型共享 |
+| 推理时 | 可以只用 next-token 头，或用全部头做自投机 | 可以丢掉 MTP 模块，或当草稿头做投机解码 |
+
+顺序做法的直觉：预测 $t_{i+3}$ 时如果不知道 $t_{i+2}$，模型只能去学「所有可能的 $t_{i+2}$ 的平均」，目标更模糊；告诉它真实的 $t_{i+2}$，第 k 个深度就变成一个条件清楚的「next-token 预测」，只是输入表示来自更早的位置。代价是 D 个模块必须顺序算。
+
+下面是并行头的最小实现（3.5 节不训练它，只用来对比结构和形状）：
+
+##CODE
+class RMSNorm(nn.Module):
+    """y = x / sqrt(mean(x^2) + eps) * w（MiniMind 第 1 章 1.1 节）"""
+    def __init__(self, d, eps=1e-6):
+        super().__init__(); self.w = nn.Parameter(torch.ones(d)); self.eps = eps
+    def forward(self, x):
+        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps) * self.w
+
+class Block(nn.Module):
+    """Pre-Norm Transformer block：因果多头注意力 + GELU MLP（为了短，没用 RoPE / SwiGLU）"""
+    def __init__(self, d, H):
+        super().__init__(); self.H = H
+        self.n1, self.qkv, self.o = RMSNorm(d), nn.Linear(d, 3 * d, bias=False), nn.Linear(d, d, bias=False)
+        self.n2, self.up, self.down = RMSNorm(d), nn.Linear(d, 4 * d, bias=False), nn.Linear(4 * d, d, bias=False)
+    def forward(self, x):                                       # x: [B, L, d]
+        B, L, D = x.shape
+        q, k, v = self.qkv(self.n1(x)).view(B, L, 3, self.H, D // self.H).permute(2, 0, 3, 1, 4)
+        a = F.scaled_dot_product_attention(q, k, v, is_causal=True)   # [B, H, L, d/H]
+        x = x + self.o(a.transpose(1, 2).reshape(B, L, D))
+        return x + self.down(F.gelu(self.up(self.n2(x))))
+
+class ParallelHeads(nn.Module):
+    """Gloeckle 式：n 个独立 Transformer 层当输出头，共享 unembedding"""
+    def __init__(self, d, H, V, n):
+        super().__init__()
+        self.heads = nn.ModuleList([Block(d, H) for _ in range(n)])   # f_{h_i}
+        self.norm, self.unembed = RMSNorm(d), nn.Linear(d, V, bias=False)  # f_u（共享）
+    def forward(self, z):                                       # z = f_s(x): [B, T, d]
+        return [self.unembed(self.norm(h(z))) for h in self.heads]   # 第 i 个: 预测 x_{t+i}
+
+def parallel_loss(logits_list, ids):
+    """头 i（从 1 数）在位置 t 预测 ids[t+i]；只保留有标签的 T−i+1 个位置"""
+    T = ids.size(1) - 1
+    Ls = []
+    for i, lg in enumerate(logits_list, 1):
+        n = T - i + 1                                           # 有标签的位置数
+        Ls.append(F.cross_entropy(lg[:, :n].flatten(0, 1), ids[:, i:i + n].flatten()))
+    return Ls
+
+ph = ParallelHeads(d=16, H=2, V=10, n=3)
+z = torch.randn(2, 6, 16); ids_toy = torch.randint(0, 10, (2, 7))
+outs = ph(z)
+print("每个头的 logits 形状:", [tuple(o.shape) for o in outs])
+print("每个头参与 loss 的位置数:", [6 - i + 1 for i in range(1, 4)], "→ loss:", [round(l.item(), 3) for l in parallel_loss(outs, ids_toy)])
+
+##MD
+注意并行头的第 1 个头就是普通 next-token 头（Gloeckle 推理时可以只留它）；而 V3 的主模型自己保留原来的输出头算 $\mathcal{L}_{\text{Main}}$，MTP 模块是**额外**挂上去的。
+
+---
+## 3.3 DeepSeek-V3 的 MTP 模块：公式、形状、对齐关系
+
+V3 §2.2 的式 (21)～(25)（下标 $i$ 从 1 开始，序列是 $t_1,\dots,t_{T+1}$）：
+
+**组合（式 21）**：第 $k$ 个深度、位置 $i$，把上一深度的表示和**未来 token $t_{i+k}$ 的 embedding** 各自 RMSNorm、拼接、线性投影：
+
+$$h'^{k}_i=M_k\big[\text{RMSNorm}(h^{k-1}_i);\ \text{RMSNorm}(\text{Emb}(t_{i+k}))\big],\qquad M_k\in\mathbb{R}^{d\times 2d}$$
+
+$k=1$ 时 $h^{0}_i$ 就是主模型给出的表示。
+
+**Transformer block（式 22）**：
+
+$$h^{k}_{1:T-k}=\text{TRM}_k\big(h'^{k}_{1:T-k}\big)$$
+
+**共享输出头（式 23）**：$P^{k}_{i+k+1}=\text{OutHead}(h^{k}_i)$，是对 $t_{i+k+1}$ 的分布。
+
+**每个深度的交叉熵（式 24）**：
+
+$$\mathcal{L}^{k}_{\text{MTP}}=\text{CrossEntropy}\big(P^{k}_{2+k:T+1},\ t_{2+k:T+1}\big)=-\frac{1}{T}\sum_{i=2+k}^{T+1}\log P^{k}_i[t_i]$$
+
+**总 MTP loss（式 25）**：$\mathcal{L}_{\text{MTP}}=\frac{\lambda}{D}\sum_{k=1}^{D}\mathcal{L}^{k}_{\text{MTP}}$，训练目标是 $\mathcal{L}_{\text{Main}}+\mathcal{L}_{\text{MTP}}$。
+
+几个容易漏掉的细节：
+
+- **长度随深度缩短**：深度 $k$ 只有 $T-k$ 个位置（$i=1..T-k$），因为 $t_{i+k}$ 要作为输入、$t_{i+k+1}$ 要作为标签，都必须在序列里。
+- **式 24 的归一化是 $1/T$**，不是 $1/(T-k)$。所以深度 $k$ 的 loss 相当于「有效位置的平均 CE × $(T-k)/T$」，$T$ 很大时差别可忽略。下面的实现按论文用 $1/T$。
+- **共享**：Emb 和 OutHead 都和主模型共享（V3 原文 §2.2）。$M_k$、TRM$_k$ 和两个 RMSNorm 是每个深度自己的参数。
+- 两路都先过 RMSNorm 再拼接：$h^{k-1}$ 是一个很深的网络的残差流，范数可能比 embedding 大很多，不归一化的话投影 $M_k$ 会被一路主导。
+- 实现细节（论文没写死，这里的选择）：$h^0$ 取主模型最后一个 block 的输出、**不过**主模型的 final norm（MTP 自己有 RMSNorm）；OutHead 前再过一个 MTP 自己的 RMSNorm，然后乘共享的输出矩阵。官方权重说明里 MTP 层确实有 `enorm`、`hnorm`、`eh_proj`、`shared_head` 这些部件（3.7 节）。
+
+先把「谁和谁对齐」打印出来。这张表就是 3.4 节代码里那几个切片 `ids[:, :T]`、`ids[:, k:T]`、`ids[:, k+1:]` 的含义：
+
+##CODE
+def alignment_table(tokens, D):
+    T = len(tokens) - 1
+    rows = [("主模型", [f"t{i+1}" for i in range(T)], ["—"] * T, [f"t{i+2}" for i in range(T)])]
+    for k in range(1, D + 1):
+        n = T - k
+        rows.append((f"深度 k={k}", [f"h{k-1}_{i+1}" for i in range(n)],
+                     [f"E(t{i+1+k})" for i in range(n)], [f"t{i+2+k}" for i in range(n)]))
+    for name, a, b, c in rows:
+        print(f"{name}（{len(a)} 个位置）")
+        print("   表示 :", " ".join(f"{x:>7s}" for x in a))
+        print("   Emb  :", " ".join(f"{x:>7s}" for x in b))
+        print("   标签 :", " ".join(f"{x:>7s}" for x in c))
+
+alignment_table(["我", "爱", "吃", "苹", "果", "。"], D=2)          # t_1..t_6，T = 5
+
+##MD
+读法：深度 1 的第 1 列是「主模型在位置 1 的表示 $h^0_1$ + $t_2$ 的 embedding → 预测 $t_3$」。$h^0_1$ 只看过 $t_1$，再加上 $t_2$，所以预测 $t_3$ 时它看到的正好是 $t_1, t_2$，**和普通 LM 预测 $t_3$ 时看到的信息一样多**，只是信息走了一条不同的路：$t_2$ 不是经过主模型全部层，而是只经过 MTP 的一个 block。这就是「完整因果链」的含义，也是 MTP 模块能当草稿模型的原因（3.6 节）。
+
+### 动画：一个 MTP 深度从输入到 loss，再到推理
+
+下面的动画用 6 个 token、hidden = 4、词表 6 的玩具（权重固定种子随机，所有格子里的数都是真实算出来的）走一遍：
+
+1. 标准 next-token 的错位 → 主模型隐状态 $h^0$ → 取 Emb($t_{i+1}$)，两路 RMSNorm、拼接、乘 $M_1$ → TRM$_1$ → $h^1$ → 共享输出头 → 预测 $t_{i+2}$；
+2. 两排 loss（$\mathcal{L}_{\text{Main}}$ 5 个位置、$\mathcal{L}^1$ 4 个位置）和 λ 加权；
+3. 和 Gloeckle 并行头的结构对比；推理时丢掉 MTP；自投机解码的接受 / 拒绝两种情况；接受率和每次前向平均 token 数的关系。
+
+操作：点 ▶ 自动播放；← → 方向键或「上一步 / 下一步」翻页；拖动进度条跳到任意一步；鼠标停在格子上可以看精确数值。
+
+##CODE tags=anim:mtp
+show_anim("mtp", height=820)
+
+##MD
+---
+## 3.4 最小实现：主模型 + MTP 模块 + loss
+
+主模型 `TinyLM` 是一个 2 层的小 decoder（token embedding + 可学习位置 embedding + Block × L + final norm + 输出头，输出头**不**和 embedding 绑定，和 V3 一样）。它多暴露两个方法：`hidden()` 返回 $h^0$，`logits()` 是输出头。
+
+`MTPModule` 就是式 (21)、(22)：两个 RMSNorm、一个 $M_k$（`nn.Linear(2d, d)`）、一个 Block，再加一个出头前的 RMSNorm。**它没有自己的 embedding 和输出矩阵**，用的是主模型的 `emb` 和 `head`。
+
+```python
+class MTPModule(nn.Module):
+    def __init__(self, d, H):
+        self.hnorm, self.enorm = RMSNorm(d), RMSNorm(d)
+        self.proj = nn.Linear(2 * d, d, bias=False)      # M_k ∈ R^{d×2d}
+        self.block = Block(d, H)                          # TRM_k
+        self.norm = RMSNorm(d)                            # 进共享输出头前的 norm
+    def forward(self, h_prev, e_future):                  # 都是 [B, T−k, d]
+        x = self.proj(torch.cat([self.hnorm(h_prev), self.enorm(e_future)], -1))   # 式 21
+        return self.block(x)                              # 式 22：h^k
+```
+
+loss（式 23～25）逐行：
+
+```python
+def mtp_losses(main, mtps, ids):
+    B, T = ids.size(0), ids.size(1) - 1                   # ids: t_1..t_{T+1}
+    h = main.hidden(ids[:, :T])                           # h^0: [B, T, d]
+    logits0 = main.logits(h)                              # [B, T, V]
+    L_main = F.cross_entropy(logits0.flatten(0, 1), ids[:, 1:].flatten())
+    Ls = []
+    for k, m in enumerate(mtps, 1):
+        e = main.emb(ids[:, k:T])                         # Emb(t_{i+k}), i = 1..T−k：[B, T−k, d]
+        h = m(h[:, :T - k], e)                            # 上一深度的前 T−k 行 → h^k: [B, T−k, d]
+        lk = main.head(m.norm(h))                         # 共享输出头：[B, T−k, V]
+        Ls.append(F.cross_entropy(lk.flatten(0, 1), ids[:, k + 1:].flatten(),
+                                  reduction="sum") / (B * T))   # 式 24：除以 T 不是 T−k
+    return L_main, Ls, logits0
+# 训练目标 = L_main + λ / D * sum(Ls)                    # 式 25
+```
+
+注意 `h[:, :T - k]`：深度 $k-1$ 的输出长度是 $T-k+1$，取前 $T-k$ 行，因为最后一行对应的未来 token $t_{T+1}$ 虽然存在，它之后的 $t_{T+2}$ 不存在，没有标签。
+
+##CODE
+V_TOY = 32                                                  # 3.5 节玩具任务的词表
+
+class TinyLM(nn.Module):
+    def __init__(self, V, d, H, L, Tmax):
+        super().__init__()
+        self.emb, self.pos = nn.Embedding(V, d), nn.Embedding(Tmax, d)
+        self.blocks = nn.ModuleList([Block(d, H) for _ in range(L)])
+        self.norm, self.head = RMSNorm(d), nn.Linear(d, V, bias=False)
+    def hidden(self, idx):                                  # h^0：最后一个 block 的输出（未过 final norm）
+        x = self.emb(idx) + self.pos(torch.arange(idx.size(1), device=idx.device))
+        for b in self.blocks:
+            x = b(x)
+        return x
+    def logits(self, h):                                    # 主模型输出头
+        return self.head(self.norm(h))
+
+class MTPModule(nn.Module):
+    def __init__(self, d, H):
+        super().__init__()
+        self.hnorm, self.enorm = RMSNorm(d), RMSNorm(d)
+        self.proj = nn.Linear(2 * d, d, bias=False)         # M_k
+        self.block = Block(d, H)                            # TRM_k
+        self.norm = RMSNorm(d)
+    def forward(self, h_prev, e_future):
+        x = self.proj(torch.cat([self.hnorm(h_prev), self.enorm(e_future)], -1))   # 式 21
+        return self.block(x)                                # 式 22
+
+def mtp_losses(main, mtps, ids):
+    B, T = ids.size(0), ids.size(1) - 1
+    h = main.hidden(ids[:, :T])
+    logits0 = main.logits(h)
+    L_main = F.cross_entropy(logits0.flatten(0, 1), ids[:, 1:].flatten())
+    Ls = []
+    for k, m in enumerate(mtps, 1):
+        e = main.emb(ids[:, k:T])
+        h = m(h[:, :T - k], e)
+        lk = main.head(m.norm(h))
+        Ls.append(F.cross_entropy(lk.flatten(0, 1), ids[:, k + 1:].flatten(), reduction="sum") / (B * T))
+    return L_main, Ls, logits0
+
+torch.manual_seed(0)
+d, H, Tmax = 32, 4, 16
+main = TinyLM(V_TOY, d, H, 2, Tmax)
+mtps = nn.ModuleList([MTPModule(d, H) for _ in range(2)])  # D = 2
+ids = torch.randint(0, V_TOY, (3, 11))                      # B = 3，T = 10
+L_main, Ls, _ = mtp_losses(main, mtps, ids)
+print(f"L_main = {L_main.item():.4f}   L^1 = {Ls[0].item():.4f}   L^2 = {Ls[1].item():.4f}   (随机初始化，ln 32 = {math.log(32):.4f})")
+
+# 打印每个深度的张量形状
+T = ids.size(1) - 1
+h = main.hidden(ids[:, :T]); print("h^0        ", tuple(h.shape))
+for k, m in enumerate(mtps, 1):
+    e = main.emb(ids[:, k:T]); h = m(h[:, :T - k], e)
+    print(f"深度 {k}: Emb 输入 ids[:, {k}:{T}] {tuple(e.shape)} → h^{k} {tuple(h.shape)}，标签 ids[:, {k+1}:] {tuple(ids[:, k+1:].shape)}")
+n_main = sum(p.numel() for p in main.parameters()); n_mtp = sum(p.numel() for p in mtps[0].parameters())
+print(f"主模型参数 {n_main:,}；一个 MTP 模块 {n_mtp:,}（= 一个 Block + M_k + 3 个 RMSNorm，没有 embedding / 输出头）")
+
+##MD
+### 数值检查 1：和「逐位置朴素实现」对比
+
+朴素实现完全不用切片技巧：对每个深度 $k$、每个位置 $i$，**只拿 $t_1,\dots,t_{i+k}$ 这一段前缀**从头算起：主模型跑前缀得到 $h^0$，然后逐位置拼接投影（一个位置一个位置地做矩阵乘法），再过 block，取最后一行去预测 $t_{i+k+1}$，最后把所有 $-\log p$ 加起来除以 $T$。
+
+这个对比同时检查了两件事：①向量化切片的对齐是对的；②位置 $i$ 在深度 $k$ 的预测**只依赖** $t_{1..i+k}$（因为朴素实现根本没给它更后面的 token）。
+
+##CODE
+def naive_depth_logprob(main, mtps, prefix, k, target):
+    """prefix = t_1..t_{i+k}（1 条序列），返回深度 k 在位置 i 对 target=t_{i+k+1} 的 log 概率"""
+    n = prefix.size(0) - k                                   # 位置 i = n
+    for j in range(1, k + 1):                                # 深度 1..k
+        m = mtps[j - 1]
+        L = n + (k - j)                                      # 深度 j 需要的位置数：1..n+k−j
+        h_full = main.hidden(prefix[None, :L])[0] if j == 1 else h
+        rows = []
+        for p in range(L):                                   # 逐位置：M_j [RMSNorm(h_p); RMSNorm(E(t_{p+j}))]
+            cat = torch.cat([m.hnorm(h_full[p]), m.enorm(main.emb.weight[prefix[p + j]])])
+            rows.append(m.proj.weight @ cat)
+        h = m.block(torch.stack(rows)[None])[0]              # 深度 j 的输出，长度 L
+    logp = torch.log_softmax(main.head(mtps[k - 1].norm(h[n - 1])), -1)
+    return logp[target]
+
+def naive_losses(main, mtps, ids):
+    B, T = ids.size(0), ids.size(1) - 1
+    out = []
+    for k in range(1, len(mtps) + 1):
+        s = 0.0
+        for b in range(B):
+            for i in range(1, T - k + 1):                    # 位置 i = 1..T−k
+                s = s - naive_depth_logprob(main, mtps, ids[b, :i + k], k, ids[b, i + k])
+        out.append(s / (B * T))
+    return out
+
+with torch.no_grad():
+    _, Ls, _ = mtp_losses(main, mtps, ids)
+    Ls_naive = naive_losses(main, mtps, ids)
+for k in range(2):
+    check(f"深度 {k+1} loss：向量化 vs 逐位置前缀", Ls[k], Ls_naive[k])
+
+##MD
+### 数值检查 2：因果性（改未来 token，过去的预测不变）
+
+改掉 $t_j$（代码里的 `ids[:, j]`）以后，深度 $k$ 在位置 $i$ 的 logits 应该只在 $i+k \ge j$ 时变化。下面对 $D=2$ 的两个深度分别检查「不该变的位置一点都没变、该变的位置确实变了」。
+
+##CODE
+def depth_logits(main, mtps, ids):
+    T = ids.size(1) - 1
+    h = main.hidden(ids[:, :T]); out = [main.logits(h)]
+    for k, m in enumerate(mtps, 1):
+        h = m(h[:, :T - k], main.emb(ids[:, k:T])); out.append(main.head(m.norm(h)))
+    return out                                               # out[k]: 深度 k 的 logits，[B, T−k, V]
+
+with torch.no_grad():
+    j = 6                                                    # 改 0 起算的第 6 个 token，即 t_7
+    ids2 = ids.clone(); ids2[:, j] = (ids2[:, j] + 1) % V_TOY
+    a, b = depth_logits(main, mtps, ids), depth_logits(main, mtps, ids2)
+    for k in range(3):
+        diff = (a[k] - b[k]).abs().amax(dim=(0, 2))          # 每个位置的最大变化
+        # 0 起算的位置 p 对应论文的 i = p+1，看到的最后一个 token 是 ids[:, p+k]
+        must_same = torch.arange(diff.numel()) + k < j
+        print(f"深度 {k}: 位置变化 {['%.0e' % x for x in diff.tolist()]}")
+        check(f"深度 {k} 改 t_{j+1} 前的位置不受影响", diff[must_same], torch.zeros(int(must_same.sum())))
+        assert (diff[~must_same] > 1e-6).all(), "该变的位置没变？"
+
+##MD
+深度 0（主模型）从位置 7 开始变（0 起算的 6），深度 1 早一格、深度 2 再早一格开始变：深度 $k$ 在位置 $i$ 已经「读到」了 $t_{i+k}$。这和 3.3 节的对齐表一致。
+
+---
+## 3.5 玩具训练实验：只用 next-token vs 加 MTP
+
+### 任务：带「可预测远程结构」的合成序列
+
+序列由一段段「复述块」拼成：随机内容 token 组成长度 3～6 的片段 `a b c d`，接一个分隔符 `|`，再把片段**原样抄一遍**，最后一个结束符 `;`：
+
+```text
+a b c d | a b c d ;  e f g | e f g ;  ...
+```
+
+- 片段本身和它的长度是随机的：这些位置谁也预测不了（next-token 准确率上限约 1/30）。
+- 分隔符之后的抄写部分、以及结束符 `;` 是**完全确定**的（叫「确定位置」）：模型要学会「回头找到片段开头、逐个抄」，也就是 induction head。
+- 对 MTP 来说，抄写区里 $t_{i+2}$ 也是确定的，深度 1 的目标同样可学。
+
+我们比较主头在**确定位置**上的 next-token 准确率（推理时只用主头，这才是公平的比较），并顺便看 MTP 头对 $t_{i+2}$ 的准确率（3.6 节自投机解码要用）。
+
+规模：d = 48、2 层、4 头、T = 40、batch 32、500 步、AdamW lr 3e-3（cosine）。λ = 0.3（V3 前 10T token 用的值）。每种设置跑 3 个随机种子（种子之间差异不小，只看一个种子容易得出错误结论）。
+
+##CODE
+SEP, END, N_CONTENT = 30, 31, 30                            # 0..29 是内容 token
+
+def make_batch(B, T, g):
+    """返回 ids [B, T+1] 和 det [B, T+1]（True = 这个 token 由前文唯一确定）"""
+    ids = torch.empty(B, T + 1, dtype=torch.long); det = torch.zeros(B, T + 1, dtype=torch.bool)
+    for b in range(B):
+        s, dm = [], []
+        while len(s) < T + 1:
+            m = int(torch.randint(3, 7, (1,), generator=g))
+            seg = torch.randint(0, N_CONTENT, (m,), generator=g).tolist()
+            s += seg + [SEP] + seg + [END]
+            dm += [False] * (m + 1) + [True] * (m + 1)
+        ids[b] = torch.tensor(s[:T + 1]); det[b] = torch.tensor(dm[:T + 1])
+    return ids, det
+
+NAMES = {SEP: "|", END: ";"}
+ex, exd = make_batch(1, 24, torch.Generator().manual_seed(3))
+print("样例:", " ".join(NAMES.get(t, str(t)) for t in ex[0].tolist()))
+print("确定:", " ".join(("✓" if f else "·").rjust(len(NAMES.get(t, str(t)))) for t, f in zip(ex[0].tolist(), exd[0].tolist())))
+
+##CODE
+CFG = dict(d=48, H=4, L=2, T=40, B=32, steps=500, lr=3e-3, eval_every=50)
+
+def train(D, lam, seed, cfg=CFG):
+    torch.manual_seed(seed)
+    main = TinyLM(V_TOY, cfg["d"], cfg["H"], cfg["L"], cfg["T"])
+    mtps = nn.ModuleList([MTPModule(cfg["d"], cfg["H"]) for _ in range(D)])
+    opt = torch.optim.AdamW(list(main.parameters()) + list(mtps.parameters()), lr=cfg["lr"], weight_decay=0.0)
+    g = torch.Generator().manual_seed(1000 + seed)
+    vids, vdet = make_batch(256, cfg["T"], torch.Generator().manual_seed(999))   # 固定验证集
+    hist = []
+    for it in range(cfg["steps"]):
+        lr = cfg["lr"] * min(1, (it + 1) / 50) * 0.5 * (1 + math.cos(math.pi * it / cfg["steps"]))
+        for pg in opt.param_groups: pg["lr"] = lr
+        ids, _ = make_batch(cfg["B"], cfg["T"], g)
+        L_main, Ls, _ = mtp_losses(main, mtps, ids)
+        loss = L_main + (lam / D * sum(Ls) if D else 0.0)                         # 式 25
+        opt.zero_grad(); loss.backward(); opt.step()
+        if (it + 1) % cfg["eval_every"] == 0:
+            with torch.no_grad():
+                out = depth_logits(main, mtps, vids)
+                acc0 = (out[0].argmax(-1) == vids[:, 1:])[vdet[:, 1:]].float().mean().item()
+                acc1 = (out[1].argmax(-1) == vids[:, 2:])[vdet[:, 2:]].float().mean().item() if D else float("nan")
+                Lm = F.cross_entropy(out[0].flatten(0, 1), vids[:, 1:].flatten()).item()
+            hist.append(dict(step=it + 1, L_main=Lm, acc_main=acc0, acc_mtp1=acc1))
+    return main, mtps, hist
+
+torch.set_num_threads(1)   # 模型很小：单线程在共享 CPU 上反而更稳（多线程同步开销比计算还大），上限仍是 2
+runs, t0 = {}, time.time()
+for seed in [0, 1, 2]:
+    for D, lam in [(0, 0.0), (1, 0.3)]:
+        ts = time.time()
+        runs[(D, seed)] = train(D, lam, seed)
+        h = runs[(D, seed)][2][-1]
+        print(f"D={D} λ={lam} seed={seed}: 验证 L_main={h['L_main']:.3f}  主头确定位置准确率={h['acc_main']:.3f}"
+              + (f"  MTP 头(t+2)准确率={h['acc_mtp1']:.3f}" if D else "") + f"  ({time.time()-ts:.0f}s)")
+print(f"训练总耗时 {time.time()-t0:.0f}s")
+
+##CODE
+SEEDS = [0, 1, 2]
+fig, axes = plt.subplots(1, 2, figsize=(12, 3.8))
+st = [h["step"] for h in runs[(0, 0)][2]]
+for D, c, lab in [(0, "C0", "只用 next-token"), (1, "C3", "加 MTP（D=1, λ=0.3）")]:
+    for key, ax in [("acc_main", axes[0]), ("L_main", axes[1])]:
+        Y = torch.tensor([[h[key] for h in runs[(D, s_)][2]] for s_ in SEEDS])
+        for y in Y: ax.plot(st, y, c=c, lw=0.7, alpha=0.4)
+        ax.plot(st, Y.mean(0), c=c, lw=2.2, marker="o", ms=3, label=lab + "（粗线 = 3 个种子均值）")
+Y = torch.tensor([[h["acc_mtp1"] for h in runs[(1, s_)][2]] for s_ in SEEDS])
+axes[0].plot(st, Y.mean(0), c="C2", lw=2, ls="--", marker="x", ms=4, label="MTP 头预测 t+2（均值）")
+axes[0].set_title("确定位置上的准确率"); axes[0].set_xlabel("训练步"); axes[0].legend(fontsize=8)
+axes[1].set_title("验证集主头 next-token loss（全部位置）"); axes[1].set_xlabel("训练步"); axes[1].legend(fontsize=8)
+plt.tight_layout(); plt.show()
+
+fin = {k: v[2][-1] for k, v in runs.items()}
+for D in [0, 1]:
+    a = [fin[(D, s_)]["acc_main"] for s_ in SEEDS]; l = [fin[(D, s_)]["L_main"] for s_ in SEEDS]
+    print(f"D={D}: 主头确定位置准确率 " + " / ".join(f"{x:.3f}" for x in a) + f"（均值 {sum(a)/3:.3f}）；"
+          f"验证 L_main " + " / ".join(f"{x:.3f}" for x in l) + f"（均值 {sum(l)/3:.3f}）")
+print("MTP 头 t+2 准确率：" + " / ".join(f"{fin[(1, s_)]['acc_mtp1']:.3f}" for s_ in SEEDS))
+
+##MD
+### 怎么读这个结果
+
+（以下解读对应本次运行的输出；训练和数据都固定了随机种子，重跑数字不变。）
+
+- **主头没有变好，反而略差**：3 个种子里，加 MTP 的主头在确定位置上的 next-token 准确率都低于只用 next-token 的同种子模型（0.774 / 0.929 / 0.792 对 0.872 / 0.945 / 0.821，均值 0.831 对 0.879）；验证集 $\mathcal{L}_{\text{Main}}$ 均值 1.977 对 1.871。左图里两组的差距在 200～400 步最明显，500 步时仍没追上。
+- **种子之间的差异和两组之间的差异是同一个量级**（同一设置下 3 个种子的准确率最高最低相差 0.12～0.16，而同种子两组相差 0.02～0.10），所以这里只能说「在这个规模上没看到 MTP 的好处」，不能说「MTP 有害」。这和 Gloeckle et al. 图 3 的结论一致：小模型上多 token 预测不如 baseline，规模大了才反超。我们的模型只有 6 万参数、训练 500 步，V3 的消融是在 15.7B / 228.7B 总参数、1.33T / 540B token 上做的（§4.5.1），两者不在一个世界。
+- 一个可能的原因（未做消融验证）：这个任务里，确定位置靠 induction 就能学会，next-token loss 已经直接监督了它，MTP 的额外信号是冗余的；而 2 层的小主干要同时服务主头和 MTP 头，λ = 0.3 的额外梯度和主目标争容量。
+- **MTP 头自己学得很好**：它预测 $t_{i+2}$ 的准确率达到 0.981 / 0.940 / 0.939，比主头预测 $t_{i+1}$ 还高，而且在第 200 步就接近 0.9（绿色虚线）。注意它看到的信息和主头预测同一个 token 时一样多（3.3 节），但它的计算路径是「主干 2 个 block + MTP 1 个 block」共 3 层，可能更容易拼出 induction 电路（推测）。这说明训练好的 MTP 模块是一个不错的「草稿模型」，3.6 节就用它。
+
+想自己试：把 λ 改成 0.1、把模型加宽（d = 96）或者把步数加到 2000，看差距怎么变（CPU 上会慢不少）。
+
+---
+## 3.6 推理：丢掉 MTP，或者把它当草稿头
+
+### (a) 丢掉 MTP 模块
+
+主模型的前向 `main.hidden → main.logits` 从头到尾没有用到 `mtps`：MTP 只在训练时多挂了几份 loss。部署时只保存主模型的参数即可，推理成本和不带 MTP 训练的模型**完全一样**（V3 §4.5.1 的消融正是这样比的：推理时丢掉 MTP 模块，所以两个对比模型推理成本相同）。
+
+##CODE
+main_mtp, mtps_mtp, _ = runs[(1, 0)]                        # 加 MTP 训练的模型（seed 0）
+deploy = {k: v for k, v in main_mtp.state_dict().items()}   # 只存主模型
+print(f"部署参数：主模型 {sum(v.numel() for v in deploy.values()):,}；丢掉的 MTP 模块 {sum(p.numel() for p in mtps_mtp.parameters()):,}")
+
+def greedy(main, prompt, n_new):
+    """普通贪心解码：每产出 1 个 token 做 1 次主模型前向（为了简单，不用 KV cache，每次整段重算）"""
+    seq = prompt.tolist()
+    for _ in range(n_new):
+        h = main.hidden(torch.tensor([seq]))
+        seq.append(int(main.logits(h)[0, -1].argmax()))
+    return seq, n_new                                         # (序列, 主模型前向次数)
+
+fresh = TinyLM(V_TOY, CFG["d"], CFG["H"], CFG["L"], CFG["T"]); fresh.load_state_dict(deploy)   # 一个「不知道 MTP 存在」的模型
+p0, _ = make_batch(1, 13, torch.Generator().manual_seed(5))
+with torch.no_grad():
+    a, _ = greedy(main_mtp, p0[0], 12); b, _ = greedy(fresh, p0[0], 12)
+check("只加载主模型权重，贪心生成不变", torch.tensor(a), torch.tensor(b))
+print("生成:", " ".join(NAMES.get(t, str(t)) for t in a))
+
+##MD
+### (b) 自投机解码：主模型出 1 个，MTP 草拟 1 个，下一次前向一起验证
+
+V3 §2.2 提到 MTP 模块可以「重新用于投机解码」来降低生成延迟。D = 1 时流程如下（贪心版）：
+
+1. 主模型对当前序列 $t_{1..n}$ 前向，得到 $h^0_{1..n}$ 和下一个 token $t_{n+1}=\arg\max$。
+2. **草拟**：MTP 模块用 $h^0_{n}$ 和 Emb($t_{n+1}$)（式 21）过 TRM$_1$，输出头给出草稿 $\hat t_{n+2}$。这一步只跑一个 block，很便宜。
+3. **验证**：下一次主模型前向，输入 $t_{1..n+1}$ **加上草稿** $\hat t_{n+2}$。因果注意力保证位置 $n+1$ 的输出和不加草稿时完全一样，它给出主模型真正想要的 $t_{n+2}^{*}$：
+   - **接受**（$t^*_{n+2}=\hat t_{n+2}$）：草稿留下，位置 $n+2$ 的输出又白送一个 $t_{n+3}$，这次前向产出 **2 个** token；
+   - **拒绝**：丢掉草稿，用 $t^*_{n+2}$，这次前向产出 **1 个** token。
+4. 用最新的 $h^0$（只取输入都正确的那些位置）和最后一个 token 再草拟下一个，回到 3。
+
+每次前向至少产出 1 个 token、最多 2 个。设接受率为 $p$，**每次前向平均产出 $E=1+p$ 个 token**（就是期望接受长度公式 $\frac{1-p^{\gamma+1}}{1-p}$ 在草稿数 $\gamma=1$ 时的值，Leviathan et al. 2023 §3.1 式 1）。贪心下每个留下来的 token 都是主模型自己的 argmax，所以输出和普通贪心解码**逐 token 完全相同**，下面用断言证明。
+
+为了排除浮点误差（加一个草稿 token 后矩阵形状不同，float32 下 argmax 有极小概率因舍入翻转），解码实验在 float64 下做。
+
+##CODE
+def mtp_draft(main, mtp, h0, seq):
+    """h0: 主模型在 seq[0..m-2] 上的表示 [m-1, d]；用 h0 和 Emb(seq[1..m-1]) 过 MTP，返回 seq[m] 的草稿"""
+    e = main.emb(torch.tensor([seq[1:]]))                    # Emb(t_{i+1})，i = 1..m−1
+    h1 = mtp(h0[None], e)                                     # [1, m−1, d]
+    return int(main.head(mtp.norm(h1))[0, -1].argmax())      # 只要最后一个位置：对 t_{m+1} 的预测
+
+def spec_decode(main, mtp, prompt, n_new):
+    seq = prompt.tolist(); target = len(seq) + n_new
+    h = main.hidden(torch.tensor([seq]))[0]; fw = 1          # 第 1 次前向：只产出 1 个 token
+    seq.append(int(main.logits(h)[-1].argmax()))
+    n_draft = n_acc = 0; log = []                             # log: (草稿所在下标, 是否接受)
+    while len(seq) < target:
+        draft = mtp_draft(main, mtp, h[:len(seq) - 1], seq); n_draft += 1
+        log.append((len(seq), None))
+        inp = seq + [draft]
+        h = main.hidden(torch.tensor([inp]))[0]; fw += 1      # 一次前向同时验证草稿
+        pred = main.logits(h).argmax(-1)                      # pred[p] = 位置 p 之后的 token
+        if int(pred[len(seq) - 1]) == draft:                  # 主模型在草稿位置想要的就是草稿
+            n_acc += 1; log[-1] = (len(seq), True)
+            seq += [draft, int(pred[len(seq)])]               # 接受草稿 + 白送 1 个
+        else:
+            seq.append(int(pred[len(seq) - 1]))               # 拒绝：用主模型自己的 token
+            log[-1] = (len(seq) - 1, False)
+        # 此时 h[:len(seq)-1] 的输入全是正确 token（拒绝时草稿位置被排除），下一轮草拟直接用
+    return seq[:target], fw, n_draft, n_acc, log
+
+def copy_region(seq):
+    """seq 里每个下标是否处在「| 之后到 ; 为止」的抄写区（由前文确定的位置）"""
+    out, inside = [], False
+    for t in seq:
+        out.append(inside)
+        if t == SEP: inside = True
+        elif t == END: inside = False
+    return out
+
+def eval_spec(main, mtp, n_prompts=40, plen=12, n_new=26):
+    main, mtp = main.double(), mtp.double()
+    g = torch.Generator().manual_seed(77); fw_s = fw_g = drafts = acc = 0; by_reg = {True: [0, 0], False: [0, 0]}
+    with torch.no_grad():
+        for _ in range(n_prompts):
+            pr, _ = make_batch(1, plen - 1, g)
+            ref, fg = greedy(main, pr[0], n_new)
+            out, fs, nd, na, log = spec_decode(main, mtp, pr[0], n_new)
+            assert out == ref, "自投机解码和普通贪心解码不一致！"
+            fw_s += fs; fw_g += fg; drafts += nd; acc += na
+            reg = copy_region(out + [0])
+            for j, ok in log:
+                by_reg[reg[j]][0] += int(ok); by_reg[reg[j]][1] += 1
+    main.float(); mtp.float()
+    return dict(p=acc / drafts, tok_per_fw=n_prompts * n_new / fw_s, fw_spec=fw_s, fw_greedy=fw_g,
+                p_copy=by_reg[True][0] / max(1, by_reg[True][1]), n_copy=by_reg[True][1],
+                p_free=by_reg[False][0] / max(1, by_reg[False][1]), n_free=by_reg[False][1])
+
+ts = time.time()
+R = {}
+for s_ in SEEDS:                                            # 3 个加 MTP 训练的模型都测一遍
+    m_, mt_, _ = runs[(1, s_)]
+    R[s_] = r = eval_spec(m_, mt_[0])
+    print(f"seed {s_}：40 条 × 26 个新 token 全部与普通贪心解码逐 token 一致 ✔  接受率 p = {r['p']:.3f}；"
+          f"主模型前向 {r['fw_spec']} 次 vs 普通解码 {r['fw_greedy']} 次；每次前向平均 {r['tok_per_fw']:.3f} 个 token（1+p = {1 + r['p']:.3f}）")
+    print(f"         按草稿位置分：抄写区 {r['n_copy']} 个草稿接受率 {r['p_copy']:.3f}；新片段区 {r['n_free']} 个草稿接受率 {r['p_free']:.3f}")
+# 对照：只用 next-token 训练的主模型 + 一个没训练过的 MTP 模块
+main_ntp = runs[(0, 0)][0]; torch.manual_seed(123); mtp_rand = MTPModule(CFG["d"], CFG["H"])
+r_rand = eval_spec(main_ntp, mtp_rand)
+print(f"对照（MTP 模块未训练）：同样逐 token 一致 ✔；接受率 p = {r_rand['p']:.3f}，每次前向 {r_rand['tok_per_fw']:.3f} 个 token")
+print(f"({time.time()-ts:.0f}s)")
+
+##MD
+**怎么读这个结果**（对应本次运行的输出）：
+
+- **正确性**：3 个模型 × 40 条提示 × 26 个新 token，自投机解码和普通贪心解码**逐 token 完全相同**（`assert out == ref` 全部通过）。这是这个方法的底线：草稿只决定「一次前向能不能多产出一个」，不改变产出什么。
+- **加速**：接受率 p = 0.453 / 0.529 / 0.570，主模型前向次数从 1040 降到 735 / 704 / 691，每次前向平均产出 1.415 / 1.477 / 1.505 个 token，略低于 $1+p$，因为每条序列的第 1 次前向只产出 1 个 token，最后一次接受可能超出长度被截掉。
+- **对照**：MTP 模块没训练时接受率只有 0.021（词表 32，接近瞎猜），每次前向 1.020 个 token：草稿头必须训练过才有用。
+- **为什么 p 远低于 3.5 节的 MTP 头准确率（0.94～0.98）？** 接受与否看的是草稿和**主模型的 argmax** 是否一致，而不是和「正确答案」是否一致。主头在确定位置只有 0.77～0.93 的准确率，主头抄错的地方 MTP 头往往「抄对了」，反而被拒绝；新片段区的内容本身是随机的，主模型贪心时选什么 token 只是它自己的偏好，MTP 头要猜中这个偏好（接受率 0.36～0.43，比瞎猜高很多，说明它确实学到了主模型的一些习惯）。按区域分，抄写区接受率 0.511 / 0.652 / 0.740，主头越准的模型（seed 1、2）抄写区接受率越高。
+- 真实大模型里，主模型和 MTP 头都很强、而且共享同一套表示，所以接受率能到 80%～90%（见下文）。
+
+##CODE
+p = torch.linspace(0, 1, 101)
+fig, ax = plt.subplots(figsize=(7, 3.8))
+for K in [1, 2, 3, 4]:
+    E = torch.where(p < 1, (1 - p ** (K + 1)) / (1 - p).clamp_min(1e-9), torch.tensor(K + 1.0))
+    ax.plot(p, E, label=f"每轮草拟 {K} 个" + ("（V3 的 D=1）" if K == 1 else ""))
+ax.scatter([R[s_]["p"] for s_ in SEEDS] + [r_rand["p"]], [R[s_]["tok_per_fw"] for s_ in SEEDS] + [r_rand["tok_per_fw"]], c="k", zorder=5)
+ax.annotate("本节：加 MTP 训练（3 个种子）", (R[0]["p"], R[0]["tok_per_fw"]), textcoords="offset points", xytext=(-60, -24))
+ax.annotate("MTP 未训练", (r_rand["p"], r_rand["tok_per_fw"]), textcoords="offset points", xytext=(8, -16))
+ax.axvspan(0.8, 0.9, color="C3", alpha=0.12, label="V3 实践报告的接受率 80%～90%")
+ax.set_ylim(0.6, 5.2); ax.set_xlabel("草稿接受率 p"); ax.set_ylabel("每次主模型前向平均产出 token 数"); ax.legend(fontsize=8); ax.grid(alpha=0.3)
+ax.set_title("E = (1 − p^(K+1)) / (1 − p)；K = 1 时 E = 1 + p")
+plt.tight_layout(); plt.show()
+
+##MD
+**和真实系统的差距**：每次前向平均产出 $E$ 个 token 不等于 $E$ 倍加速。真实的 tokens/s 还要扣掉 MTP 模块本身的计算、验证时主模型多处理 1 个 token 的开销（decode 阶段是 memory-bound，多 1 个 token 几乎不额外花时间，见分布式教程 06 章 6.2 节）以及调度开销。DeepSeek 在 *Insights into DeepSeek-V3*（arXiv 2505.09343 §2.3.3）里报告：实际部署中 MTP 模块对第二个 token 的接受率是 80%～90%，生成 TPS 提升 1.8×；按 $1+p$ 算理论上限是 1.8～1.9。（V3 技术报告 §5.4.3 也有一段同样内容的评估，常被引用为「85%～90%、1.8×」，我没能读到那一段原文，标为**未核对**。）
+
+---
+## 3.7 真实规模：V3 的一个 MTP 模块有多大
+
+V3 中 $D=1$，MTP 模块的 TRM 和主模型的隐藏层结构相同（MLA 注意力 + DeepSeekMoE FFN）。下面用官方 `config.json` 的值（核对过：hidden 7168、128 头、q_lora_rank 1536、kv_lora_rank 512、qk_nope_head_dim 128、qk_rope_head_dim 64、v_head_dim 128、256 个路由专家 + 1 个共享专家、专家中间维 2048、每 token 激活 8 个路由专家、词表 129280；这些和 V3 报告 §4.2 的超参一致）粗算参数量：
+
+- 一个 MLA 注意力：$W^{DQ}$（7168→1536）、$W^{UQ}$（1536→128×(128+64)）、$W^{DKV}$+$W^{KR}$（7168→512+64）、$W^{UK}$/$W^{UV}$（512→128×(128+128)）、$W^O$（128×128→7168），外加两个 latent 的 RMSNorm；
+- 一个 MoE FFN：257 个 SwiGLU 专家（每个 3×7168×2048）+ 路由矩阵 256×7168；
+- MTP 自己的：$M_1$（7168×14336）、hnorm、enorm、出头前的 norm、block 里的两个 norm；
+- **不计** embedding 和输出头（和主模型共享），但另外列出来，因为 HuggingFace 上发布的权重把它们单独存了一份。
+
+##CODE
+cfg = dict(d=7168, n_heads=128, q_lora=1536, kv_lora=512, nope=128, rope=64, v_dim=128,
+           n_routed=256, n_shared=1, moe_inter=2048, topk=8, vocab=129280)
+c = cfg
+mla = (c["d"] * c["q_lora"] + c["q_lora"]                                   # W^DQ + q latent norm
+       + c["q_lora"] * c["n_heads"] * (c["nope"] + c["rope"])               # W^UQ（含 RoPE 部分）
+       + c["d"] * (c["kv_lora"] + c["rope"]) + c["kv_lora"]                 # W^DKV + W^KR + kv latent norm
+       + c["kv_lora"] * c["n_heads"] * (c["nope"] + c["v_dim"])             # W^UK + W^UV
+       + c["n_heads"] * c["v_dim"] * c["d"])                                # W^O
+expert = 3 * c["d"] * c["moe_inter"]                                        # SwiGLU：gate/up/down
+moe = (c["n_routed"] + c["n_shared"]) * expert + c["n_routed"] * c["d"]     # 全部专家 + 路由矩阵
+proj = c["d"] * 2 * c["d"]                                                  # M_1 ∈ R^{d×2d}
+norms = 5 * c["d"]                                                          # hnorm, enorm, 出头 norm, block 内 2 个
+unique = mla + moe + proj + norms
+emb = head = c["vocab"] * c["d"]
+act = mla + (c["topk"] + c["n_shared"]) * expert + c["n_routed"] * c["d"] + proj + norms   # 每 token 激活
+B_ = 1e9
+print(f"MLA 注意力        {mla / B_:7.3f} B")
+print(f"MoE FFN（257 专家） {moe / B_:7.3f} B   其中每个专家 {expert / 1e6:.1f} M")
+print(f"M_1 投影           {proj / B_:7.3f} B")
+print(f"→ MTP 模块独有参数 {unique / B_:7.2f} B   （官方 README_WEIGHTS：11.5B unique，不含共享的 0.9B embedding 和 0.9B 输出头）")
+print(f"  embedding / 输出头各 {emb / B_:.3f} B（共享）；独有 + 两者 = {(unique + emb + head) / B_:.2f} B（官方 README：MTP 模块权重 14B）")
+print(f"  每 token 激活：{act / B_:.3f} B（block）+ 共享 embedding/head {2 * emb / B_:.2f} B = {(act + 2 * emb) / B_:.2f} B（官方：2.4B，含 0.9B+0.9B）")
+print(f"  训练时额外激活参数 / 主模型激活 37B ≈ {(act + head) / 37e9:.1%}（粗估：一个 block + 输出头，不含注意力的 T² 项）")
+
+kv_per_tok = (c["kv_lora"] + c["rope"]) * 2                                 # MLA 每层每 token 只存 c^KV 和 k^R（BF16）
+print(f"\n做投机解码时 MTP 层也要 KV cache：每 token {kv_per_tok} 字节/层，主模型 61 层 → 多 1 层，cache 增加 1/61 ≈ {1/61:.1%}")
+
+lam_sched = [(10.0, 0.3), (4.8, 0.1)]                                       # (万亿 token, λ)
+print("\nλ 调度（V3 §4.2）：" + "；".join(f"{n}T token 用 λ = {l}" for n, l in lam_sched)
+      + f"，token 加权平均 λ ≈ {sum(n * l for n, l in lam_sched) / sum(n for n, _ in lam_sched):.3f}")
+
+##MD
+几点说明：
+
+- 粗算的 11.6B 和官方说明的「11.5B unique」只差约 1%；官方说的 14B 大致等于「独有参数 + 单独存放的 embedding 和输出头」（11.6 + 0.93 + 0.93 ≈ 13.4B，口径上还有出入，这里不深究）。V3 的「671B」是主模型参数，HuggingFace 上的总大小 685B = 671B 主模型 + 14B MTP 模块。
+- 一个 MTP 模块 ≈ 主模型多一层（61 → 62），所以训练开销增加不多；但它的 MoE 层有 257 个专家，参数量本身不小。
+- KV cache 那一行假设 BF16 存 latent，只是为了说明「草稿头也要 cache」，数量级上很小。
+- λ 从 0.3 降到 0.1 的原因论文 §4.2 没有解释；常见的理解是后期更关注主目标（**这是推测，不是论文的说法**）。
+
+---
+## 练习
+
+**练习 1：一般 D 的 MTP loss。** 不看 3.4 节的代码，自己写 `my_mtp_total_loss(main, mtps, ids, lam)`，返回 $\mathcal{L}_{\text{Main}}+\frac{\lambda}{D}\sum_k\mathcal{L}^k_{\text{MTP}}$（式 24 用 $1/T$ 归一化）。测试会在 $D=3$、随机初始化的模型上和参考实现比对。
+
+**练习 2：多草稿的期望产出。** 如果每轮草拟 $K$ 个 token、每个草稿在前面都被接受的条件下独立地以概率 $p$ 被接受（第一个被拒绝就停，并用主模型自己的 token 补上；全部接受还白送 1 个），写 `expected_tokens(p, K)` 返回每次前向平均产出的 token 数。测试：$K=1$ 时等于 $1+p$，并和蒙特卡洛模拟对比。
+
+##CODE
+def my_mtp_total_loss(main, mtps, ids, lam):
+    # ids: [B, T+1]；mtps: D 个 MTPModule；返回一个标量
+    raise NotImplementedError
+
+def test_ex1():
+    torch.manual_seed(1)
+    m0 = TinyLM(V_TOY, 16, 2, 1, 20); ms = nn.ModuleList([MTPModule(16, 2) for _ in range(3)])
+    x = torch.randint(0, V_TOY, (4, 13))
+    with torch.no_grad():
+        Lm, Ls, _ = mtp_losses(m0, ms, x); ref = Lm + 0.3 / 3 * sum(Ls)
+        got = my_mtp_total_loss(m0, ms, x, 0.3)
+    assert torch.is_tensor(got) and got.dim() == 0, "要返回一个标量 tensor"
+    assert abs(got.item() - ref.item()) < 1e-5, f"得到 {got.item():.6f}，参考 {ref.item():.6f}"
+
+exercise("一般 D 的 MTP loss", test_ex1)
+
+##CODE
+def expected_tokens(p, K):
+    # p: 每个草稿的接受率；K: 每轮草拟的 token 数；返回每次前向平均产出的 token 数
+    raise NotImplementedError
+
+def test_ex2():
+    for pp in [0.0, 0.3, 0.85]:
+        assert abs(expected_tokens(pp, 1) - (1 + pp)) < 1e-9, f"K=1 时应为 1+p，p={pp}"
+    g = torch.Generator().manual_seed(0)
+    for pp, K in [(0.6, 3), (0.9, 4)]:
+        acc = torch.rand(200000, K, generator=g) < pp                    # 每个草稿是否被接受
+        n_acc = acc.int().cumprod(1).sum(1).float()                       # 从头连续接受的个数
+        mc = (n_acc + 1).mean().item()                                    # +1：补上的 token 或白送的 token
+        assert abs(expected_tokens(pp, K) - mc) < 0.02, f"p={pp},K={K}: 你的 {expected_tokens(pp, K):.4f} vs 模拟 {mc:.4f}"
+
+exercise("多草稿的期望产出", test_ex2)
+
+##MD
+---
+## 面试题（附参考答案）
+
+**1. MTP 和投机解码是什么关系？**
+
+<details><summary>参考答案</summary>
+
+MTP 首先是一个**训练目标**：每个位置额外预测更远的 token，让训练信号更密。训练完的 MTP 模块（或并行头）顺便就是一个「草稿模型」：它和主模型共享表示，草拟一个 token 只需要跑一个 block，于是可以做**自投机解码**（self-speculative decoding），不需要另外训练和部署一个 draft 模型。验证仍然由主模型做，所以贪心下输出不变；采样下要用投机采样的接受 / 残差重采样规则才能保证分布不变。两者也可以分开：V3 的消融里推理时直接丢掉 MTP，只用它提升主模型质量。
+</details>
+
+**2. V3 的 MTP 模块为什么共享 embedding 和输出头？**
+
+<details><summary>参考答案</summary>
+
+① 省参数：V3 词表 129280、hidden 7168，embedding 和输出头各约 0.93B，每个深度再存一份很浪费。② 让 MTP 的预测落在和主模型**同一个输出空间**里：MTP 的梯度直接作用在主模型的 embedding / 输出头上，起到正则 / 辅助信号的作用；做投机解码时草稿和验证用的是同一套词向量。③ 论文原文只说共享，没有给出消融，上面的理由是常见解释。
+</details>
+
+**3. 顺序 MTP 模块（V3）比并行独立头（Gloeckle）好在哪？代价是什么？**
+
+<details><summary>参考答案</summary>
+
+并行头预测 $t_{i+k+1}$ 时只看 $z_i$，不知道中间的 $t_{i+1..i+k}$，只能学「对中间所有可能性求平均」的预测，目标更模糊。V3 的第 k 个模块输入里有**真实的** $t_{i+k}$（teacher forcing），并且接着上一深度的表示，所以每个深度都是条件完整的预测，论文称为「在每个深度保持完整因果链」。代价：D 个模块必须顺序计算，不能像并行头那样一起算；D 大时训练延迟增加（V3 只用 D=1，这个代价不大）。论文没有给出两者的直接对比实验，「哪个更好」不能从 V3 报告里得到定量结论。
+</details>
+
+**4. 推理时必须用 MTP 模块吗？**
+
+<details><summary>参考答案</summary>
+
+不必须。主模型的前向完全不依赖 MTP 模块（本章 3.6(a) 节加载纯主模型权重生成结果不变）。V3 报告说可以直接丢掉 MTP 模块，主模型独立正常工作；§4.5.1 的消融就是推理时丢掉 MTP、在推理成本相同的前提下比较质量。如果想加速，再把它当草稿头用。
+</details>
+
+**5. 接受率 p 和加速比是什么关系？为什么 85% 接受率得不到 1.85× 加速？**
+
+<details><summary>参考答案</summary>
+
+每轮草拟 1 个 token 时，每次主模型前向平均产出 $E=1+p$ 个 token；草拟 $K$ 个时 $E=\frac{1-p^{K+1}}{1-p}$（假设各位置接受独立）。实际加速比 = $E$ / （一轮的耗时 / 普通一步的耗时）。一轮里还有 MTP 模块的前向、主模型多处理 1 个 token、拒绝时的回退和调度开销，所以加速比低于 $E$。DeepSeek 报告实践中第二个 token 的接受率 80%～90%、TPS 提升 1.8×。
+</details>
+
+**6. MTP 各深度的 loss 用了多长的序列？归一化是怎样的？**
+
+<details><summary>参考答案</summary>
+
+输入 $t_1..t_T$、标签到 $t_{T+1}$ 时，深度 $k$ 只有 $i=1..T-k$ 共 $T-k$ 个位置：位置 $i$ 需要 $t_{i+k}$ 当输入、$t_{i+k+1}$ 当标签。实现上是 `h[:, :T-k]`、`ids[:, k:T]`、`ids[:, k+1:]` 三个切片。V3 式 24 用 $-\frac{1}{T}\sum$ 归一化（不是 $1/(T-k)$），总 MTP loss 是各深度平均再乘 λ（式 25）。
+</details>
+
+**7. MTP 在小模型上一定有用吗？**
+
+<details><summary>参考答案</summary>
+
+不一定。Gloeckle et al. 图 3 的结论是小模型上多 token 预测比 baseline 差，模型变大以后才反超。直观原因：额外的预测目标和 next-token 目标竞争有限的模型容量。本章玩具实验（3.5 节）里加 MTP 也没有让主头更好。V3 的消融是在 15.7B / 228.7B 总参数的 MoE 上做的，多数基准提升但不是全部（例如大模型 MMLU 67.5 → 66.6）。
+</details>
+
+**8. 为什么 MTP 模块要对两路输入分别做 RMSNorm 再拼接，而不是直接相加？**
+
+<details><summary>参考答案</summary>
+
+$h^{k-1}$ 来自很深网络的残差流，$\text{Emb}(t_{i+k})$ 是一层查表，两者的尺度可能差很多；分别 RMSNorm 后再拼接，投影 $M_k\in\mathbb{R}^{d\times2d}$ 可以学到两路各自的权重，不会被一路主导。拼接 + 投影比相加更一般（相加相当于 $M_k=[I;I]$ 的特例）。论文没有给出这一设计的消融，这是结构上的解释。
+</details>
+
+**9. 用 MTP 做贪心自投机解码，为什么输出能保证和普通解码完全相同？采样时呢？**
+
+<details><summary>参考答案</summary>
+
+贪心时：每个最终留下的 token 都等于主模型在**正确前缀**上的 argmax。草稿只是被拿去「对答案」：因果注意力保证位置 $n+1$ 的输出不受后面草稿的影响；接受时草稿就是主模型的 argmax，拒绝时直接用主模型的 argmax 代替。所以序列逐 token 相同（本章用断言验证了 40 条）。采样时要用投机采样：以 $\min(1,p/q)$ 接受草稿，拒绝时从 $\text{norm}(\max(0,p-q))$ 重采样，这样输出分布严格等于主模型分布（分布式教程 06 章 6.2 节有证明和实验）。
+</details>
+
+**10. MTP 给训练带来的额外开销有多大？**
+
+<details><summary>参考答案</summary>
+
+V3 的 D=1：一个 MTP 模块 = 投影 $M_1$ + 一个和主模型隐藏层同结构的 block（MLA + MoE）+ 共享的输出头。独有参数约 11.5B（MoE 的 257 个专家占绝大部分），但每 token 只激活约 0.7B（block + $M_1$）+ 输出头，相对主模型 37B 激活参数是几个百分点的额外计算（本章 3.7 节粗算约 4%，不含注意力的 $T^2$ 项）。另外每个深度要多算一次 $V$ 维的 logits 和交叉熵，词表大时这部分显存不小（Gloeckle 的逐头前向反向就是为了省这部分显存）。
+</details>
+
+**11. MTP 和 Medusa 这类「多解码头」有什么区别？**
+
+<details><summary>参考答案</summary>
+
+Medusa（arXiv 2401.10774）是在已有模型上**后加**多个解码头，Medusa-1 冻结主干只训练头，Medusa-2 和主干一起微调；它主要为了推理加速，用树状注意力一次验证多条候选。MTP（Gloeckle、V3）是**预训练目标**的一部分，主要目的是提升主模型本身，推理加速是附带的。结构上 Medusa 头和 Gloeckle 并行头更像（都从同一个隐状态出发、互相独立），V3 的 MTP 模块则是顺序、带真实未来 token 输入的。
+</details>
+
+---
+## 延伸阅读
+
+- DeepSeek-AI, *DeepSeek-V3 Technical Report*, arXiv 2412.19437（§2.2 MTP 结构与式 21～25；§4.2 D=1、λ 0.3→0.1；§4.5.1 MTP 消融）
+- Gloeckle et al., *Better & Faster Large Language Models via Multi-token Prediction*, arXiv 2404.19737（并行独立头、逐头前向反向省显存、规模越大越有用）
+- DeepSeek-AI, *Insights into DeepSeek-V3: Scaling Challenges and Reflections on Hardware for AI Architectures*, arXiv 2505.09343（§2.3.3：实践中第二个 token 接受率 80%～90%、TPS 1.8×）
+- Leviathan, Kalman, Matias, *Fast Inference from Transformers via Speculative Decoding*, arXiv 2211.17192（§3.1 式 1：期望产出 token 数）
+- Cai et al., *Medusa: Simple LLM Inference Acceleration Framework with Multiple Decoding Heads*, arXiv 2401.10774
+- 官方权重说明：HuggingFace `deepseek-ai/DeepSeek-V3` 的 README 与 README_WEIGHTS（MTP 层为 `model.layers.61`，部件 `enorm`/`hnorm`/`eh_proj`/`shared_head`，11.5B unique 参数）
+
+##CODE
+print(f"整本 notebook 运行时间：{time.time() - T_START:.0f} 秒")

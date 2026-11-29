@@ -1,0 +1,1096 @@
+##MD
+# 第 08 章：读懂 loss 曲线
+
+> 「基础件、调参与 Debug」第二段（调参与 Debug）里讲 Debug 的第一章。前一章讲了怎么调参，这一章教你**看一眼曲线就说出：可能是什么问题、下一步查什么**。第 9 章（NaN / 梯度爆炸 / 混合精度）和第 10 章（数据与实现 bug / 显存 / DDP 清单）会把这里点到的嫌疑逐个查到底。
+
+**本章目标**
+
+1. 训练开始前先算出 loss **应该**是多少：初始 loss ≈ $\ln V$、困惑度 $=e^{\text{loss}}$、数据熵决定的 loss 下限；拿到一条曲线先和这三条参考线比。
+2. 写一个 30 行的训练日志器：train loss（原始 + 带偏差修正的 EMA）、val loss、lr、grad norm、tokens/s，后面所有实验都用它。
+3. **亲手制造** 10 种典型曲线形态：每种都在玩具 MiniMind 上用一个真实的 bug 或坏超参复现出来，画图，给诊断和修法。
+4. 背下一张「形态 → 嫌疑 → 第一个检查」速查表，面试时能看图说话。
+5. 知道真实大模型训练（PaLM、OPT）里 loss spike 是怎么处理的，以及在 8 卡 H20 上跑 MiniMind 时该多记哪几个量。
+
+**前置知识**
+
+- 交叉熵、log-softmax：`handwritten-code-tutorial` 第 1 章（Softmax 与交叉熵）。
+- MiniMind 训练循环骨架（`train_epoch` 的 ①～⑥）：`minimind-tutorial` 第 0 章 0.7 节；预训练脚本参数和主流程：第 2 章 2.4 节；困惑度：第 2 章 2.0 节。
+- AdamW、梯度裁剪：`minimind-tutorial` 第 0 章 0.5 节；本套教程第 05 章（优化器与学习率调度）。
+- 混合精度和 loss scaling：`distributed-inference-tutorial` 第 1 章。
+
+| 节 | 内容 | 产出 |
+|---|---|---|
+| 1 | loss 应该是多少：$\ln V$、初始化尺度、困惑度、跨 tokenizer 比较、数据熵下限 | 三条参考线 |
+| 2 | 训练日志该记什么：Logger + EMA 偏差修正 + 统一的训练函数 | `Logger`、`train()` |
+| 3 | 曲线图鉴（核心）：正常 / 平台 / 发散 / 震荡 / spike / 过拟合 / val<train / 锯齿 / 降得太好 / 卡在 ln V；**动画** | 12 次真实训练 |
+| 4 | 速查表 + 3×4 大拼板 | 一张图记住所有形态 |
+| 5 | 真实训练里怎么看曲线：MiniMind 官方脚本、8 卡 H20、PaLM / OPT 的 spike 处理 | 加日志的代码片段 |
+| 6 | 练习：EMA、spike 检测、早停 | 3 个 `exercise()` |
+| 7 | 本章要点、面试题、延伸阅读 | |
+
+**符号约定**
+
+```text
+V            词表大小。MiniMind 是 6400，ln V ≈ 8.764
+x [B, T]     一个 batch 的 token id；labels 同形状，padding 处为 -100
+loss         每个有效 token 的平均交叉熵（nats/token），= F.cross_entropy(logits[:, :-1], labels[:, 1:])
+PPL          困惑度 = exp(loss)
+H_floor      数据本身的熵 / 每个样本要预测的 token 数：任何模型在新数据上的 loss 都不可能比它低
+EMA_t        指数滑动平均 m_t = β m_{t-1} + (1-β) loss_t，偏差修正后 m_t / (1-β^t)
+g            全局梯度范数 ‖∇θ‖₂（clip 之前），= torch.nn.utils.clip_grad_norm_ 的返回值
+```
+
+##CODE
+import sys, os; sys.path.insert(0, ".")
+import math, time, random, json, re
+import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt
+from tc_utils import setup_plot, check, exercise, show_anim
+from mm_lite import MiniMindForCausalLM, MiniMindConfig, toy_config, read_jsonl, get_lr
+setup_plot()
+torch.set_num_threads(1)                    # 这台机器上很多 notebook 同时跑，只用 1 个线程
+torch.manual_seed(0); np.random.seed(0); random.seed(0)
+T0 = time.time()                            # 记录整本 notebook 的运行时间
+print("torch", torch.__version__)
+
+##MD
+### 0.1 Tokenizer：有 `tokenizers` 库就用官方的，没有就用 40 行纯 Python 的同一个 BPE
+
+`mm_lite.MiniTokenizer` 依赖 HuggingFace 的 `tokenizers` 库。如果你的环境里没有它，下面这格用纯 Python 读同一个 `tokenizer.json`，实现 **byte-level BPE**（和官方 tokenizer 的 `model.type = BPE`、`pre_tokenizer = ByteLevel` 一致）：先用 GPT-2 风格的正则把文本切成「词」，每个词转成 UTF-8 字节再映射成可见字符，然后按 merges 的优先级反复合并。它不是本章重点，看不懂可以跳过；最后用 `minimind-tutorial` 第 0 章打印过的官方切分结果做一次逐元素核对。
+
+##CODE
+def _bytes_to_unicode():
+    """GPT-2 的字节 → 可见字符映射：256 个字节各对应一个不是空白/控制符的 Unicode 字符。"""
+    bs = list(range(ord("!"), ord("~") + 1)) + list(range(ord("¡"), ord("¬") + 1)) + list(range(ord("®"), ord("ÿ") + 1))
+    cs, n = bs[:], 0
+    for b in range(256):
+        if b not in bs: bs.append(b); cs.append(256 + n); n += 1
+    return dict(zip(bs, map(chr, cs)))
+
+class PyBPE:
+    def __init__(self, path="tokenizer.json"):
+        d = json.load(open(path, encoding="utf-8"))
+        self.vocab = dict(d["model"]["vocab"])
+        for t in d.get("added_tokens", []): self.vocab[t["content"]] = t["id"]       # <|im_start|> 等特殊 token
+        self.inv = {v: k for k, v in self.vocab.items()}
+        self.rank = {tuple(m.split(" ") if isinstance(m, str) else m): i for i, m in enumerate(d["model"]["merges"])}
+        self.b2u = _bytes_to_unicode(); self.u2b = {v: k for k, v in self.b2u.items()}
+        # GPT-2 预切分正则（\p{L} 用 [^\W\d_] 近似，\p{N} 用 \d）
+        self.pat = re.compile(r"""'s|'t|'re|'ve|'m|'ll|'d| ?[^\W\d_]+| ?\d+| ?[^\s\w]+|\s+(?!\S)|\s+""")
+        self.vocab_size, self.cache = len(self.inv), {}
+    def _bpe(self, w):
+        if w in self.cache: return self.cache[w]
+        p = list(w)
+        while len(p) > 1:
+            r, i = min((self.rank.get((p[j], p[j + 1]), 1e18), j) for j in range(len(p) - 1))
+            if r == 1e18: break                                   # 没有可合并的相邻对了
+            a, b, q, j = p[i], p[i + 1], [], 0
+            while j < len(p):                                     # 把所有 (a, b) 相邻对合并成 a+b
+                if j < len(p) - 1 and p[j] == a and p[j + 1] == b: q.append(a + b); j += 2
+                else: q.append(p[j]); j += 1
+            p = q
+        self.cache[w] = p; return p
+    def encode(self, s):
+        out = []
+        for w in self.pat.findall(s):
+            out += [self.vocab[t] for t in self._bpe("".join(self.b2u[b] for b in w.encode("utf-8")))]
+        return out
+    def decode(self, ids):
+        return bytearray(self.u2b[c] for i in ids for c in self.inv[i]).decode("utf-8", errors="replace")
+
+try:
+    from mm_lite import MiniTokenizer
+    tok = MiniTokenizer(); print("使用官方 tokenizers 库")
+except ImportError as e:
+    tok = PyBPE("tokenizer.json"); print("没有 tokenizers 库（", e, "），使用纯 Python 的 PyBPE")
+V, BOS, EOS, PAD = 6400, 1, 2, 0
+# minimind-tutorial 第 0 章打印的官方切分（同一个 tokenizer.json），逐元素核对
+ref_ids = [55, 595, 60, 4502, 3749, 302, 5537, 55, 366, 5504, 294, 2639, 481, 159, 509, 60, 366, 294, 349, 1173, 357, 3749, 366, 302]
+check("BPE 切分 = 官方 tokenizer（加法句子）", torch.tensor(tok.encode("4加9等于13。如果有4个苹果，又拿来9个，一共是13个。")), torch.tensor(ref_ids))
+check("BPE 切分 = 官方 tokenizer（中文长句）", torch.tensor(tok.encode("我在山坡上读论文，研究智能体的长期记忆。")),
+      torch.tensor([463, 369, 2302, 804, 130, 562, 1555, 1132, 574, 294, 1550, 1230, 3847, 2825, 4101, 302]))
+print("词表大小", tok.vocab_size, "  ln V =", round(math.log(V), 4))
+
+##MD
+### 0.2 数据：一位数加法世界
+
+用 `TC/toy_data/pretrain_toy.jsonl`（3000 条加法句子，格式和官方 `pretrain_t2t.jsonl` 一样）做训练集。和官方 `PretrainDataset` 一样，每条样本是 `[BOS] + tokens + [EOS]`，按 batch 内最长的补 `PAD`，labels 在 padding 处是 `-100`（见 `minimind-tutorial` 第 2 章 2.1 节）。
+
+验证集需要**和训练集同分布、但没见过的**样本。这些句子是 `mm_lite.make_toy_data()` 用 5 个模板、随机 $(a,b)$、每条 1～3 句随机拼出来的；我们用同一个生成过程、换一个随机种子再造 128 条当验证集（后面第 1.4 节算熵下限也要用到这个生成过程）。
+
+##CODE
+TEMPL = ["{a}加{b}等于{c}。", "{a}+{b}={c}", "如果有{a}个苹果，又拿来{b}个，一共是{c}个。",
+         "计算{a}+{b}，结果是{c}。", "{b}加{a}的和是{c}。"]        # 和 mm_lite.make_toy_data 里的 5 个模板一样
+
+def gen_text(rng, tmpl=None):
+    """和 make_toy_data 一样的生成过程：1～3 句，每句随机模板、随机一位数 a、b。tmpl 指定只用某个模板。"""
+    out = ""
+    for _ in range(rng.randint(1, 3)):
+        a, b = rng.randrange(10), rng.randrange(10)
+        out += TEMPL[rng.randrange(5) if tmpl is None else tmpl].format(a=a, b=b, c=a + b)
+    return out
+
+enc = lambda s: [BOS] + tok.encode(s) + [EOS]
+train_ids = [enc(r["text"]) for r in read_jsonl("toy_data/pretrain_toy.jsonl")]
+rv = random.Random(123); val_ids = [enc(gen_text(rv)) for _ in range(128)]
+
+def collate(seqs):
+    """动态 padding：补到这个 batch 里最长的长度。返回 input_ids、labels（padding = -100）。"""
+    T = max(map(len, seqs))
+    x = torch.full((len(seqs), T), PAD); y = torch.full((len(seqs), T), -100)
+    for i, s in enumerate(seqs):
+        x[i, :len(s)] = torch.tensor(s); y[i, :len(s)] = torch.tensor(s)
+    return x, y
+
+L_tr = np.array([len(s) for s in train_ids])
+print(f"训练集 {len(train_ids)} 条，验证集 {len(val_ids)} 条；每条平均 {L_tr.mean():.1f} 个 token（含 BOS/EOS），最长 {L_tr.max()}")
+print("例子:", tok.decode(train_ids[0][1:-1]), "→", train_ids[0])
+
+##MD
+---
+## 1 先会算「loss 应该是多少」
+
+看曲线之前，先在纸上算出三个数。它们是你判断曲线「对不对」的参考系：
+
+| 参考线 | 值（MiniMind） | 意义 |
+|---|---|---|
+| 初始 loss | $\approx\ln V = \ln 6400 = 8.76$ | 随机初始化的模型应该在 $V$ 个 token 之间「均匀乱猜」 |
+| 困惑度 PPL | $e^{\text{loss}}$，初始 $\approx 6400$ | 「平均在几个候选里犹豫」，更直观 |
+| loss 下限 $H_{\text{floor}}$ | 数据本身的熵 / token 数 | 在**新数据**上不可能比它低；train loss 低于它 = 在背训练集或者有泄漏 |
+
+### 1.1 初始 loss ≈ ln V：为什么，以及实测
+
+交叉熵 $\ell=-\log p_y=\operatorname{logsumexp}(z)-z_y$。随机初始化时 logits $z$ 都很小（MiniMind 所有权重 $\mathcal N(0, 0.02^2)$，见 `mm_lite.py` 的 `_init_weights`），softmax 几乎是均匀分布 $p_y\approx 1/V$，所以 $\ell\approx\ln V$。
+
+更精确一点：若 $z_i$ 独立同分布、方差 $\sigma_z^2$ 不大，对 logsumexp 做二阶展开 $\operatorname{logsumexp}(z)\approx \ln V+\bar z+\tfrac12\sigma_z^2$，而 $\mathbb E[z_y]=\bar z$，所以
+
+$$\mathbb E[\ell_{\text{init}}]\;\approx\;\ln V+\tfrac12\sigma_z^2 .$$
+
+logits 越大，初始 loss 越高于 $\ln V$。MiniMind 的输出层和 embedding **共享权重**（`tie_word_embeddings=True`），最后一层 RMSNorm 后隐藏向量每一维 RMS 约为 1，所以 $\sigma_z\approx\sqrt{d}\times0.02$：hidden 128 时约 0.23，$\tfrac12\sigma_z^2\approx0.03$。
+
+下面用标准的玩具 MiniMind（`toy_config()`：hidden 128、4 层、约 1.7M 参数，结构和官方 768×8 一样）实测，并且顺手用手写的交叉熵核对模型内部的 loss（确认「shift 一位再算 CE、padding 忽略」这件事我们理解得对）。
+
+##CODE
+torch.manual_seed(0)
+model0 = MiniMindForCausalLM(toy_config())
+x, y = collate(train_ids[:64])
+with torch.no_grad():
+    out = model0(x, labels=y)
+    logits = out.logits[:, :-1]; tgt = y[:, 1:]                       # 位置 t 的 logits 预测第 t+1 个 token
+    keep = tgt != -100
+    lp = logits.log_softmax(-1)[keep]                                   # [N有效, V]
+    my_loss = -lp.gather(1, tgt[keep][:, None]).mean()                 # 手写交叉熵
+    sz = logits[keep].std(-1).mean()                                     # 每个位置 logits 的标准差
+check("手写 CE（shift + 忽略 -100）= 模型的 loss", my_loss, out.loss)
+print(f"实测初始 loss = {out.loss.item():.4f}   ln V = {math.log(V):.4f}   ln V + σ_z²/2 = {math.log(V) + sz.item()**2 / 2:.4f}（σ_z = {sz.item():.3f}）")
+print(f"初始困惑度 PPL = e^loss = {math.exp(out.loss.item()):.0f}（≈ V = {V}）")
+
+##MD
+**怎么读：** 实测初始 loss 和 $\ln V+\sigma_z^2/2$ 几乎一样，比 $\ln V$ 只高零点零几。这就是一条健康曲线的起点。`minimind-tutorial` 第 0 章 0.7 节的玩具训练第一步打印的也是 8.78。
+
+### 1.2 初始 loss 远大于 ln V：logits 尺度太大
+
+如果第一步的 loss 是 15、30 甚至上百，模型还没开始学就已经「非常自信地猜错」了。最常见的原因：输出层（或和它共享的 embedding）初始化太大、忘了最后一层 norm、logits 被乘了一个不该乘的系数（比如把 $\sqrt d$ 缩放写反）。下面把 embedding / lm_head 的初始化标准差从 0.002 扫到 1，看初始 loss 怎么变。
+
+##CODE
+stds = [0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0]
+rows = []
+with torch.no_grad():
+    for s in stds:
+        torch.manual_seed(0)
+        m = MiniMindForCausalLM(toy_config())
+        nn.init.normal_(m.lm_head.weight, std=s)                        # tie 了，等于同时改了 embedding
+        o = m(x, labels=y)
+        z = o.logits[:, :-1][keep]
+        rows.append((s, o.loss.item(), z.std(-1).mean().item()))
+for s, l, sz_ in rows: print(f"init std {s:<6} σ_z = {sz_:7.3f}   初始 loss = {l:7.3f}   ln V + σ_z²/2 = {math.log(V) + sz_**2 / 2:8.3f}   std × d = {s * 128:7.2f}")
+
+fig, ax = plt.subplots(figsize=(8.6, 3.6))
+ax.plot([r[0] for r in rows], [r[1] for r in rows], "o-", c="#1d2bd8", lw=2, label="实测初始 loss")
+ax.plot([r[0] for r in rows], [r[0] * 128 for r in rows], ":", c="#0b8a64", lw=2, label="std × d（「下一个 = 当前 token」的 logit，见下文）")
+ax.plot([r[0] for r in rows], [math.log(V) + r[2] ** 2 / 2 for r in rows], "--", c="#b7791f", label="二阶近似 ln V + σ_z²/2（只在 σ_z 小时成立）")
+ax.axhline(math.log(V), c="#b5257f", ls=":", lw=1.5); ax.text(0.0022, math.log(V) + 1.2, "ln V = 8.76（均匀乱猜）", color="#b5257f")
+ax.axvline(0.02, c="gray", lw=1, ls=":"); ax.annotate("MiniMind 默认 std = 0.02", (0.02, rows[3][1]), (0.03, 25), arrowprops=dict(arrowstyle="->", color="gray"), color="gray")
+ax.annotate(f"std = 1：初始 loss {rows[-1][1]:.0f}\n模型「自信地猜错」", (1.0, rows[-1][1]), (0.12, rows[-1][1] - 8), arrowprops=dict(arrowstyle="->"))
+ax.set_xscale("log"); ax.set_ylim(0, rows[-1][1] * 1.15); ax.set_xlabel("lm_head / embedding 初始化标准差（对数轴）"); ax.set_ylabel("第 0 步的 loss")
+ax.set_title("初始 loss 是一面镜子：远高于 ln V 说明 logits 尺度太大"); ax.legend(loc="upper left", fontsize=9)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** std ≤ 0.05 时初始 loss 都在 9 以内，贴着 $\ln V$；std 再大，loss 涨得比二阶近似快得多，std = 1 时第一步就是 129。二阶近似假设各个 logit 独立，这里不成立：MiniMind **tie 了 embedding 和 lm_head**，而残差流里一直留着当前 token 自己的 embedding $e_{x_t}$，于是「当前 token」这一项的 logit $\approx h\cdot e_{x_t}\approx \sqrt d\,\lVert e\rVert\approx \text{std}\times d$（RMSNorm 把 $h$ 缩放到 RMS ≈ 1）。打印的最后一列 std × d 和实测 loss 几乎重合：初始化太大的 tie 模型一上来就**非常自信地预测「下一个 token = 当前 token」**。这样的模型前几百步都在「把过大的 logits 压回来」，常伴随初期 grad norm 很大，甚至直接 NaN。
+
+**面试时怎么说：** 「我拿到一个训练任务，第一件事是看第一步的 loss：应该 ≈ ln V。明显偏大，先查输出层初始化和 logits 的缩放；明显偏小（比如一上来就 2.0），先怀疑标签泄漏或者 loss 只在很少的 token 上算（mask 错了）。」
+
+### 1.3 困惑度，以及「不同 tokenizer 的 loss 不能直接比」
+
+困惑度 $\mathrm{PPL}=e^{\ell}$。loss 8.76 ↔ PPL 6400（在 6400 个 token 里乱猜），loss 1.0 ↔ PPL 2.7（平均在不到 3 个候选之间犹豫）。
+
+**loss 是「每个 token」的平均**，而一个 token 有多长取决于 tokenizer：同一段文本，词表越大切出的 token 越少，每个 token 携带的信息越多，per-token loss 自然更高。所以 Llama 和 Qwen、或者你改了词表前后的 loss **不能直接比**。能比的是和切分无关的量：整段文本的总 nats，或者除以字节数得到 **bits per byte**：
+
+$$\text{bpb}=\frac{\ell_{\text{token}}\times N_{\text{token}}}{N_{\text{byte}}\times\ln 2}.$$
+
+下面在同一批句子上比较「MiniMind BPE」和「按字符切」两种切分下，同一个理想 loss 的样子。
+
+##CODE
+texts = [r["text"] for r in read_jsonl("toy_data/pretrain_toy.jsonl")[:500]]
+n_tok = sum(len(tok.encode(t)) for t in texts); n_chr = sum(len(t) for t in texts); n_byte = sum(len(t.encode("utf-8")) for t in texts)
+print(f"500 条句子：BPE token {n_tok} 个，字符 {n_chr} 个，UTF-8 字节 {n_byte} 个")
+print(f"每个 BPE token 平均 {n_chr / n_tok:.2f} 个字符、{n_byte / n_tok:.2f} 个字节")
+total_nats = 1.0 * n_tok              # 假设某个模型在 BPE 下 loss = 1.0 nats/token
+print(f"同一个模型、同一段文本：BPE 下 1.000 nats/token  ⇔  按字符切 {total_nats / n_chr:.3f} nats/char  ⇔  {total_nats / n_byte / math.log(2):.3f} bits/byte")
+
+##MD
+**怎么读：** 这批加法句子里一个 BPE token 平均约 1.15 个字符、2.6 个字节（中文一个字是 3 个 UTF-8 字节）。同一个模型，换成按字符计算，数值就从 1.000 变成 0.866；换成 bits-per-byte 是 0.556：模型本身一点没变，只是分母换了。词表差别越大（比如 6400 和 15 万），这个差别越大。比较不同 tokenizer 的模型时，要么用 bits-per-byte，要么在下游任务上比。
+
+### 1.4 loss 的下限：数据本身的熵
+
+任何模型在**新数据**上的期望交叉熵都 $\ge$ 数据分布的熵（交叉熵 = 熵 + KL，KL ≥ 0）。我们的加法数据是一个完全已知的生成过程，可以把熵精确算出来：
+
+- 句子数 $n\in\{1,2,3\}$ 均匀：$\ln 3$；
+- 每句：模板 5 选 1、$(a,b)$ 100 选 1，答案 $c=a+b$ 是确定的：$\ln 5+\ln 100$；
+- 不同的 (模板, a, b) 组合拼出的文本互不相同，所以文本的熵就是这些选择的熵：
+
+$$H(\text{文本})=\ln 3+\mathbb E[n]\,(\ln 5+\ln 100)=\ln3+2\times 6.215\approx 13.53\ \text{nats/条}.$$
+
+每条样本要预测的 token 数是 $N_{\text{pred}}=$ 文本 token 数 + 1（EOS），所以 **per-token 下限** $H_{\text{floor}}=13.53/\mathbb E[N_{\text{pred}}]$。
+
+##CODE
+H_sample = math.log(3) + 2 * (math.log(5) + math.log(100))          # nats / 条
+rg = random.Random(999)
+N_pred = np.mean([len(enc(gen_text(rg))) - 1 for _ in range(20000)])  # 每条要预测的 token 数（含 EOS，不含 BOS）
+H_FLOOR, LNV = H_sample / N_pred, math.log(V)
+print(f"H(文本) = {H_sample:.3f} nats/条，E[N_pred] = {N_pred:.2f} token/条  →  H_floor = {H_FLOOR:.3f} nats/token（PPL {math.exp(H_FLOOR):.2f}）")
+print(f"参考系：起点 ln V = {LNV:.3f}，终点不可能低于 {H_FLOOR:.3f}（在没见过的数据上）")
+
+##MD
+**怎么读：** 这个玩具世界的 per-token loss 下限约 0.70。一个直觉：一条句子里大部分 token（「加」「等于」「个苹果」和答案 $c$）都是确定的，真正不确定的只有每句开头选哪个模板、$a$、$b$ 是几。
+
+真实 LLM 的熵不可能这样算出来，但道理一样：**loss 不会降到 0**；scaling law 论文里拟合出的「不可约 loss」（irreducible loss）就是它的估计。后面所有图里都会画两条参考线：粉色虚线 $\ln V$（起点），绿色点线 $H_{\text{floor}}$（新数据上的终点下限）。train loss 跌破绿线 = 模型在背训练集，或者你的 loss 算错了 / 标签泄漏了（3i 节）。
+
+---
+## 2 训练日志该记什么
+
+### 2.1 一张清单
+
+| 量 | 怎么算 | 为什么要记 | 出问题时长什么样 |
+|---|---|---|---|
+| train loss（原始） | 每步 `loss.item()` | 最直接的信号 | 太吵，只看它会被噪声骗 |
+| train loss（EMA） | $m_t/(1-\beta^t)$ | 去噪后看趋势 | β 太大时会**滞后**、把 spike 抹平 |
+| val loss | 固定的验证集，`model.eval()` + `no_grad` | 泛化；train 看不出过拟合 | 回升 = 过拟合；比 train 低要想清楚为什么 |
+| lr | 每步实际写进 optimizer 的值 | 很多「怪曲线」是调度器写错了 | 平台、突刺常对应 lr 的拐点 |
+| grad norm | `clip_grad_norm_` 的返回值（clip 前） | spike、发散的**先行指标** | 尖峰、持续上涨、NaN |
+| tokens/s | 有效 token 数 / 墙钟时间 | 吞吐突然掉 = 数据加载或通信出问题 | 和 loss 无关但最常被忽略 |
+| 显存 | `torch.cuda.max_memory_allocated()` | OOM 前的预警 | 缓慢上涨 = 有张量没释放 |
+
+### 2.2 EMA 平滑和它的偏差修正
+
+最常用的平滑：$m_t=\beta m_{t-1}+(1-\beta)\ell_t$。如果 $m_0=0$，前几步的 $m_t$ 会被这个 0 往下拽：$\mathbb E[m_t]=(1-\beta^t)\,\mathbb E[\ell]$。除以 $1-\beta^t$ 就把偏差去掉了（和 Adam 的一阶矩偏差修正是同一个式子，Kingma & Ba, arXiv 1412.6980，Algorithm 1 / §3）：
+
+$$\hat m_t=\frac{m_t}{1-\beta^t}.$$
+
+TensorBoard / wandb 界面上的 smoothing 滑块做的也是这类指数平滑（各家具体实现不同，未逐一核对）。下面是 30 行的日志器，后面所有实验都用它。
+
+##CODE
+class Logger:
+    """记录任意标量；loss 自动算带偏差修正的 EMA。h[name] = [(step, value), ...]"""
+    def __init__(self, beta=0.9):
+        self.h, self.beta, self.m, self.n = {}, beta, 0.0, 0
+    def log(self, step, **kv):
+        if "loss" in kv and math.isfinite(kv["loss"]):
+            self.n += 1
+            self.m = self.beta * self.m + (1 - self.beta) * kv["loss"]        # 有偏的 EMA（m_0 = 0）
+            kv["ema"] = self.m / (1 - self.beta ** self.n)                   # 偏差修正
+        for k, v in kv.items(): self.h.setdefault(k, []).append((step, float(v)))
+    def get(self, k):
+        a = np.array(self.h.get(k, []), dtype=float).reshape(-1, 2)
+        return a[:, 0], a[:, 1]
+    def last(self, k): return self.h[k][-1][1]
+
+def plot_log(lg, title, ylim=(0, 9.6)):
+    """三行面板：loss（原始 + EMA + val + 两条参考线）/ lr / grad norm。"""
+    fig, ax = plt.subplots(3, 1, figsize=(9, 5.6), sharex=True, gridspec_kw=dict(height_ratios=[3, 1, 1]))
+    s, l = lg.get("loss"); se, e = lg.get("ema"); sv, v = lg.get("val")
+    ax[0].plot(s, l, c="#9aa5c4", lw=0.8, label="train（原始）"); ax[0].plot(se, e, c="#1d2bd8", lw=2, label="train（EMA，已修正）")
+    ax[0].plot(sv, v, "o-", c="#d9480f", ms=3.5, lw=1.5, label="val")
+    ax[0].axhline(LNV, c="#b5257f", ls="--", lw=1); ax[0].axhline(H_FLOOR, c="#0b8a64", ls=":", lw=1.5)
+    ax[0].text(s[-1], LNV + 0.15, "ln V", color="#b5257f", ha="right"); ax[0].text(s[-1], H_FLOOR - 0.55, "H_floor", color="#0b8a64", ha="right")
+    ax[0].set_ylim(*ylim); ax[0].set_ylabel("loss"); ax[0].legend(loc="upper right", fontsize=9); ax[0].set_title(title)
+    ax[1].plot(*lg.get("lr"), c="#b7791f"); ax[1].set_ylabel("lr")
+    ax[2].plot(*lg.get("gnorm"), c="#0b8a64", lw=1); ax[2].set_ylabel("grad norm"); ax[2].set_xlabel("step")
+    plt.tight_layout(); plt.show()
+
+_lg = Logger()
+for t in range(1, 4): _lg.log(t, loss=5.0)
+check("常数 loss 的修正后 EMA 仍是常数", _lg.get("ema")[1], np.full(3, 5.0))
+
+##MD
+### 2.3 一个统一的训练函数：每个 bug 都是一个开关
+
+为了让每种曲线都是**真的训练出来的**，下面的 `train()` 就是 MiniMind `train_epoch` 的 CPU 简化版（没有 autocast / DDP / 存盘，梯度累积 = 1），加了几个开关，每个开关对应一个真实会犯的错误或坏超参：
+
+| 开关 | 制造什么 | 现实里怎么犯的 |
+|---|---|---|
+| `lr=` / `warmup=` / `bs=` | 坏超参 | 抄错数量级、warmup_ratio 写成 0.9 |
+| `bug="freeze"` | 只有 embedding（= tie 的 lm_head）可训练 | 冻结骨干做实验后忘了解冻；`requires_grad` 没开 |
+| `bug="zero_grad_late"` | `backward → zero_grad → step` | 把 `zero_grad()` 挪错了位置 |
+| `bug="no_shift"` | 用位置 $t$ 的 logits 预测第 $t$ 个 token | 自己写 loss 时忘了 shift |
+| `inject={step: fn}` | 某一步换成脏 batch | 数据里混进乱码 / 超长重复片段 |
+| `lr_mult=fn` | 某几步 lr 突然乘一个大数 | 调度器 bug、续训时 lr 没恢复 |
+| `shuffle=False` + 排过序的数据 | 每个 epoch 内数据分布在变 | 按长度 / 来源排序后忘了打乱 |
+| `cfg=...dropout=0.3` | 只在训练时生效的正则 | — |
+
+为了 12 次训练能在单线程 CPU 上几分钟跑完，图鉴里用更窄更浅的 MiniMind：`toy_config(hidden_size=64, num_hidden_layers=2)`（约 53 万参数，其中 41 万是 6400×64 的词表 embedding；结构和官方完全一样，$\ln V$ 起点也一样）。默认 batch 8 条、AdamW、峰值 lr 3e-3、官方 `get_lr`（余弦衰减到 0.1×）、梯度裁剪 1.0。
+
+##CODE
+TINY = dict(hidden_size=64, num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2)
+
+@torch.no_grad()
+def evaluate(model, data, bs=64):
+    model.eval(); tot = n = 0
+    for i in range(0, len(data), bs):
+        x, y = collate(data[i:i + bs]); out = model(x, labels=y)
+        k = (y[:, 1:] != -100).sum().item(); tot += out.loss.item() * k; n += k      # 按 token 数加权
+    model.train(); return tot / n
+
+def train(steps=120, lr=3e-3, bs=8, warmup=0.0, data=None, val=None, shuffle=True, clip=1.0, bug=None, cfg=None,
+          lr_mult=None, inject=None, eval_every=10, seed=0, epochs=None, val2=None, opt_name="adamw"):
+    torch.manual_seed(seed); rng = random.Random(seed)
+    data, val = data or train_ids, val or val_ids
+    model = MiniMindForCausalLM(cfg or toy_config(**TINY))
+    if bug == "freeze":                                    # 只留 embedding（tie 的 lm_head）可训练
+        for name, p in model.named_parameters(): p.requires_grad = "embed" in name
+    params = [p for p in model.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.01) if opt_name == "adamw" else torch.optim.SGD(params, lr=lr)
+    lg, spe = Logger(), math.ceil(len(data) / bs)           # spe = 每个 epoch 的步数
+    steps = epochs * spe if epochs else steps
+    order, step, t0, ntok = [], 0, time.time(), 0
+    lg.log(0, val=evaluate(model, val), **({"val2": evaluate(model, val2)} if val2 else {}))
+    W = model.lm_head.weight
+    while step < steps:
+        if not order:                                       # 新 epoch：重新排顺序
+            order = list(range(len(data)))
+            if shuffle: rng.shuffle(order)
+        idx, order = order[:bs], order[bs:]; step += 1
+        x, y = collate([data[i] for i in idx])
+        if inject and step in inject: x, y = inject[step](x, y)               # 脏 batch
+        cur = get_lr(step, steps, lr, warmup) * (lr_mult(step) if lr_mult else 1)
+        for g in opt.param_groups: g["lr"] = cur
+        out = model(x, labels=y); loss = out.loss
+        if bug == "no_shift":                               # BUG：logits[t] 对 labels[t]，没 shift
+            loss = F.cross_entropy(out.logits.view(-1, V), y.view(-1), ignore_index=-100)
+        W0 = W.detach().clone()
+        if bug == "zero_grad_late":                         # BUG：梯度算出来了，step 前又被清零
+            loss.backward(); gn = torch.nn.utils.clip_grad_norm_(params, clip or float("inf")); opt.zero_grad(); opt.step()
+        else:
+            opt.zero_grad(); loss.backward(); gn = torch.nn.utils.clip_grad_norm_(params, clip or float("inf")); opt.step()
+        upd = ((W.detach() - W0).norm() / (W0.norm() + 1e-12)).item()          # 这一步 lm_head 权重的相对变化
+        ntok += (y[:, 1:] != -100).sum().item()
+        lg.log(step, loss=loss.item(), lr=cur, gnorm=gn.item(), upd=upd)
+        if step % eval_every == 0 or step == steps:
+            lg.log(step, val=evaluate(model, val), tok_s=ntok / (time.time() - t0), **({"val2": evaluate(model, val2)} if val2 else {}))
+    lg.spe, lg.secs, lg.steps, lg.model = spe, time.time() - t0, steps, model
+    return lg
+
+RUNS = {}                                                   # 所有实验的日志，第 4 节拼板复用
+t = time.time(); RUNS["normal"] = lg = train()
+print(f"120 步用时 {lg.secs:.1f}s，约 {lg.last('tok_s'):.0f} 有效 token/s（单线程 CPU）")
+print(f"train loss：第 1 步 {lg.get('loss')[1][0]:.3f} → 最后 10 步平均 {lg.get('loss')[1][-10:].mean():.3f}；val：{lg.get('val')[1][0]:.3f} → {lg.last('val'):.3f}")
+plot_log(lg, "正常训练：AdamW，峰值 lr 3e-3，batch 8，余弦衰减，clip 1.0")
+
+##MD
+**怎么读：** 这就是本章的「标准曲线」：第 0 步 val 从 $\ln V$ 出发，前二三十步掉得最快（先学会高频 token 和句式），之后变缓；val 一直紧跟 train；grad norm 第一步最大，之后在 1 上下（裁剪阈值 1.0 附近）；lr 是官方 `get_lr` 的余弦。120 步还远没到 $H_{\text{floor}}$，继续训还会降。
+
+### 2.4 EMA 的两个坑：开头的偏差、β 太大的滞后
+
+##CODE
+s, l = RUNS["normal"].get("loss")
+def ema(xs, beta, debias=True):
+    m, out = 0.0, []
+    for i, v in enumerate(xs, 1):
+        m = beta * m + (1 - beta) * v
+        out.append(m / (1 - beta ** i) if debias else m)
+    return np.array(out)
+fig, ax = plt.subplots(1, 2, figsize=(11, 3.6))
+ax[0].plot(s, l, c="#9aa5c4", lw=0.8, label="原始")
+ax[0].plot(s, ema(l, 0.95, False), c="#d9480f", lw=2, label="EMA β=0.95，不修正（m₀=0）")
+ax[0].plot(s, ema(l, 0.95, True), c="#1d2bd8", lw=2, label="EMA β=0.95，修正 m/(1-βᵗ)")
+ax[0].annotate("没修正：前几步被 m₀=0 往下拽，\n看起来像「loss 先升后降」", (5, ema(l, 0.95, False)[4]), (25, 1.0), arrowprops=dict(arrowstyle="->"))
+ax[0].set_xlim(0, 60); ax[0].set_ylim(0, 9.6); ax[0].set_xlabel("step"); ax[0].set_ylabel("loss"); ax[0].legend(fontsize=9); ax[0].set_title("坑 1：开头的偏差")
+# 坑 2：β 越大越平滑，但越滞后
+ax[1].plot(s, l, c="#9aa5c4", lw=0.8, label="原始")
+for b, c in [(0.9, "#1d2bd8"), (0.99, "#b5257f")]:
+    ax[1].plot(s, ema(l, b), c=c, lw=2, label=f"EMA β={b}（有效窗口约 {1 / (1 - b):.0f} 步）")
+ax[1].set_ylim(0, 9.6); ax[1].set_xlabel("step"); ax[1].legend(fontsize=9); ax[1].set_title("坑 2：β 越大越平滑，也越滞后")
+plt.tight_layout(); plt.show()
+e9, e99 = ema(l, 0.9), ema(l, 0.99)
+print(f"第 30 步：原始 {l[29]:.2f}，EMA β=0.9 {e9[29]:.2f}，β=0.99 {e99[29]:.2f}（滞后：还在报告几十步前的 loss）")
+
+##MD
+**怎么读：** 左图：不修正的 EMA 在前十几步远低于真实 loss（第 1 步只有真实值的 5%），如果你把它画在 TensorBoard 上，会看到一个「loss 从很低升上去再降」的假象。修正后的 EMA 从第 1 步起就和原始值同一量级。右图：β = 0.99 的有效窗口约 100 步，曲线明显比真实 loss 慢半拍，在 loss 快速下降时会**高估**当前 loss，在出现 spike 时会把它抹平、并且很久才「恢复」（3e 节用真实 spike 再看一次）。
+
+**实用建议：** 日志里**同时存原始值**，EMA 只在画图时算；看 spike 一定要看原始值和 grad norm。
+
+---
+## 3 曲线图鉴
+
+每一小节都是同一个格式：**现象**（长什么样）→ **制造**（我们用哪个开关复现）→ **图** → **诊断**（嫌疑按可能性排序）→ **修法** → **面试时怎么说**。所有图里：浅蓝细线 = 原始 train loss，深蓝粗线 = EMA，橙色点线 = val，灰线 = 3a 的正常曲线（参照物），粉色虚线 $\ln V$，绿色点线 $H_{\text{floor}}$。
+
+##CODE
+C = dict(raw="#9aa5c4", ema="#1d2bd8", val="#d9480f", ref="#b0b0b0", lnv="#b5257f", floor="#0b8a64", lr="#b7791f", gn="#0b8a64")
+
+def refs(ax, x1, lnv=True, floor=True):
+    if lnv: ax.axhline(LNV, c=C["lnv"], ls="--", lw=1)
+    if floor: ax.axhline(H_FLOOR, c=C["floor"], ls=":", lw=1.5)
+
+def curve(ax, lg, c=None, label="", raw=True, val=True, lw=2, vlabel=None):
+    s, l = lg.get("loss"); se, e = lg.get("ema"); sv, v = lg.get("val")
+    if raw: ax.plot(s, l, c=C["raw"] if c is None else c, lw=0.7, alpha=0.6)
+    ax.plot(se, e, c=c or C["ema"], lw=lw, label=label or "train（EMA）")
+    if val: ax.plot(sv, v, marker="o", c=C["val"] if c is None else c, ms=3, lw=1.2, alpha=0.9 if c is None else 0.6,
+                    ls="-" if c is None else "--", label=vlabel if vlabel is not None else ("val" if c is None else None))
+
+def ref_curve(ax):
+    se, e = RUNS["normal"].get("ema"); ax.plot(se, e, c=C["ref"], lw=1.5, label="正常（3a）", zorder=0)
+
+print("图鉴配色：EMA 深蓝、原始 train 浅灰蓝、val 橙、ln V 品红虚线、H_floor 绿点线、灰线 = 3a 正常曲线（对照）")
+
+##MD
+### 3.0 先看动画：一个「诊断台」
+
+下面的动画把这一节的 10 种形态放到同一个「诊断台」上：上面大框逐步画出 loss 曲线（train 原始 + EMA + val），下面同步画 grad norm 和 lr，右侧给出「形态 → 诊断 → 下一步查什么」。动画里的曲线是在浏览器里**真实训练**一个极小的语言模型（24 个 token 的 bigram 模型，embedding 16 维 + 输出层，默认用 Adam）算出来的，每种形态用和本节相同的 bug / 坏超参制造，所以数值和本节的 MiniMind 实验不同，但形状一致。
+
+操作：点 ▶ 自动播放；← → 键或两侧按钮翻页；拖动进度条跳到任意一步；点击步骤列表里的标题可以直接跳转。
+
+##CODE tags=anim:curves
+show_anim("curves", height=800)
+
+##MD
+### 3a 正常：快速下降 → 变缓，val 紧跟 train
+
+2.3 节那条就是。把横轴换成对数，看得更清楚：
+
+##CODE
+lg = RUNS["normal"]
+fig, ax = plt.subplots(1, 2, figsize=(11, 3.6))
+curve(ax[0], lg); refs(ax[0], lg.steps)
+ax[0].annotate("① 前 ~20 步：从 ln V 快速下降\n（学会高频 token、句式）", (12, lg.get("ema")[1][11]), (35, 7.0), arrowprops=dict(arrowstyle="->"))
+ax[0].annotate("② 之后变缓：慢慢学 a+b 的答案", (90, lg.get("ema")[1][89]), (55, 4.2), arrowprops=dict(arrowstyle="->"))
+ax[0].set_ylim(0, 9.6); ax[0].set_xlabel("step"); ax[0].set_ylabel("loss"); ax[0].legend(fontsize=9); ax[0].set_title("线性横轴")
+curve(ax[1], lg); refs(ax[1], lg.steps); ax[1].set_xscale("log"); ax[1].set_ylim(0, 9.6); ax[1].set_xlabel("step（对数轴）"); ax[1].set_title("对数横轴：后半段近似一条斜线")
+plt.tight_layout(); plt.show()
+sv, v = lg.get("val"); s, l = lg.get("loss")
+print("val 每 10 步:", np.round(v, 2))
+print(f"最后 20 步 train 原始均值 {l[-20:].mean():.3f}，val {v[-1]:.3f}：差 {v[-1] - l[-20:].mean():+.3f}（没有过拟合）")
+
+##MD
+**健康曲线的四个特征：** ① 起点 ≈ $\ln V$；② 前期下降最快，之后变缓（对数横轴上像一条斜线，这是 scaling law 里 loss 随步数 / 数据量呈幂律下降的样子）；③ val 和 train 贴在一起，或者 val 略高；④ grad norm 前几步最大、之后稳定，没有尖峰。
+
+**面试时怎么说：** 「正常的预训练曲线是先陡后缓、对数横轴上近似直线；train 和 val 差距小。判断还要不要继续训，看 val 的斜率而不是 train。」
+
+### 3b 下降太慢 / 平台：lr 太小、warmup 太长、参数被冻结
+
+**现象：** 曲线也在降，但比预期慢得多；或者很快停在一个比预期高的平台上不动了。
+
+**制造：** 三个开关各跑一次：(1) 峰值 lr 从 3e-3 改成 3e-5；(2) `warmup=0.9`（90% 的步数在 warmup）；(3) `bug="freeze"`：只有 embedding（tie 的 lm_head）可训练，Transformer 层全被冻结。
+
+##CODE
+RUNS["lr_small"] = train(lr=3e-5)
+RUNS["warmup"] = train(warmup=0.9)
+RUNS["freeze"] = train(bug="freeze")
+fig, ax = plt.subplots(1, 2, figsize=(11, 3.8), gridspec_kw=dict(width_ratios=[2.2, 1]))
+ref_curve(ax[0])
+for k, c, name in [("lr_small", "#b5257f", "lr 3e-5（小 100 倍）"), ("warmup", "#b7791f", "warmup_ratio = 0.9"), ("freeze", "#0b8a64", "冻结了 Transformer 层")]:
+    curve(ax[0], RUNS[k], c=c, label=name, raw=False)
+refs(ax[0], 120); ax[0].set_ylim(0, 9.6); ax[0].set_xlabel("step"); ax[0].set_ylabel("loss（实线 train EMA，虚线 val）"); ax[0].legend(fontsize=9); ax[0].set_title("三种「降得慢」")
+ax[0].annotate(f"冻结：停在 {RUNS['freeze'].last('val'):.2f} 的平台\n（只剩一个 bigram 模型）", (115, RUNS["freeze"].last("val")), (62, 4.6), arrowprops=dict(arrowstyle="->", color="#0b8a64"), color="#0b8a64")
+for k, c in [("normal", C["ref"]), ("lr_small", "#b5257f"), ("warmup", "#b7791f")]:
+    ax[1].plot(*RUNS[k].get("lr"), c=c, lw=2)
+ax[1].set_yscale("log"); ax[1].set_xlabel("step"); ax[1].set_title("实际 lr（对数轴）")
+plt.tight_layout(); plt.show()
+for k in ["normal", "lr_small", "warmup", "freeze"]:
+    print(f"{k:9s} val 第 30 步 {RUNS[k].get('val')[1][3]:.3f}，第 120 步 {RUNS[k].last('val'):.3f}；grad norm 中位数 {np.median(RUNS[k].get('gnorm')[1]):.2f}")
+
+##MD
+**怎么读：**
+
+- **lr 太小**（粉）：曲线是一条缓慢的斜坡，120 步 val 只从 8.78 降到 8.4 左右。grad norm 中位数约 2.1，比正常的约 1.4 还大：梯度一直很大，但每一步只走一小步，模型一直待在「高 loss、大梯度」的区域。**「grad norm 大但 loss 降得慢」是 lr 太小的典型信号。**
+- **warmup 太长**（金）：前半段几乎和 lr 太小一样（看右图，前 100 步 lr 都还在爬坡），lr 到了之后才开始快速下降。这个玩具上最后反而追上了正常曲线：前期 lr 小，后期 lr 大，相当于换了一个调度器。真实训练里 warmup 太长的代价是白白浪费前面的算力；LLM 预训练常见的 warmup 只占总步数的很小一部分（例如 OPT-175B 是 2000 步线性 warmup，OPT 论文 §2.2）。
+- **参数被冻结**（绿）：前期下降速度和正常差不多（embedding 本身能学很多），但很快停在一个明显更高的平台。只有 embedding / lm_head 可训练时，最后一层 RMSNorm 的输入几乎只由当前 token 的 embedding 决定，模型退化成「看当前 token 猜下一个」的 bigram，学不会 $a+b$ 的答案，所以卡在 bigram 能达到的水平。
+
+**诊断顺序：** ① 打印 optimizer 里实际的 lr（不是 config 里的 lr，调度器 / 续训都可能改它）；② `sum(p.numel() for p in model.parameters() if p.requires_grad)` 和你预期的一样吗？③ grad norm 是大还是小：大 → lr 小；接近 0 → 梯度没回传（看 3j）。
+
+**面试时怎么说：** 「loss 降得慢，我先看 lr 曲线和可训练参数量，再看 grad norm：grad norm 大、loss 降得慢通常是 lr 太小；停在一个高平台上要查是不是有模块被冻结或者被 detach 了。」
+
+### 3c 不降反升 / 直接 NaN：lr 太大
+
+**现象：** 前几步就往上冲，冲到远高于 $\ln V$；或者某一步之后打印出 `nan`，之后全是 `nan`。
+
+**制造：** (1) AdamW、峰值 lr = 1.0（大 300 倍）、不裁剪梯度；(2) SGD、lr = 3.0、不裁剪：SGD 的步长直接正比于梯度，没有 Adam 的归一化，更容易一路爆到 inf / NaN。
+
+##CODE
+RUNS["lr_big"] = train(steps=60, lr=1.0, clip=None)
+RUNS["sgd_nan"] = train(steps=30, lr=3.0, clip=None, opt_name="sgd")
+fig, ax = plt.subplots(1, 2, figsize=(11, 3.8))
+for k, c, name in [("lr_big", "#d9480f", "AdamW lr = 1.0，不 clip"), ("sgd_nan", "#b5257f", "SGD lr = 3.0，不 clip")]:
+    s, l = RUNS[k].get("loss"); ax[0].plot(s, np.where(np.isfinite(l), l, np.nan), "-", c=c, lw=2, label=name)
+    sg, g = RUNS[k].get("gnorm"); ax[1].plot(sg, np.where(np.isfinite(g), g, np.nan), c=c, lw=2, label=name)
+s, l = RUNS["sgd_nan"].get("loss"); first_nan = int(s[~np.isfinite(l)][0])
+last_ok = l[np.isfinite(l)][-1]
+ax[0].plot([first_nan], [last_ok], "x", c="#b5257f", ms=14, mew=3); ax[0].annotate(f"第 {first_nan} 步起 loss = NaN", (first_nan, last_ok), (first_nan + 4, last_ok * 30), arrowprops=dict(arrowstyle="->", color="#b5257f"), color="#b5257f")
+ax[0].axhline(LNV, c=C["lnv"], ls="--", lw=1); ax[0].text(58, LNV * 1.3, "ln V", color=C["lnv"], ha="right")
+ax[0].set_yscale("log"); ax[0].set_xlabel("step"); ax[0].set_ylabel("train loss（对数轴）"); ax[0].legend(fontsize=9); ax[0].set_title("loss：冲到 ln V 之上，或者直接 NaN")
+ax[1].set_yscale("log"); ax[1].set_xlabel("step"); ax[1].set_ylabel("grad norm（对数轴）"); ax[1].legend(fontsize=9); ax[1].set_title("grad norm 先于 loss 爆炸")
+plt.tight_layout(); plt.show()
+s, l = RUNS["lr_big"].get("loss"); print(f"AdamW lr=1.0：最高 loss {l.max():.1f}（第 {int(s[l.argmax()])} 步），第 60 步 {l[-1]:.2f}")
+s, l = RUNS["sgd_nan"].get("loss"); _, g = RUNS["sgd_nan"].get("gnorm")
+print("SGD lr=3：loss 前 20 步", np.round(l[:20], 1)); print("            grad norm", np.array2string(g[:20], precision=1, max_line_width=150))
+
+##MD
+**怎么读：** AdamW lr = 1.0 的 loss 几步之内冲到 100 以上（比「均匀乱猜」的 8.76 还高 10 倍：模型在非常自信地猜错），grad norm 同步到几十；之后 Adam 的二阶矩跟上来、余弦调度把 lr 降下去，loss 才慢慢回落，但 60 步时还远不如正常曲线。SGD 那条更典型：grad norm 先暴涨（第 10 步已经 $10^{15}$），loss 跟着到 $10^{11}$，然后变成 NaN，**之后永远是 NaN**：一次 NaN 写进权重就回不来了。
+
+**诊断：** ① 第一次出现异常的是哪一步、哪个量先异常（grad norm 通常先于 loss）；② 这一步的 lr 是多少（是不是 warmup 刚结束、峰值 lr 抄错了数量级）；③ 有没有梯度裁剪；④ 混合精度下还要查 loss scale、是不是 fp16 溢出——这些是第 9 章的内容。
+
+**修法：** 降 lr（通常降到 1/3～1/10 再试）、加 / 延长 warmup、开梯度裁剪；NaN 出现后要从**出现前**的 checkpoint 恢复，不要从 NaN 之后的状态继续。
+
+**面试时怎么说：** 「loss 上升到 ln V 以上说明更新方向已经没意义了，第一嫌疑是 lr 太大；NaN 我会先定位第一次出现的 step，看那一步的 grad norm 和 lr，再按第 9 章的流程查 fp16 溢出、除零、log(0)。」
+
+### 3d 剧烈震荡：lr 偏大 + batch 太小
+
+**现象：** train loss 上下乱跳，EMA 也降不下去；val 降得慢、甚至时升时降。
+
+**制造：** batch 1 条、lr = 3e-2 并且**不衰减**（用 `lr_mult` 抵消余弦，保持常数），每 5 步测一次 val。
+
+##CODE
+const_lr = lambda s, S=120: 1 / get_lr(s, S, 1.0)            # 乘上它，get_lr 的余弦就被抵消成常数
+RUNS["osc"] = train(bs=1, lr=3e-2, lr_mult=const_lr, eval_every=5)
+fig, ax = plt.subplots(1, 2, figsize=(11, 3.8), gridspec_kw=dict(width_ratios=[2.2, 1]))
+ref_curve(ax[0]); curve(ax[0], RUNS["osc"], label="batch 1，lr 3e-2 常数（EMA）"); refs(ax[0], 120)
+ax[0].set_ylim(0, 9.6); ax[0].set_xlabel("step"); ax[0].set_ylabel("loss"); ax[0].legend(fontsize=9); ax[0].set_title("震荡：原始 loss 乱跳，val 时升时降")
+sv, v = RUNS["osc"].get("val"); up = [i for i in range(1, len(v)) if v[i] > v[i - 1] + 0.02]
+ax[0].plot(sv[up], v[up], "^", c="#b5257f", ms=7, label="val 比上一次高")
+ax[0].legend(fontsize=9)
+def resid(l, w=9):                                         # 原始 loss 减去 9 步滑动中位数：去掉趋势，只留「抖」
+    return np.array([l[i] - np.median(l[max(0, i - w // 2):i + w // 2 + 1]) for i in range(len(l))])
+for k, c, name in [("normal", C["ref"], "正常 batch 8"), ("osc", C["ema"], "batch 1")]:
+    ax[1].hist(resid(RUNS[k].get("loss")[1])[40:], bins=25, color=c, alpha=0.7, label=name, density=True)
+ax[1].set_xlabel("原始 loss − 滑动中位数（第 40 步后）"); ax[1].set_title("去掉趋势后的抖动"); ax[1].legend(fontsize=9)
+plt.tight_layout(); plt.show()
+r1, r0 = resid(RUNS["osc"].get("loss")[1])[40:], resid(RUNS["normal"].get("loss")[1])[40:]
+print(f"第 40 步后，去掉趋势的抖动标准差：batch 1 = {r1.std():.2f}，正常 batch 8 = {r0.std():.2f}")
+print(f"val 共 {len(v) - 1} 次评估，其中 {len(up)} 次比上一次高；最终 val {v[-1]:.2f}（正常 {RUNS['normal'].last('val'):.2f}）")
+
+##MD
+**怎么读：** 要分清两种「抖」：
+
+1. **train 原始 loss 的抖动**主要是**采样噪声**：batch 只有 1 条，每一步的 loss 就是那一条句子的 loss，句子之间本来就差很多。去掉趋势之后，batch 1 的抖动标准差约是 batch 8 的 2.7 倍（右图，$\sqrt 8\approx 2.8$：平均 $B$ 条样本，噪声的标准差缩小 $\sqrt B$ 倍）。这种抖动本身不说明训练有问题，增大 batch 或看 EMA 就行。
+2. **val 的抖动**才说明**参数在来回跳**：val 是固定的 128 条，模型不变它就不变。这里 24 次评估里有 4 次比上一次高（三角），最终 val 2.67，比正常曲线的 1.23 高一大截：lr 偏大让参数在谷底附近反复越过去，下不到底。
+
+**修法：** 增大 batch（或梯度累积）、降 lr、让 lr 衰减；如果只有 train 抖、val 平稳下降，那就不用管。
+
+**面试时怎么说：** 「我会先看 val 是否也在抖：只有 train 抖是 batch 小带来的噪声；val 也抖是 lr 相对 batch 偏大，增大 batch 或降 lr、加衰减。」
+
+### 3e loss spike：突然的尖峰，恢复或不恢复
+
+**现象：** 平稳下降中某一步突然冲上去。有的几步内就回到原来的位置（「恢复」），有的冲上去之后回不到原来的水平，相当于前面的训练白做了一部分。
+
+**制造：** 两种成因各一次。(1) **脏数据**：第 60、61 步把 batch 换成随机 token（模拟数据里混进的乱码），梯度裁剪照常开着；(2) **lr 突增**：第 60～62 步 lr 乘以 100（模拟调度器 bug / 续训时 lr 没恢复），并且没有梯度裁剪。
+
+##CODE
+gen_bad = torch.Generator().manual_seed(7)
+def garbage(x, y):
+    xx = torch.randint(3, V, (8, 40), generator=gen_bad); return xx, xx.clone()        # 8 条 40 个随机 token
+RUNS["spike_data"] = train(inject={60: garbage, 61: garbage})
+RUNS["spike_lr"] = train(clip=None, lr_mult=lambda s: 100 if 60 <= s < 63 else 1)
+fig, ax = plt.subplots(2, 2, figsize=(11, 5.2), sharex=True, gridspec_kw=dict(height_ratios=[2.2, 1]))
+for j, (k, title) in enumerate([("spike_data", "(1) 脏 batch（clip 开着）：尖峰后立刻恢复"), ("spike_lr", "(2) lr ×100 三步（不 clip）：冲上去回不来")]):
+    ref_curve(ax[0, j]); curve(ax[0, j], RUNS[k]); refs(ax[0, j], 120)
+    ax[0, j].axvspan(59.5, 62.5 if j else 61.5, color="#b5257f", alpha=0.12); ax[0, j].set_ylim(0, 11); ax[0, j].set_title(title, fontsize=11); ax[0, j].legend(fontsize=8, loc="upper right")
+    ax[1, j].plot(*RUNS["normal"].get("gnorm"), c=C["ref"], lw=1); ax[1, j].plot(*RUNS[k].get("gnorm"), c=C["gn"], lw=1.5)
+    ax[1, j].axvspan(59.5, 62.5 if j else 61.5, color="#b5257f", alpha=0.12); ax[1, j].set_ylabel("grad norm"); ax[1, j].set_xlabel("step")
+plt.tight_layout(); plt.show()
+for k in ["spike_data", "spike_lr"]:
+    s, l = RUNS[k].get("loss"); _, g = RUNS[k].get("gnorm"); _, e = RUNS[k].get("ema")
+    print(f"{k:10s} 第 57～70 步 loss {np.round(l[56:70], 2)}")
+    print(f"{'':10s}           grad norm {np.round(g[56:70], 1)}")
+    print(f"{'':10s} EMA(β=0.9) 最高只到 {e[56:70].max():.2f}；最终 val {RUNS[k].last('val'):.3f}（正常 {RUNS['normal'].last('val'):.3f}）")
+
+##MD
+**怎么读：**
+
+- **脏 batch**：第 60、61 步的 loss 冲到 ≈ 8.9（随机 token 本来就不可预测，loss ≈ $\ln V$），grad norm 在第 61 步冲到 18，是平时的 10 倍以上。因为梯度被裁剪到 1.0，这两步对参数的破坏很有限，第 62 步 loss 就回到 1.9 附近，最终 val 和正常曲线几乎一样。**loss 尖峰和 grad norm 尖峰同时出现、且只持续一两步 → 先查那几个 batch 的数据。**
+- **lr 突增**：lr 放大的三步里 grad norm 冲到 13 以上，loss 从 1.6 跳到 7～10，之后 lr 恢复了，loss 却在 6～9 之间徘徊、回不去，最终 val 比正常高 3 以上：这三步把参数推到了很远的地方，相当于把模型「打回」了训练早期。**尖峰之后回不到原来的水平 → 参数状态被破坏了，要回滚。**
+- 注意 EMA：脏 batch 的两步 spike 在 β=0.9 的 EMA 上只剩一个小鼓包。只看平滑曲线会漏掉它。
+
+**真实大模型里的 spike：**
+
+- **PaLM**（arXiv 2204.02311，§5.1 Training Instability）：最大的 540B 模型训练中尽管开了梯度裁剪，仍出现了大约 20 次 loss spike，小模型上没有。处理办法：从 spike 开始前大约 100 步的 checkpoint 重启，并**跳过大约 200～500 个 batch**（覆盖 spike 前和 spike 期间见过的数据）。他们还发现把同一段数据从更早的 checkpoint 重新跑一遍并不会 spike，结论是 spike 来自「特定数据 batch × 特定参数状态」的组合，而不是数据本身坏了。
+- **OPT-175B**（arXiv 2205.01068，§2.5 Training Processes）：遇到 loss 发散时，**降低 lr 并从更早的 checkpoint 重启**；发散和动态 loss scaler 掉到 0、最后一层激活范数暴涨相关，于是选 loss scaler 还「健康」（≥ 1.0）的 checkpoint 重启；中途把梯度裁剪阈值从 1.0 降到 0.3 也有帮助。论文还公开了训练日志（logbook）。
+- Molybog 等（arXiv 2304.09871，*A Theory on Adam Instability in Large-Scale Machine Learning*）认为这类发散来自 Adam 本身：更新向量可能变得很大、且和下降方向几乎无关，在大 batch、深模型上更容易发生。
+
+**修法（按代价从低到高）：** ① 先看那一步的数据（脏数据就清洗 / 跳过）；② 降 lr、加强梯度裁剪；③ 回滚到 spike 前的 checkpoint 并跳过附近的数据（PaLM 的做法）；④ 结构层面的稳定化（QK-Norm、z-loss 等，见第 9 章）。
+
+**面试时怎么说：** 「看到 spike 我先把 loss 和 grad norm 对齐看：同时尖峰、一两步就恢复，多半是脏 batch，查数据；尖峰后回不到原水平，说明参数被破坏了，回滚到 spike 前的 checkpoint，降 lr 或者跳过那段数据。PaLM 就是回滚约 100 步、跳过 200～500 个 batch。」
+
+### 3f 过拟合：train 继续降，val 回升
+
+**现象：** train loss 一路降，val 先降后升；两者的差距越来越大。
+
+**制造：** 训练集只取 32 条，跑 50 个 epoch（每个 epoch 4 步，共 200 步）。再加一个对照：把这 32 条训练样本本身当成「验证集」（`val2`），模拟**验证集泄漏**进了训练集。
+
+##CODE
+small = train_ids[:32]
+RUNS["overfit"] = lg = train(data=small, epochs=50, val2=small, eval_every=8)
+sv, v = lg.get("val"); _, v2 = lg.get("val2"); best = int(np.argmin(v))
+fig, ax = plt.subplots(figsize=(9.5, 4))
+curve(ax, lg, vlabel="val（新数据）"); ax.plot(sv, v2, "s--", c="#b5257f", ms=3, lw=1.2, label="「val」= 训练集里的 32 条（泄漏）")
+refs(ax, lg.steps); ax.axvline(sv[best], c="gray", ls="--", lw=1)
+ax.annotate(f"最佳 checkpoint / 早停点\nstep {int(sv[best])}，val {v[best]:.2f}", (sv[best], v[best]), (sv[best] + 15, 4.5), arrowprops=dict(arrowstyle="->"))
+ax.annotate(f"val 回升到 {v[-1]:.2f}", (sv[-1], v[-1]), (sv[-1] - 50, v[-1] + 1.6), arrowprops=dict(arrowstyle="->", color=C["val"]), color=C["val"])
+ax.annotate(f"train 跌破 H_floor（{H_FLOOR:.2f}）：在背这 32 条", (sv[-1], lg.get("ema")[1][-1]), (sv[-1] - 120, 0.25), arrowprops=dict(arrowstyle="->", color=C["ema"]), color=C["ema"])
+ax.set_ylim(0, 9.6); ax.set_xlabel(f"step（每 epoch {lg.spe} 步）"); ax.set_ylabel("loss"); ax.legend(fontsize=9, loc="upper right"); ax.set_title("过拟合：32 条数据 × 50 个 epoch")
+plt.tight_layout(); plt.show()
+print(f"val 最低 {v[best]:.3f} @ step {int(sv[best])}（第 {int(sv[best]) // lg.spe} 个 epoch），最终 {v[-1]:.3f}；泄漏的「val」最终 {v2[-1]:.3f}；train EMA 最终 {lg.get('ema')[1][-1]:.3f}")
+
+##MD
+**怎么读：** 新数据上的 val 在第 80 步附近见底，之后一路回升；train 继续下降并跌破了 $H_{\text{floor}}$：模型已经不是在学「加法句子的分布」，而是在背这 32 条具体的句子。粉色那条「泄漏的 val」和 train 一起往下走，**完全看不出过拟合**：如果你的验证集混进了训练数据，过拟合曲线就会伪装成正常曲线（3g 节还会再提）。
+
+**修法：** 更多数据 / 去重；早停（保存 val 最低的 checkpoint，练习 3 会写一个）；加正则（weight decay、dropout）；减少 epoch 数。LLM 预训练通常数据只过 1～2 遍，过拟合主要出现在 SFT / LoRA 这种小数据多 epoch 的阶段（`minimind-tutorial` 第 3、4 章的 epoch 数比预训练多）。
+
+**面试时怎么说：** 「train 降 val 升就是过拟合，我取 val 最低点的 checkpoint；如果 val 和 train 一样一路降、但下游指标不涨，我会怀疑 val 和 train 有重叠，先做去重检查。」
+
+### 3g val 比 train 还低
+
+**现象：** 整个训练过程 val loss 都在 train loss 下面。新手的第一反应是「数据泄漏了」，但其实有好几个无害的原因。
+
+**制造：** dropout = 0.3，训练集取 400 条，跑 3 个 epoch（每 epoch 50 步），每个 epoch 结束测一次 val，同时按常见写法把 train loss 记成「这个 epoch 的平均」。
+
+##CODE
+RUNS["dropout"] = lg = train(cfg=toy_config(**TINY, dropout=0.3), data=train_ids[:400], epochs=3, eval_every=50)
+s, l = lg.get("loss"); sv, v = lg.get("val"); spe = lg.spe
+ep_avg = [l[i * spe:(i + 1) * spe].mean() for i in range(3)]
+tr_eval = evaluate(lg.model, train_ids[:400])         # 同一个模型，eval 模式（关掉 dropout）测训练集
+fig, ax = plt.subplots(figsize=(9.5, 4))
+curve(ax, lg, label="train（EMA，dropout 开着）")
+ax.step([0, spe, 2 * spe, 3 * spe], [ep_avg[0]] + ep_avg, where="pre", c="#b7791f", lw=2.5, label="train：每个 epoch 的平均（常见日志写法）")
+for i in range(3): ax.text((i + 0.5) * spe, ep_avg[i] + 0.25, f"epoch {i + 1} 平均\n{ep_avg[i]:.2f}", ha="center", color="#b7791f", fontsize=9)
+for i in range(1, 4): ax.annotate(f"{v[i]:.2f}", (sv[i], v[i]), (sv[i] - 12, v[i] - 0.9), color=C["val"], fontsize=10)
+refs(ax, lg.steps); ax.set_ylim(0, 9.6); ax.set_xlabel("step"); ax.set_ylabel("loss"); ax.legend(fontsize=9); ax.set_title("val 比 train 低：dropout + epoch 平均 vs epoch 末")
+plt.tight_layout(); plt.show()
+for i in range(3): print(f"epoch {i + 1}: train（epoch 平均）{ep_avg[i]:.3f}   val（epoch 末）{v[i + 1]:.3f}   差 {v[i + 1] - ep_avg[i]:+.3f}")
+print(f"最后 10 步原始 train 均值 {l[-10:].mean():.3f}（dropout 开着） vs 最终 val {v[-1]:.3f}（eval 模式）")
+print(f"诊断：同一个模型在 eval 模式下测这 400 条训练数据 = {tr_eval:.3f}，val = {v[-1]:.3f} → 差 {v[-1] - tr_eval:+.3f}（没有泄漏时 val 应 ≥ 它）")
+
+##MD
+**怎么读：** 三个 epoch 里 val 都比 train 低。这里叠加了两个**无害**的原因：
+
+1. **dropout / 正则只在训练时生效。** train loss 是在 dropout = 0.3 的「残缺网络」上算的，val 用 `model.eval()` 关掉了 dropout，同一组参数在 eval 模式下表现更好。打印的诊断行：同一个模型用 eval 模式在训练集上测是 1.32，比 dropout 开着时最后 10 步的 1.38 低：这 0.06 就是 dropout 造成的差距（这个玩具上不大）。
+2. **train 是整个 epoch 的平均，val 是 epoch 末测的。** 第 1 个 epoch 的平均（4.39）包含了从 8.78 往下掉的那一段，自然比 epoch 末的模型（val 2.70）差得多；越往后 loss 变化越慢，这个差距从 1.7 缩到 0.15。这是这张图里 val < train 的主要原因。
+
+还有一个**有害**的原因：**验证集泄漏**（val 里混进了训练数据，3f 的粉色曲线）。区分方法就是上面那行诊断：关掉 dropout、用当前模型在一小部分训练数据上重新测一次 train loss，再和 val 比。这里 val（1.38）≥ eval 模式的 train（1.32），正常；如果 val 还是明显更低，去查 train/val 有没有重叠（按文本哈希去重）。
+
+**面试时怎么说：** 「val 比 train 低首先想到三点：dropout 等正则只在训练时开；train loss 是整个 epoch 的平均而 val 是 epoch 末算的；最后才是数据泄漏。验证方法是在 eval 模式下用同一个模型测训练集 loss。」
+
+### 3h 每个 epoch 开头 loss 跳一下：锯齿
+
+**现象：** 曲线以 epoch 为周期重复同一个形状，每个 epoch 一开头 loss 跳上去。
+
+**制造：** 造一个 320 条的数据集，由**两个数据源按顺序拼接**：前 160 条（来源 A）全是符号式「a+b=c」，后 160 条（来源 B）全是「如果有 a 个苹果，又拿来 b 个，一共是 c 个。」；然后 `shuffle=False` 跑 4 个 epoch（每 epoch 40 步）。对照组：同样的数据，打乱。这就是「多个数据源按文件顺序拼起来、忘了 shuffle」。
+
+##CODE
+rs = random.Random(5)
+sorted_ids = [enc(gen_text(rs, tmpl=1 if k < 160 else 2)) for k in range(320)]       # 前一半来源 A，后一半来源 B
+RUNS["sawtooth"] = train(data=sorted_ids, epochs=4, shuffle=False, eval_every=20)
+RUNS["sawtooth_fix"] = train(data=sorted_ids, epochs=4, shuffle=True, eval_every=20)
+lg = RUNS["sawtooth"]; spe = lg.spe; half = spe // 2
+fig, ax = plt.subplots(figsize=(10.5, 4))
+s, l = lg.get("loss"); ax.plot(s, l, c="#d9480f", lw=1.3, label="不 shuffle（原始 train loss）")
+s2, l2 = RUNS["sawtooth_fix"].get("loss"); ax.plot(s2, l2, c=C["ema"], lw=1, alpha=0.75, label="shuffle 之后（原始 train loss）")
+for e in range(4):
+    for k, (nm, col) in enumerate([("来源 A：a+b=c", "#1d2bd8"), ("来源 B：如果有…苹果", "#0b8a64")]):
+        a0 = e * spe + k * half + 0.5
+        ax.axvspan(a0, a0 + half, color=col, alpha=0.07)
+        if e == 0: ax.text(a0 + half / 2, 9.15, nm, ha="center", fontsize=8.5, color=col)
+    ax.axvline(e * spe + 0.5, c="k", lw=1.2, ls="--"); ax.text(e * spe + 1.5, 0.3, f"epoch {e + 1}", fontsize=9)
+for e in (2, 3):
+    ax.annotate("epoch 开头跳上去", (e * spe + 1, l[e * spe]), (e * spe + 6, l[e * spe] + 2.2), arrowprops=dict(arrowstyle="->"), fontsize=9)
+refs(ax, lg.steps); ax.set_ylim(0, 9.8); ax.set_xlabel("step（色带 = 这几步的 batch 来自哪个数据源）"); ax.set_ylabel("loss"); ax.legend(fontsize=9, loc="center right")
+ax.set_title("锯齿：两个数据源按顺序拼接又不 shuffle，曲线每个 epoch 重复同一个形状")
+plt.tight_layout(); plt.show()
+A_end = [l[e * spe + half - 1] for e in range(4)]; A_start = [l[e * spe] for e in range(4)]
+B_end = [l[(e + 1) * spe - 1] for e in range(4)]; B_start = [l[e * spe + half] for e in range(4)]
+for e in range(4):
+    print(f"epoch {e + 1}: 来源 A 段 第 1 步 {A_start[e]:.2f} → 段末 {A_end[e]:.2f}；切到来源 B 的第 1 步 {B_start[e]:.2f} → 段末 {B_end[e]:.2f}")
+print(f"最终 val：不 shuffle {lg.last('val'):.3f}，shuffle {RUNS['sawtooth_fix'].last('val'):.3f}")
+
+##MD
+**怎么读：** 不 shuffle 时，每个 epoch 里曲线走同一条路：来源 A 的段里 loss 降下来，一切到来源 B 就跳上去（模型刚被 A「带偏」），在 B 段内再降下来；下一个 epoch 开头切回 A，又跳一次（第 3、4 个 epoch 开头从上个 epoch 末的 2.7、2.3 跳到 4.5、3.5；第 2 个 epoch 开头不明显，因为第 1 个 epoch 末来源 B 本身还没学好）。打印的每一行形状都一样：「段首高、段末低」，这就是以 epoch 为周期的锯齿。最终 val 也更差（4.63 vs 打乱后的 4.04）：模型一直在「学新来源、忘旧来源」之间来回（灾难性遗忘的迷你版）。打乱之后锯齿消失。（两条 val 的绝对值都偏高，是因为验证集用的是 5 个模板的混合，而这里只训练了其中 2 个；要比的是两者的差。）
+
+真实训练里的锯齿还有几个来源：数据按长度分桶后桶的顺序固定；多个数据源按文件顺序拼接；`DistributedSampler` 忘了每个 epoch 调 `sampler.set_epoch(epoch)`（每个 epoch 的顺序都一样；第 10 章细讲）；以及多 epoch 训练时模型在第二遍看到同样数据时 loss 突然下降（「记住了」），也会在 epoch 边界出现一个台阶。
+
+**面试时怎么说：** 「loss 的周期和 epoch 对齐，先查数据有没有 shuffle、DistributedSampler 有没有 set_epoch、数据是不是按某种顺序拼的；周期如果不对齐 epoch，就找周期和什么对齐，比如梯度累积步数、数据文件的边界。」
+
+### 3i loss 降得「太好」：标签泄漏
+
+**现象：** loss 很快降到接近 0，远低于 $H_{\text{floor}}$。生成的时候却是一堆乱码。
+
+**制造：** `bug="no_shift"`：自己写 loss 时忘了把 logits 和 labels 错开一位，用位置 $t$ 的输出去预测位置 $t$ 自己的 token。因果注意力允许位置 $t$ 看到 token $t$，所以模型只要学会「抄输入」就能把 loss 降到 0。第 10 章会系统地讲这类 bug，这里只看曲线长什么样。
+
+##CODE
+RUNS["leak"] = lg = train(bug="no_shift")
+fig, ax = plt.subplots(figsize=(9.5, 4))
+ref_curve(ax); curve(ax, lg, label="train（EMA，loss 没 shift）", vlabel="val（正确 shift 的 loss）"); refs(ax, 120)
+ax.fill_between([0, 120], 0, H_FLOOR, color="#d9480f", alpha=0.08); ax.text(4, H_FLOOR / 2 - 0.15, "低于 H_floor 的区域：在新数据上不可能到达", color="#d9480f", fontsize=9)
+ax.set_ylim(0, 11.5); ax.set_xlabel("step"); ax.set_ylabel("loss"); ax.legend(fontsize=9, loc="upper right"); ax.set_title("标签泄漏：train → 0，同一个模型的「正确」val 先降后升，回到 ln V 附近")
+plt.tight_layout(); plt.show()
+print(f"train 最后 10 步 {lg.get('loss')[1][-10:].mean():.4f}（H_floor = {H_FLOOR:.3f}）")
+print("正确 shift 的 val 每 10 步:", np.round(lg.get("val")[1], 2))
+
+##MD
+**怎么读：** 带 bug 的 train loss 几十步内就降到 0.0x，**远远跌破 $H_{\text{floor}}$**。这在一个有真实不确定性的数据上不可能做到（3f 里背 32 条数据，200 步也才到 0.35 附近），所以「loss 低于理论下限」本身就是报警信号。用正确的方式（shift 一位）在 val 上测同一个模型：前 30 步 val 降到 5.5 左右（模型一开始顺带学到了一点「下一个 token」的规律），之后模型越来越依赖「抄当前 token」，val 一路回升到 8.1，几乎回到 $\ln V$：它学会的是「输出和输入一样的 token」，对预测下一个 token 没用。
+
+常见的标签泄漏：labels 没 shift / shift 了两次；attention mask 不是因果的（训练时能看到未来）；SFT 里把答案也放进了 prompt；packing 时样本之间的 mask 写错。
+
+**面试时怎么说：** 「loss 降得太快太低，尤其低于数据熵，我第一反应是标签泄漏：查 labels 和 logits 的对齐、因果 mask；最直接的验证是拿模型去 generate，看输出是不是乱的。」
+
+### 3j loss 卡在 ln V 不动：梯度根本没到参数
+
+**现象：** loss 从 $\ln V$ 出发，就在 $\ln V$ 附近抖，一点不降。
+
+**制造：** `bug="zero_grad_late"`：把 `opt.zero_grad()` 写在了 `backward()` 和 `step()` 之间。梯度算出来了（grad norm 正常），但 step 的时候已经被清零，AdamW 只做了 weight decay。
+
+##CODE
+RUNS["stuck"] = lg = train(steps=60, bug="zero_grad_late")
+fig, ax = plt.subplots(1, 3, figsize=(12, 3.5))
+ref_curve(ax[0]); curve(ax[0], lg, label="train（EMA）"); refs(ax[0], 60); ax[0].set_xlim(0, 60); ax[0].set_ylim(0, 9.6); ax[0].set_xlabel("step"); ax[0].set_title("loss 贴着 ln V"); ax[0].legend(fontsize=8)
+ax[1].plot(*RUNS["normal"].get("gnorm"), c=C["ref"], label="正常"); ax[1].plot(*lg.get("gnorm"), c=C["gn"], label="zero_grad 位置错"); ax[1].set_xlim(0, 60); ax[1].set_title("grad norm：照样算得出来"); ax[1].legend(fontsize=8); ax[1].set_xlabel("step")
+ax[2].plot(*RUNS["normal"].get("upd"), c=C["ref"], label="正常"); ax[2].plot(*lg.get("upd"), c="#b5257f", label="zero_grad 位置错")
+ax[2].set_yscale("symlog", linthresh=1e-6); ax[2].set_xlim(0, 60); ax[2].set_title("‖ΔW‖/‖W‖（lm_head）：几乎为 0"); ax[2].legend(fontsize=8); ax[2].set_xlabel("step")
+plt.tight_layout(); plt.show()
+_, u = lg.get("upd"); _, u0 = RUNS["normal"].get("upd")
+print(f"loss 范围 {lg.get('loss')[1].min():.3f}～{lg.get('loss')[1].max():.3f}；val {lg.get('val')[1][0]:.4f} → {lg.last('val'):.4f}")
+print(f"每步 lm_head 相对变化中位数：正常 {np.median(u0[:60]):.1e}，zero_grad 位置错 {np.median(u):.1e}；最大 {u.max():.1e}")
+
+##MD
+**怎么读：** loss 一直在 $\ln V$ 附近（就是随机初始化时那批 batch 的 loss 在抖），val 一动不动；但 grad norm 和正常训练一样大，**说明 backward 没问题，问题在「梯度 → 参数」这一步**。右图的「参数相对变化」一针见血：正常训练每步 lm_head 变化约 2e-2（这个小模型 lr 3e-3、权重 std 0.02，相对变化本来就大），这里**精确为 0**，连 AdamW 的 weight decay 都没做：`zero_grad()` 默认 `set_to_none=True`（本机 torch 的签名就是这个默认值），梯度变成 `None`，优化器直接跳过没有梯度的参数。
+
+**「卡在 ln V」的嫌疑清单：** `optimizer.step()` 没调用 / 被 if 跳过；`zero_grad` 位置错；optimizer 里装的不是这个 model 的参数（比如建 optimizer 之后又重新建了 model、或者 `model.to(device)` 前后换了参数对象）；lr 是 0（调度器第 0 步返回 0、或者 warmup 写错）；梯度累积时 `step` 的条件永远不满足；所有参数 `requires_grad=False`。
+
+**通用的排查招：** 记录**每步参数的相对变化** $\|\Delta W\|/\|W\|$。它的正常大小取决于 lr 和参数尺度（这里约 2e-2，大模型小 lr 下会小得多），所以要和一次健康的 run 比；精确为 0 说明根本没更新，比健康 run 大一两个数量级说明 lr 可能太大。
+
+**面试时怎么说：** 「loss 卡在 ln V 说明模型和随机初始化没区别。我先看 grad norm：为 0 就查 backward / requires_grad；不为 0 就查 optimizer：step 调了没有、zero_grad 的位置、optimizer 里的参数是不是这个模型的、lr 是不是 0。看一眼参数在两步之间有没有变化就能定位。」
+
+##MD
+---
+## 4 速查表 + 一张大拼板
+
+### 4.1 「曲线形态 → 嫌疑 → 第一个检查」
+
+| 形态 | 最可能的嫌疑 | 第一个检查 | 本章 |
+|---|---|---|---|
+| 第 0 步 loss ≫ ln V | 输出层 / embedding 初始化太大，logits 缩放错 | 打印 logits 的 std；看 lm_head 的初始化 | 1.2 |
+| 第 0 步 loss ≪ ln V | 标签泄漏；loss 只在很少的 token 上算 | 有效 token 数；labels 和 logits 是否错开一位 | 1.1 / 3i |
+| 降得很慢，grad norm 大 | lr 太小；warmup 太长 | optimizer 里**实际**的 lr 曲线 | 3b |
+| 早早停在高平台 | 参数被冻结 / detach；模型容量不够 | 可训练参数量；每层的 grad norm | 3b |
+| 不降反升，冲过 ln V | lr 太大；没有梯度裁剪 | 异常开始那一步的 lr 和 grad norm | 3c |
+| 出现 NaN | lr 太大；fp16 溢出；log(0)、除零 | 第一次 NaN 的 step；那一步之前的 grad norm | 3c / 第 9 章 |
+| train 乱跳、val 平稳 | batch 太小（采样噪声） | 增大 batch 或看 EMA，不用改模型 | 3d |
+| val 也时升时降 | lr 相对 batch 偏大、不衰减 | 降 lr / 加衰减 / 增大 batch | 3d |
+| 尖峰 1～2 步后恢复 | 脏 batch | 把那几步的 batch 解码出来看 | 3e |
+| 尖峰后回不去 | lr 突增；参数状态被破坏 | lr 曲线；回滚 checkpoint、跳过附近数据 | 3e |
+| train 降、val 升 | 过拟合 | val 最低点在哪；数据量 / epoch 数 | 3f |
+| val 比 train 低 | dropout 只在训练时开；train 是 epoch 平均；**数据泄漏** | eval 模式下测训练集 loss；train/val 去重 | 3g |
+| 周期性锯齿，对齐 epoch | 没 shuffle；`set_epoch` 没调；数据按顺序拼接 | 每个 batch 来自哪个数据源 / 长度桶 | 3h |
+| loss → 0，低于数据熵 | 标签泄漏（没 shift、非因果 mask） | 拿模型 generate；检查 shift 和 mask | 3i |
+| 卡在 ln V 不动 | 参数没更新：没 step / zero_grad 位置错 / lr = 0 | 参数在两步之间变了没有 | 3j |
+
+### 4.2 3×4 拼板：所有形态并排
+
+把第 3 节的 12 次真实训练放在一张图里（全部是这次运行的实际结果）。建议把这张图截下来，面试前看一眼。
+
+##CODE
+PANELS = [
+    ("a 正常", ["normal"], None), ("b 降得慢：lr 太小", ["lr_small"], None), ("b' 早停在平台：冻结了参数", ["freeze"], None),
+    ("c 不降反升（AdamW lr 1.0）", ["lr_big"], "log"), ("c' 直接 NaN（SGD lr 3）", ["sgd_nan"], "log"), ("d 震荡：batch 1 + lr 偏大", ["osc"], None),
+    ("e spike 后恢复：脏 batch", ["spike_data"], None), ("e' spike 后回不去：lr 突增", ["spike_lr"], None), ("f 过拟合：val 回升", ["overfit"], None),
+    ("g val 比 train 低：dropout", ["dropout"], None), ("h 锯齿：没 shuffle", ["sawtooth"], None), ("i/j 太好（泄漏）与卡死（没更新）", ["leak", "stuck"], None),
+]
+fig, axes = plt.subplots(3, 4, figsize=(13, 8.4))
+for ax, (title, keys, ysc) in zip(axes.flat, PANELS):
+    for j, k in enumerate(keys):
+        lg = RUNS[k]; s, l = lg.get("loss"); l = np.where(np.isfinite(l), l, np.nan)
+        cs = [C["ema"], "#b5257f"][j]
+        ax.plot(s, l, c=cs if len(keys) > 1 else C["raw"], lw=0.7, alpha=0.6 if len(keys) == 1 else 0.8)
+        se, e = lg.get("ema")
+        if len(keys) == 1: ax.plot(se, e, c=C["ema"], lw=1.8)
+        sv, v = lg.get("val")
+        if k not in ("sgd_nan",): ax.plot(sv, v, marker="o", c=C["val"] if len(keys) == 1 else cs, ms=2, lw=1, alpha=0.9, ls="-" if len(keys) == 1 else "--")
+    if k == "sgd_nan":
+        s, l = RUNS[k].get("loss"); fn = int(s[~np.isfinite(l)][0]); ax.plot([fn], [l[np.isfinite(l)][-1]], "x", c="#b5257f", ms=12, mew=3); ax.text(fn + 1, 1e10, "NaN", color="#b5257f")
+    ax.axhline(LNV, c=C["lnv"], ls="--", lw=0.9); ax.axhline(H_FLOOR, c=C["floor"], ls=":", lw=1.2)
+    if ysc: ax.set_yscale("log")
+    else: ax.set_ylim(0, 11 if k in ("spike_lr", "leak") else 9.6)
+    ax.set_title(title, fontsize=10.5); ax.tick_params(labelsize=8)
+s, l = RUNS["overfit"].get("val"); b = int(np.argmin(l)); axes[2, 0].axvline(s[b], c="gray", ls="--", lw=1)
+axes[2, 3].text(5, 9.9, "粉：卡在 ln V", color="#b5257f", fontsize=9); axes[2, 3].text(5, 0.25, "蓝：→ 0（泄漏）", color=C["ema"], fontsize=9)
+for ax in axes[:, 0]: ax.set_ylabel("loss")
+for ax in axes[-1]: ax.set_xlabel("step")
+fig.suptitle("读懂 loss 曲线：12 次真实训练（浅蓝原始 / 深蓝 EMA / 橙 val；粉虚线 ln V，绿点线 H_floor）", fontsize=12)
+plt.tight_layout(); plt.show()
+
+##MD
+---
+## 5 真实训练里怎么看曲线
+
+### 5.1 MiniMind 官方脚本打印了什么、少了什么
+
+`minimind-tutorial` 第 0 章 0.7 节和第 2 章 2.4 节精读过 `trainer/train_pretrain.py`：`train_epoch` 每 `log_interval` 步打印一次当前 step、loss 和 lr（具体格式以官方代码为准），加 `--use_wandb` 时把这些量写进实验跟踪工具。注意两点（第 2 点来自另一个任务读官方代码的记录）：
+
+1. 官方循环里调用了 `torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)`，但**没有把它的返回值（clip 前的 grad norm）记下来**；`minimind-tutorial` 第 2 章 2.5 节的 CPU 版是「额外」记录了梯度范数。
+2. `--use_wandb` 实际是 `import swanlab as wandb`（接口兼容 wandb），需要 swanlab 账号。不想注册的话用 TensorBoard：`from torch.utils.tensorboard import SummaryWriter`，`writer.add_scalar("loss", loss, step)`，本地 `tensorboard --logdir runs` 就能看，和本章的 `Logger` 一样只是一个「存标量」的东西。
+
+### 5.2 在 8 卡 H20 上跑 MiniMind 预训练：建议多记的几行
+
+【需要 GPU，本次未运行】下面是往官方 `train_epoch` 里加日志的改法，只示意改动的几行（变量名按官方脚本：`args`、`scaler`、`optimizer`、`model`、`Logger`、`wandb`），只在 rank 0 上打印。
+
+```python
+# ---- 在 train_epoch 的「每 accumulation_steps 步」分支里 ----
+scaler.unscale_(optimizer)
+grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)   # 原来丢掉了返回值
+scaler.step(optimizer); scaler.update(); optimizer.zero_grad(set_to_none=True)
+
+# ---- 在打印日志的分支里（只在 rank 0）----
+if step % args.log_interval == 0 and is_main_process():
+    lr_now = optimizer.param_groups[-1]["lr"]                        # 实际写进 optimizer 的 lr
+    tok_s = tokens_since_last_log * world_size / (time.time() - t_last)   # 全局 tokens/s
+    mem = torch.cuda.max_memory_allocated() / 2**30                  # 本卡峰值显存（GB）
+    Logger(f"step {step} loss {loss.item() * args.accumulation_steps:.4f} lr {lr_now:.2e} "
+           f"gnorm {grad_norm.item():.3f} tok/s {tok_s:,.0f} mem {mem:.1f}G")
+    if wandb: wandb.log({"loss": loss.item() * args.accumulation_steps, "lr": lr_now,
+                         "grad_norm": grad_norm.item(), "tokens_per_s": tok_s, "mem_GB": mem})
+```
+
+```bash
+# 【需要 GPU，本次未运行】8 卡 DDP 预训练（在 minimind/trainer/ 目录下）
+torchrun --nproc_per_node 8 train_pretrain.py --batch_size 32 --accumulation_steps 1 --learning_rate 5e-4 --log_interval 50
+```
+
+**在 H20 上跑的时候具体看什么、怎么改参数：**
+
+| 看到 | 改什么 |
+|---|---|
+| 第 1 次打印的 loss 不在 8.8 附近 | 先别往下跑：查数据（labels 是否 -100 正确）和权重加载（`--from_weight`） |
+| 前几百步 grad norm 一直 > 1（被 clip 住）且 loss 下降慢 | lr 可能偏小或 batch 偏小：8 卡时等效 batch = 32 × 8 × accumulation，比单卡大 8 倍，可以把 lr 适当调大（第 6 章讲怎么扫） |
+| loss 上冲 / NaN | 降 lr（例如 5e-4 → 2e-4）、加 warmup（`--warmup_ratio 0.01` 量级）；bf16 一般不需要 loss scaling，fp16 要看 scaler 的 scale（第 9 章） |
+| 单次 spike、grad norm 同步尖峰 | 记下 step，把那一步的 batch 解码出来看；频繁出现再考虑回滚 + 跳数据 |
+| tokens/s 突然掉一半 | 不是模型的问题：看数据加载（`num_workers`）、是否有卡掉了、NCCL 通信 |
+| 显存随 step 缓慢上涨 | 有张量被留在 Python 变量里（比如把带计算图的 loss 存进 list），用 `.item()` |
+
+**需要的时候再加：** 每层 / 每个模块的 grad norm（找是哪一层先炸）、logits 的最大值（z-loss 要压的就是它）、attention 的 max logit、参数范数。这些在第 9 章用到。
+
+### 5.3 一句话版的经验
+
+- 永远**同时**画 train 和 val；永远存原始 loss，EMA 只在画图时做。
+- 先和三条参考线比：起点 $\ln V$、终点下限（数据熵）、上一次正常的 run。
+- **grad norm 是 loss 的先行指标**：发散和 spike 通常 grad norm 先动。
+- 看曲线要配合 lr 曲线一起看：很多「怪形状」就是调度器的形状。
+- 大模型的 spike 不能全靠调参消灭，要有回滚机制：checkpoint 存得够勤，并能跳过指定的数据区间（PaLM §5.1）。
+
+##MD
+---
+## 6 练习
+
+### 练习 1：带偏差修正的 EMA
+
+实现 `ema_debiased(xs, beta)`：输入一串 loss，返回同样长度的列表，第 $t$ 个元素是 $m_t/(1-\beta^t)$，其中 $m_0=0$、$m_t=\beta m_{t-1}+(1-\beta)x_t$。（提示：如果所有 $x_t$ 都等于常数 $c$，修正后的每一项都应该恰好是 $c$。）
+
+##CODE
+def ema_debiased(xs, beta=0.9):
+    # 你的实现：返回 list[float]
+    raise NotImplementedError
+
+def _test_ema():
+    out = ema_debiased([5.0] * 10, 0.9)
+    assert len(out) == 10, "长度不对"
+    assert all(abs(o - 5.0) < 1e-9 for o in out), f"常数序列修正后应该还是常数，得到 {out[:3]}"
+    xs = list(RUNS["normal"].get("loss")[1])
+    ref = RUNS["normal"].get("ema")[1]                       # Logger 里算好的
+    got = ema_debiased(xs, 0.9)
+    assert np.allclose(got, ref, atol=1e-9), f"和 Logger 的 EMA 不一致，最大误差 {np.abs(np.array(got) - ref).max():.2e}"
+exercise("带偏差修正的 EMA", _test_ema)
+
+##MD
+### 练习 2：自动发现 loss spike
+
+训练几万步时没人能一直盯着曲线。实现 `find_spikes(losses, window=10, k=3.0)`：对每一步 $t\ge$ `window`，用前 `window` 步的**中位数** $\mu$ 和**中位数绝对偏差** MAD $=\operatorname{median}(|\ell-\mu|)$ 做基准，如果 $\ell_t>\mu+k\cdot(1.4826\cdot\mathrm{MAD}+10^{-8})$ 就判为 spike，返回所有 spike 的下标（0-based）。用中位数而不是均值，是为了不让 spike 本身把基准拉高。
+
+测试会用 3e 节两次真实训练的原始 loss：脏 batch 的那次必须报出第 60、61 步（下标 59、60），正常训练不能有超过 3 个误报。
+
+##CODE
+def find_spikes(losses, window=10, k=3.0):
+    # 你的实现：返回 list[int]
+    raise NotImplementedError
+
+def _test_spikes():
+    l_bad = RUNS["spike_data"].get("loss")[1]; l_ok = RUNS["normal"].get("loss")[1]
+    got = find_spikes(l_bad)
+    assert 59 in got and 60 in got, f"没报出第 60、61 步的 spike，得到 {got}"
+    fp = [i for i in got if i not in (59, 60, 61)]
+    assert len(fp) <= 3, f"脏 batch 那次误报太多：{fp}"
+    fp_ok = find_spikes(l_ok)
+    assert len(fp_ok) <= 3, f"正常训练误报太多：{fp_ok}"
+    assert find_spikes([1.0] * 30) == [], "常数序列不应该有 spike"
+exercise("自动发现 loss spike", _test_spikes)
+
+##MD
+### 练习 3：早停
+
+实现 `early_stop(val_steps, val_losses, patience=3)`：按顺序扫描 val，记录目前为止的最低点；如果连续 `patience` 次评估都没有比最低点更低，就在**这一次评估**停下。返回 `(stop_step, best_step)`：停下时的 step 和应该保留的 checkpoint 的 step（val 最低的那次）。如果到最后都没触发，`stop_step` 是最后一次评估的 step。
+
+测试用 3f 节过拟合那次的真实 val 曲线。
+
+##CODE
+def early_stop(val_steps, val_losses, patience=3):
+    # 你的实现：返回 (stop_step, best_step)
+    raise NotImplementedError
+
+def _test_early_stop():
+    sv, v = RUNS["overfit"].get("val")
+    stop, best = early_stop(list(sv), list(v), patience=3)
+    assert best == int(sv[np.argmin(v[:list(sv).index(stop) + 1])]), f"best_step 不对：{best}"
+    assert stop < sv[-1], f"过拟合曲线上应该提前停下，得到 stop={stop}"
+    assert early_stop([0, 10, 20, 30], [3.0, 2.0, 1.5, 1.0]) == (30, 30), "一路下降时应该跑到最后"
+    assert early_stop([0, 10, 20, 30, 40], [3.0, 1.0, 1.2, 1.1, 1.3], patience=3) == (40, 10), "1.0 之后连续 3 次没改进，应该在 step 40 停、保留 step 10"
+exercise("早停", _test_early_stop)
+
+##MD
+<details><summary>参考答案（先自己写）</summary>
+
+```python
+def ema_debiased(xs, beta=0.9):
+    m, out = 0.0, []
+    for t, x in enumerate(xs, 1):
+        m = beta * m + (1 - beta) * x
+        out.append(m / (1 - beta ** t))
+    return out
+
+def find_spikes(losses, window=10, k=3.0):
+    out = []
+    for t in range(window, len(losses)):
+        w = np.asarray(losses[t - window:t]); mu = np.median(w)
+        mad = np.median(np.abs(w - mu))
+        if losses[t] > mu + k * (1.4826 * mad + 1e-8): out.append(t)
+    return out
+
+def early_stop(val_steps, val_losses, patience=3):
+    best, best_step, bad = float("inf"), val_steps[0], 0
+    for s, v in zip(val_steps, val_losses):
+        if v < best: best, best_step, bad = v, s, 0
+        else:
+            bad += 1
+            if bad >= patience: return s, best_step
+    return val_steps[-1], best_step
+```
+</details>
+
+##MD
+---
+## 7 本章要点
+
+1. **先算参考线再看曲线**：初始 loss ≈ $\ln V$（MiniMind 8.76，实测 8.78），远高说明 logits 尺度太大，远低说明泄漏或 mask 错；loss 的下限是数据熵（这个玩具世界 ≈ 0.70 nats/token），train 跌破它 = 在背数据或者 loss 算错了。
+2. **困惑度 = e^loss**；per-token loss 依赖 tokenizer，跨 tokenizer 比较要换算成 bits-per-byte。
+3. **日志至少记**：原始 train loss、val loss、实际 lr、clip 前的 grad norm、tokens/s、显存。EMA 只在画图时算，记得做偏差修正 $m_t/(1-\beta^t)$；β 越大越滞后、越会抹平 spike。
+4. **慢**：grad norm 大而 loss 慢 → lr 太小 / warmup 太长；早早停在高平台 → 查冻结、detach、容量。**炸**：loss 冲过 $\ln V$ 或 NaN → lr 太大、没 clip、精度问题，grad norm 先动。
+5. **抖**：只有 train 抖是小 batch 的采样噪声；val 也抖才是 lr 相对 batch 偏大。
+6. **spike**：和 grad norm 对齐看；一两步恢复多半是脏 batch，回不去说明参数状态被破坏，要回滚（PaLM：回滚约 100 步、跳过 200～500 个 batch；OPT：降 lr、从更早的 checkpoint 重启、降低 clip 阈值）。
+7. **train 降 val 升**是过拟合，保留 val 最低的 checkpoint；**val 比 train 低**先想 dropout 和「epoch 平均 vs epoch 末」，再查泄漏；**锯齿对齐 epoch** 先查 shuffle / `set_epoch`。
+8. **降到 0** 是标签泄漏（没 shift、非因果 mask）；**卡在 $\ln V$** 是参数没更新，看 $\|\Delta W\|/\|W\|$ 一眼定位。
+
+## 8 面试题
+
+**Q1. 给你一张 loss 曲线：训练到第 3000 步时 loss 突然变成 NaN，之后一直是 NaN。你怎么查？**
+
+<details><summary>参考答案</summary>
+
+1）先找**第一次**出现 NaN / inf 的 step，以及它之前几步 grad norm、loss、lr 的走势：grad norm 是不是先暴涨（梯度爆炸），lr 是不是刚好在那时达到峰值或跳变。2）从 NaN 之前的 checkpoint 恢复，用同样的数据复现到那一步，开 `torch.autograd.detect_anomaly()` 或在前向里逐层检查 `isfinite`，定位是哪一层、哪个算子先出 NaN（常见：fp16 溢出、softmax 前 logits 过大、log(0)、除以 0、RMSNorm 的 eps 太小）。3）把那一步的 batch 解码出来看是否有异常数据。4）修法：降 lr / 加 warmup、开或收紧梯度裁剪、fp16 改 bf16 或检查 loss scaler、加 QK-Norm / z-loss。NaN 写进权重后无法恢复，一定从之前的 checkpoint 重来（第 9 章展开）。
+</details>
+
+**Q2. 一个新模型第一步的 loss 是 30，词表 32000。正常吗？可能是什么原因？**
+
+<details><summary>参考答案</summary>
+
+不正常。随机初始化时应该 ≈ ln 32000 ≈ 10.4。30 说明 logits 的尺度很大（$\ell\approx\ln V+\sigma_z^2/2$ 在 $\sigma_z$ 小时成立，更大时近似按最大 logit 线性增长），模型在「自信地猜错」。查：输出层 / tie 的 embedding 初始化标准差是不是太大（比如用了 std=1 的 `nn.Embedding` 默认初始化又 tie 给 lm_head），最后一层 norm 是否漏了，logits 上是否乘了不该乘的系数。后果是前期 grad norm 很大、训练不稳定甚至 NaN。
+</details>
+
+**Q3. 为什么说「loss 不可能降到 0」？怎么估计它的下限？**
+
+<details><summary>参考答案</summary>
+
+期望交叉熵 = 数据分布的熵 + KL(数据 ‖ 模型) ≥ 熵。自然语言本身有不确定性（同一个前文可以有多种合理的续写），所以在新数据上 loss 有一个大于 0 的下限。生成过程已知时可以精确算（本章的加法数据 ≈ 0.70 nats/token）；真实语料只能估计，比如 scaling law 拟合里的不可约项。train loss 远低于这个下限，要么是在背训练集（过拟合），要么是 loss 算错 / 标签泄漏。
+</details>
+
+**Q4. 两个模型，一个用 32k 词表 loss 2.1，一个用 150k 词表 loss 2.4，哪个好？**
+
+<details><summary>参考答案</summary>
+
+不能直接比。per-token loss 依赖 tokenizer：词表大的每个 token 平均包含更多字节，每个 token 的信息量更大，per-token loss 自然更高。要比就换算成和切分无关的量：bits per byte = loss × token 数 / (字节数 × ln 2)，或者比较同一段文本的总 nats，或者直接比下游任务。
+</details>
+
+**Q5. 你的 train loss 一直比 val loss 高，同事说「肯定是数据泄漏了」，你怎么回应？**
+
+<details><summary>参考答案</summary>
+
+先排除两个无害原因：① dropout 等正则只在 `train()` 模式下生效，val 在 `eval()` 下算，同一组参数 eval 模式表现更好；② train loss 通常是一个 epoch（或一段 log 间隔）内的平均，包含了较早、较差的模型，而 val 是在区间末尾测的。验证方法：用当前模型在 eval 模式下测一小部分训练数据的 loss，和 val 比。如果这样 train 还是明显高于 val，再查 train/val 是否重叠（文本哈希去重）、val 是否比 train 简单（分布不同）。
+</details>
+
+**Q6. loss 曲线在每个 epoch 开头都会跳一下，呈锯齿状，可能是什么原因？**
+
+<details><summary>参考答案</summary>
+
+周期和 epoch 对齐说明问题和数据顺序有关：数据没有 shuffle 且按某种方式排过序（长度、来源、文件），每个 epoch 内分布在变；DDP 下 `DistributedSampler` 没有每个 epoch 调 `set_epoch(epoch)`，每个 epoch 顺序完全一样；多 epoch 训练时模型第二次看到相同样本 loss 骤降（记忆）。本章 3h 的实验里，按模板排序 + 不 shuffle 不仅出现锯齿，最终 val 也明显变差（来回遗忘）。修法：打乱、混合数据源、调用 `set_epoch`。
+</details>
+
+**Q7. 训练中出现 loss spike，有的很快恢复，有的恢复不了，区别是什么？大模型训练里怎么处理？**
+
+<details><summary>参考答案</summary>
+
+和 grad norm 一起看：一两步的尖峰、grad norm 同步尖峰、之后立刻回到原水平，多半是个别脏 batch，梯度裁剪限制了它对参数的破坏；尖峰之后回不到原来的水平，说明参数被推到了坏的区域（lr 突增、Adam 状态异常、数值问题）。大模型里：PaLM（arXiv 2204.02311 §5.1）在 540B 上遇到约 20 次 spike，从 spike 前约 100 步的 checkpoint 重启并跳过约 200～500 个 batch；OPT-175B（arXiv 2205.01068 §2.5）降低 lr、从更早的 checkpoint 重启，并把梯度裁剪从 1.0 降到 0.3。工程上需要勤存 checkpoint、能按区间跳过数据、记录 grad norm 等先行指标。
+</details>
+
+**Q8. loss 从第一步起就卡在 ln V 附近不动，但 grad norm 看起来正常。可能的原因？**
+
+<details><summary>参考答案</summary>
+
+grad norm 正常说明前向和反向没问题，问题在「梯度 → 参数」：没调用 `optimizer.step()`（或被条件跳过）、`zero_grad()` 放在了 backward 和 step 之间、optimizer 里的参数不是当前模型的（重新建过模型 / 换了参数对象）、lr 为 0（调度器第 0 步或 warmup 写错）、梯度累积时 step 条件永远不满足。最快的定位方法：记录两步之间参数的变化 $\|\Delta W\|/\|W\|$，为 0 就是没更新。grad norm 也是 0 的话，查 `requires_grad`、`detach`、loss 是否和参数断开了。
+</details>
+
+**Q9. loss 降得非常快，几十步就到 0.01 了，你高兴吗？**
+
+<details><summary>参考答案</summary>
+
+不高兴，先怀疑标签泄漏：labels 没有和 logits 错开一位（模型抄当前 token）、attention 不是因果的（能看到未来）、SFT 时答案出现在了 prompt 里、packing 的 mask 错了。判断依据：loss 低于数据本身的熵在新数据上是不可能的；验证：用正确的 shift 在 val 上测（本章实验中先降后升、回到 ln V 附近），或者直接 generate 看输出。
+</details>
+
+**Q10. 你会在训练日志里记哪些量？为什么 EMA 平滑要做偏差修正？**
+
+<details><summary>参考答案</summary>
+
+原始 train loss、val loss、实际 lr、clip 前的 grad norm、tokens/s、显存峰值；需要时再加每层 grad norm、参数范数、logits 最大值、更新量与参数之比。grad norm 是发散和 spike 的先行指标，lr 用来对照很多「怪形状」，tokens/s 和显存用来发现非模型问题。EMA 以 $m_0=0$ 起步时，$\mathbb E[m_t]=(1-\beta^t)\mathbb E[\ell]$，前期被 0 拽低，看起来像 loss 先升后降，除以 $1-\beta^t$ 修正（和 Adam 一阶矩的偏差修正一样）。另外 β 大会滞后、抹平 spike，所以原始值也要存。
+</details>
+
+**Q11. train 和 val 都在降，但 val 的曲线时升时降，train 的原始 loss 抖得很厉害。要调什么？**
+
+<details><summary>参考答案</summary>
+
+分开看：train 原始 loss 的抖动很大一部分是小 batch 的采样噪声，本身不说明问题；val 是固定集合，它的上下跳动说明参数本身在来回跳，通常是 lr 相对 batch 偏大、lr 没有衰减。处理：增大 batch（或梯度累积）、降低 lr、使用衰减调度；如果只有 train 抖、val 平稳下降，就不用改。
+</details>
+
+## 9 延伸阅读
+
+- Chowdhery et al., *PaLM: Scaling Language Modeling with Pathways*, arXiv 2204.02311（§5.1 Training Instability：loss spike、回滚与跳过数据）。
+- Zhang et al., *OPT: Open Pre-trained Transformer Language Models*, arXiv 2205.01068（§2.2 训练设置、§2.5 Training Processes：发散、降 lr 重启、梯度裁剪 1.0 → 0.3，以及公开的训练日志）。
+- Molybog et al., *A Theory on Adam Instability in Large-Scale Machine Learning*, arXiv 2304.09871（大规模训练发散与 Adam 更新的关系）。
+- Kingma & Ba, *Adam: A Method for Stochastic Optimization*, arXiv 1412.6980（一阶矩 / 二阶矩的偏差修正，和本章 EMA 修正是同一个式子）。
+- 本套教程第 09 章（NaN / 梯度爆炸 / 混合精度排查）、第 10 章（数据与实现 bug / 显存 / DDP 排查清单）。
+
+##CODE
+print(f"整本 notebook 运行时间：{time.time() - T0:.0f} 秒")

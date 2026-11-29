@@ -1,0 +1,104 @@
+<article class="nb readme"><div class="md"><p>面试里最常让你现场手写的 7 类模块，每个都从零用 PyTorch 写一遍，并和 PyTorch 官方实现逐元素对比。
+接着 MiniMind 教程第 1 章（模型结构）往下读最顺：那一章是「读懂官方代码」，这一套是「不看代码自己写出来」。</p>
+<h2 id="hw-intro-s1">怎么用</h2>
+<p>按顺序打开 7 个 notebook。每一节都是同样的结构：</p>
+<p><strong>原理与形状 → 逐行实现（带 PyTorch 小知识）→ 和参考实现对比的测试（✔/✘）→ 面试追问（点开看参考答案）→ 练习</strong></p>
+<ul>
+<li>所有 notebook 都已经在 CPU 上跑过，输出、图和测试结果都保存在文件里，不运行也能直接看。</li>
+<li>每章最后有一个<strong>练习格子</strong>：函数里只写了 <code>raise NotImplementedError</code>。合上上文自己默写，运行下一格就会自动判对错（没写完 / 没通过 / 通过）。</li>
+<li>面试追问用的是折叠块，先自己想，再点开看答案。</li>
+</ul>
+<div class="scroll tbl"><table>
+<thead>
+<tr>
+<th>章</th>
+<th>文件</th>
+<th>手写的内容</th>
+<th>对照的参考实现</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>01_Softmax与交叉熵.ipynb</code></td>
+<td>稳定 softmax、logsumexp、log-softmax、交叉熵（ignore_index、label smoothing、LLM 的 shift）、手推梯度 <span class="mjx">\(p-y\)</span>、online softmax</td>
+<td><code>torch.softmax</code>、<code>F.cross_entropy</code>、autograd</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>02_LayerNorm与RMSNorm.ipynb</code></td>
+<td>LayerNorm、RMSNorm（含梯度）；BatchNorm 的轴；fp16 溢出；Pre-Norm vs Post-Norm 实验</td>
+<td><code>nn.LayerNorm</code>、<code>nn.RMSNorm</code>、MiniMind <code>RMSNorm</code></td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>03_注意力_MHA_GQA.ipynb</code></td>
+<td>SDPA、因果/padding 掩码、整行遮住的 NaN、MHA、GQA/MQA（<code>repeat_kv</code>）、√d 的实验、复杂度计时</td>
+<td><code>F.scaled_dot_product_attention</code>（含 <code>enable_gqa</code>）、<code>nn.MultiheadAttention</code></td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>04_RoPE旋转位置编码.ipynb</code></td>
+<td>rotate_half 写法、复数写法及两者互转、显式旋转矩阵、相对位置验证、位置偏移、PI/NTK/YaRN 外推</td>
+<td>MiniMind <code>precompute_freqs_cis</code> / <code>apply_rotary_pos_emb</code></td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>05_KV_Cache与增量解码.ipynb</code></td>
+<td>从零拼迷你 GPT（RMSNorm+GQA+RoPE+SwiGLU）、拼接式和预分配式 cache、chunked prefill、显存计算</td>
+<td>整段前向（逐 token 解码的 logits 必须一致）</td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>06_LoRA.ipynb</code></td>
+<td><code>LoRALinear</code>、merge/unmerge、注入到指定层、秩够不够的实验、α/r 的作用、B=0 的原因</td>
+<td>原 <code>nn.Linear</code>、合并后的 <code>F.linear</code></td>
+</tr>
+<tr>
+<td>7</td>
+<td><code>07_解码与采样.ipynb</code></td>
+<td>贪心、温度、top-k、top-p、min-p、重复惩罚、完整 <code>sample()</code>、beam search（循环版和张量化版）</td>
+<td>暴力枚举、20 万次采样的经验分布、穷举搜索</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="hw-intro-s2">每章的面试追问一览</h2>
+<ul>
+<li><strong>第 1 章</strong>：为什么减最大值；log(softmax) 的下溢；CE vs MSE；CE、KL、熵的关系；label smoothing；大词表 CE 的显存；梯度累积时 mean 的坑；FlashAttention 为什么快</li>
+<li><strong>第 2 章</strong>：为什么不用 BatchNorm；参数量；eps；QK-Norm；为什么转 fp32；Pre-Norm 的缺点</li>
+<li><strong>第 3 章</strong>：为什么除以 √d 而不是 d；训练后推导还成立吗；GQA 省什么；MHA 改 GQA；MLA；复杂度和降复杂度的方法；self vs cross attention</li>
+<li><strong>第 4 章</strong>：为什么只加在 Q、K；RoPE vs sinusoidal；ALiBi；base 为什么调大；原版 RoPE 为什么外推差；M-RoPE（多模态）；性能细节</li>
+<li><strong>第 5 章</strong>：为什么不缓存 Q；KV cache 会改变输出吗；怎么减少 KV cache；batch 生成的 padding 和位置；decode 为什么 memory-bound（带估算）；投机解码</li>
+<li><strong>第 6 章</strong>：省显存省在哪；QLoRA；r 怎么选；LoRA 的缺点；DoRA/LoRA+/rsLoRA/PiSSA/AdaLoRA；多 adapter 服务；加在哪些层</li>
+<li><strong>第 7 章</strong>：为什么对话不用贪心/beam；top-k 和 top-p 一起用；温度和 top-p 的顺序；vLLM 为什么不可复现；RL rollout 的采样要点；beam search 复杂度</li>
+</ul>
+<h2 id="hw-intro-s3">本次运行的结果</h2>
+<ul>
+<li>7 本 notebook 全部在 CPU（4 线程，PyTorch 2.15）上从头跑完，没有报错；每本几秒到十几秒。</li>
+<li>所有对比测试都通过（误差在 1e-7 ~ 1e-5 量级，float32）。</li>
+<li>另外单独验证过：把 7 个练习格子填上正确答案后，7 个练习测试都显示「通过」。</li>
+</ul>
+<h2 id="hw-intro-s4">文件</h2>
+<ul>
+<li><code>hw_utils.py</code>：三个小工具：<code>setup_plot()</code>（图里显示中文）、<code>check()</code>（和参考实现逐元素对比）、<code>exercise()</code>（练习判题）。</li>
+<li>第 2、4 章会顺便和 MiniMind 官方实现对比，需要旁边的 <code>../minimind-tutorial/mm_lite.py</code>；找不到时自动跳过那几个对比，不影响其余内容。</li>
+</ul>
+<h2 id="hw-intro-s5">在自己电脑上运行</h2>
+<pre class="hl"><code>pip<span class="w"> </span>install<span class="w"> </span>torch<span class="w"> </span>matplotlib<span class="w"> </span>jupyter
+<span class="nb">cd</span><span class="w"> </span>handwritten-code-tutorial<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>jupyter<span class="w"> </span>lab<span class="w">      </span><span class="c1"># 必须在这个文件夹里启动，notebook 要 import hw_utils</span>
+</code></pre>
+<p>只需要 CPU。图里的中文需要系统有中文字体（Noto Sans CJK / 文泉驿 / 微软雅黑 / 苹方都可以），没有的话只是标题显示成方块。
+第 3 章的 GQA 对比用到 <code>F.scaled_dot_product_attention(enable_gqa=True)</code>，需要 PyTorch 2.5 及以上；第 2 章的 <code>nn.RMSNorm</code> 需要 2.4 及以上（版本低时那一项自动跳过）。</p>
+<h2 id="hw-intro-s6">没有覆盖的</h2>
+<ul>
+<li><strong>反向传播的手写</strong>只做了交叉熵（第 1 章）；LayerNorm、注意力的手写 backward 没有写。</li>
+<li><strong>FlashAttention 的分块 kernel</strong> 只讲了原理和 online softmax，没有写分块注意力的完整实现。</li>
+<li><strong>MoE 路由、SwiGLU、DPO/GRPO loss</strong> 这些也常被要求手写，不在本套范围：SwiGLU 在第 5 章出现过一次；MoE、DPO、GRPO 在 MiniMind 教程第 1、5、6 章有讲解和代码。</li>
+<li>计时数据（第 3、5 章）是这台 CPU 上的，换机器数值会不同，趋势一样。</li>
+</ul>
+<h2 id="hw-intro-s7">建议的练法</h2>
+<ol>
+<li>第一遍：通读，每个测试格子都看懂为什么能过。</li>
+<li>第二遍：只做练习格子，限时 15 分钟一题，模拟白板。</li>
+<li>面试前：只看每章最后的「本章要点」和面试追问。</li>
+</ol></div></article>

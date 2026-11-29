@@ -1,0 +1,8 @@
+{
+ "title": "线性注意力 → DeltaNet → KDA 动画",
+ "h1": "从线性注意力到 KDA：一个 4×4 的记忆矩阵怎么读、写、改、忘",
+ "kicker": "进阶专题动画 · 5 / 线性注意力与 KDA（Kimi Linear）",
+ "lede": "d_k = d_v = 4 的玩具状态 S：先看 softmax 的 KV cache 为什么越存越多，再看线性注意力的外积写入与读出、delta rule 的「先读旧值再按误差改写」、Gated DeltaNet 的整体衰减、KDA 的逐通道衰减，最后用 Kimi Linear 的真实配置算混合架构的缓存。格子里都是真实算出来的数。",
+ "legend": [["状态 S", "var(--s)"], "q", "k", "v", ["读出 / 预测", "var(--o)"], ["衰减 α", "var(--x)"]],
+ "foot": "<p>对应教程：<b>advanced-topics / 05_线性注意力_DeltaNet_KDA.ipynb</b> 的 5.2～5.6 节（线性注意力、delta rule、门控、KDA）与 5.9 节（混合架构的 KV cache）。代码片段与教程里的 kda_recurrent 等实现一致。</p><p>玩具规模：d_k = d_v = 4，k、q 做 L2 归一化，向量由固定种子随机生成；delta rule 演示取 β = 1，完整 KDA 一步取 β = 0.7。最后两步用 HF moonshotai/Kimi-Linear-48B-A3B-Instruct 的 config.json（27 层：20 层 KDA、7 层 MLA；KDA 32 头 × 128；MLA latent 512 + RoPE 64），按 bf16、batch = 1 计算。方向键 ← → 翻页，空格播放。</p>"
+}

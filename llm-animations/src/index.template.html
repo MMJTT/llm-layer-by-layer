@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MiniMind 原理动画</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700&family=Spectral:ital,wght@1,500;1,600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a calm course map for someone learning LLM internals step by step
+   IDEA: a transit line: one token's journey from model structure to RL, eight stations
+   PICTURE: the line itself, large, each station a link; cards with a tiny drawing of each page's key figure
+   COLOUR and TYPE: same system as the animation pages (blue / teal / amber / magenta), Noto Serif SC titles
+   LAYOUT: header, line map, then four bands of cards grouped by stage */
+{{CSS}}
+.map{position:relative;height:250px;margin:clamp(16px,3vw,32px) 0 8px}
+.map>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.map a{cursor:pointer}
+.map .st circle{transition:transform .25s ease;transform-box:fill-box;transform-origin:center}
+.map .st:hover circle.ring,.map .st:focus circle.ring{transform:scale(1.15)}
+.map .st:focus{outline:none}
+.map .st:focus-visible circle.ring{stroke:var(--ink);stroke-width:3}
+.map text{font-family:Inter,"Noto Sans SC",sans-serif}
+.map .nm{font-size:15px;font-weight:600;fill:var(--ink)}
+.map .sb{font-size:12.5px;fill:var(--ink2)}
+.map .num{font:600 15px Inter,sans-serif;fill:#fff}
+.map .grp{font-size:13px;font-weight:600}
+.how{display:flex;flex-wrap:wrap;gap:6px 20px;color:var(--ink2);font-size:14px;margin:0 0 8px}
+.how b{color:var(--ink);font-weight:600}
+.band{padding:clamp(22px,3vw,40px) 0;border-top:1px solid var(--line)}
+.band h2{font:700 22px/1.2 "Noto Serif SC",serif;margin:0 0 4px;display:flex;align-items:center;gap:10px}
+.band h2 i{width:12px;height:12px;border-radius:50%;background:var(--c);flex:none}
+.band>p{margin:0 0 18px;color:var(--ink2);max-width:70ch}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px}
+.card{display:grid;grid-template-columns:132px minmax(0,1fr);gap:14px;align-items:start;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--panel);color:inherit;text-decoration:none;transition:border-color .2s,transform .2s}
+.card:hover{border-color:var(--c);transform:translateY(-2px)}
+.card:focus-visible{outline:3px solid var(--c);outline-offset:2px}
+.card svg{width:132px;height:88px;border-radius:9px;background:var(--bg);display:block}
+.card h3{margin:0 0 4px;font:600 17px/1.3 Inter,"Noto Sans SC",sans-serif}
+.card h3 span{color:var(--c);font-variant-numeric:tabular-nums;margin-right:6px}
+.card p{margin:0 0 8px;font-size:14.5px;line-height:1.5;color:var(--ink2)}
+.card .meta{font-size:13px;color:var(--ink2)}
+.card .meta b{color:var(--c);font-weight:600}
+.th .l{stroke:var(--line);fill:none}.th .i{stroke:var(--ink2);fill:none;stroke-width:1.5}
+.fq{fill:var(--q)}.fk{fill:var(--k)}.fv{fill:var(--v)}.fs{fill:var(--s)}.fo{fill:var(--o)}.fx{fill:var(--x)}.fl{fill:var(--line)}
+.sq{stroke:var(--q)}.sk{stroke:var(--k)}.sv{stroke:var(--v)}.ss{stroke:var(--s)}.so{stroke:var(--o)}
+footer{border-top:1px solid var(--line);padding:24px 0 48px;color:var(--ink2);font-size:14px}
+footer p{max-width:75ch;margin:0 0 8px}
+@media(max-width:600px){.map{height:auto}.card{grid-template-columns:96px minmax(0,1fr);gap:12px}.card svg{width:96px;height:64px}}
+@media(prefers-reduced-motion:reduce){.map .st circle,.card{transition:none}}
+</style>
+</head>
+<body>
+<header class="hd"><div class="wrap">
+<div class="top"><span>大模型原理动画 · 目录</span></div>
+<h1>MiniMind 原理动画：从注意力一路到强化学习</h1>
+<p>8 个可以一步步播放的动画，用 MiniMind 的真实维度和名字，把模型结构、推理、微调和后训练里最核心的计算画出来。建议按线路顺序看，每站都能单独打开。</p>
+</div></header>
+<main class="wrap">
+<div class="map" id="map" aria-label="学习路线图"><svg id="msvg" role="img" aria-label="8 个动画的学习路线"></svg></div>
+<div class="how"><span><b>← →</b> 翻页</span><span><b>空格</b> 播放 / 暂停</span><span>拖动滑块跳到任意一步</span><span>带边框的方块和词可以点</span><span>悬停或点格子看数值</span></div>
+{{BANDS}}
+</main>
+<footer><div class="wrap">
+<p>配套教程：<b>minimind-tutorial</b> 里的 notebook（01 模型结构逐行精读、SFT、LoRA、DPO、RL 各章）。代码片段来自 MiniMind 提交 96de892。</p>
+<p>数字说明：维度、参数量、分词 id、loss mask 都是真实的；为了能把每个数画出来，注意力、RoPE、LoRA 等页用了缩小的玩具维度和固定种子的随机权重，采样候选词和 DPO / GRPO 里的概率是示意值，每页底部都写明了哪些是示意。</p>
+</div></footer>
+<script>
+{
+const ST = {{STATIONS}};
+const GR = {{GROUPS}};
+const svg = document.getElementById('msvg'), box = document.getElementById('map');
+const NS = 'http://www.w3.org/2000/svg';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
+function draw() {
+  const W = box.clientWidth, nar = W < 860;
+  let pts, H, out = '';
+  if (!nar) {
+    H = 250; box.style.height = H + 'px';
+    const pad = 92, y = 128, step = (W - 2 * pad) / (ST.length - 1);
+    pts = ST.map((s, i) => [pad + i * step, y]);
+    GR.forEach(g => {
+      const a = pts[g.from][0], b = pts[g.to][0];
+      out += `<path d="M${a} ${y}L${b} ${y}" stroke="var(${g.c})" stroke-width="10" stroke-linecap="round"/>`;
+      out += `<text class="grp" x="${(a + b) / 2}" y="${y - 52}" text-anchor="middle" fill="var(${g.c})">${esc(g.name)}</text>`;
+      out += `<path d="M${a - 14} ${y - 40}L${b + 14} ${y - 40}" stroke="var(${g.c})" stroke-width="1.5" opacity=".45"/>`;
+    });
+    for (let i = 0; i + 1 < GR.length; i++) {
+      const a = pts[GR[i].to][0], b = pts[GR[i + 1].from][0];
+      out += `<path d="M${a} ${y}L${b} ${y}" stroke="var(--line)" stroke-width="10" stroke-dasharray="2 8" stroke-linecap="round"/>`;
+    }
+    ST.forEach((s, i) => {
+      const [x] = pts[i], c = GR.find(g => i >= g.from && i <= g.to).c, small = step < 120;
+      out += `<a class="st" href="${esc(s.url)}" aria-label="${esc(s.n + ' ' + s.name)}"><circle class="ring" cx="${x}" cy="${y}" r="19" fill="var(${c})" stroke="var(--bg)" stroke-width="4"/>`
+        + `<text class="num" x="${x}" y="${y + 5}" text-anchor="middle">${s.n}</text>`
+        + `<text class="nm" x="${x}" y="${y + 50}" text-anchor="middle">${esc(s.name)}</text>`
+        + (small ? '' : `<text class="sb" x="${x}" y="${y + 70}" text-anchor="middle">${esc(s.short)}</text>`) + '</a>';
+    });
+  } else {
+    const rowH = 58, top = 26, x = 34;
+    H = top + ST.length * rowH + GR.length * 34; box.style.height = H + 'px';
+    let yy = top; pts = [];
+    GR.forEach((g, gi) => {
+      out += `<text class="grp" x="${x + 32}" y="${yy + 2}" fill="var(${g.c})">${esc(g.name)}</text>`;
+      yy += 34;
+      const ys = [];
+      for (let i = g.from; i <= g.to; i++) { pts[i] = [x, yy]; ys.push(yy); yy += rowH; }
+      out += `<path d="M${x} ${ys[0]}L${x} ${ys[ys.length - 1]}" stroke="var(${g.c})" stroke-width="8" stroke-linecap="round"/>`;
+      if (gi + 1 < GR.length) out += `<path d="M${x} ${ys[ys.length - 1] + 20}L${x} ${yy + 8}" stroke="var(--line)" stroke-width="8" stroke-dasharray="2 7" stroke-linecap="round"/>`;
+    });
+    ST.forEach((s, i) => {
+      const [px, py] = pts[i], c = GR.find(g => i >= g.from && i <= g.to).c;
+      out += `<a class="st" href="${esc(s.url)}" aria-label="${esc(s.n + ' ' + s.name)}"><rect x="0" y="${py - 24}" width="${W}" height="48" fill="transparent"/>`
+        + `<circle class="ring" cx="${px}" cy="${py}" r="16" fill="var(${c})" stroke="var(--bg)" stroke-width="3"/>`
+        + `<text class="num" x="${px}" y="${py + 5}" text-anchor="middle">${s.n}</text>`
+        + `<text class="nm" x="${px + 32}" y="${py - 2}">${esc(s.name)}</text>`
+        + `<text class="sb" x="${px + 32}" y="${py + 16}">${esc(s.short)}</text></a>`;
+    });
+  }
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.innerHTML = out;
+}
+const mapRO = new ResizeObserver(draw);
+mapRO.observe(box);
+draw();
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+ "title": "读懂 loss 曲线：诊断台动画",
+ "h1": "读懂 loss 曲线：看一眼就知道该查什么",
+ "kicker": "训练基本功动画 · 08 / 读懂 loss 曲线",
+ "lede": "一个「诊断台」：上面画 loss（原始 train、EMA、val，以及起点 ln V 和数据熵下限两条参考线），下面同步画 grad norm 和 lr，右边给出「形态 → 嫌疑 → 下一步查什么」。每一条曲线都是在浏览器里真实训练一个 24 个 token 的小语言模型算出来的，每种形态用一个真实的 bug 或坏超参制造。",
+ "legend": [["原始 train loss", "var(--x)"], ["train EMA", "var(--q)"], ["val loss", "var(--k)"], ["ln V（起点）", "var(--s)"], ["H_floor（数据熵）/ grad norm", "var(--v)"], ["lr", "var(--o)"]],
+ "foot": "<p>对应教程：<b>training-craft-tutorial / 08_读懂loss曲线.ipynb</b> 的 3.0 节（动画格所在处），各步分别对应 1.1 / 1.4 节（ln V 与数据熵下限）、2.2 节（EMA 偏差修正）、3a～3j 节（10 种形态）和第 4 节（速查表与拼板）。代码片段是 notebook 里对应实验的原句。</p><p>玩具规模：动画里的模型是 V = 24 的 bigram 语言模型（embedding 16 维 → 输出层，约 770 个参数），数据从一个固定种子的随机转移矩阵采样（训练 4000 个转移、验证 600 个），H_floor 是这个转移矩阵在验证集上的真实条件熵；优化器是手写的 Adam（β = 0.9 / 0.999，带偏差修正）、全局梯度裁剪和 MiniMind 的 get_lr 余弦调度。所以数值和 notebook 里 MiniMind（V = 6400）的实验不同，但每种形态的成因和形状一致。PaLM 的 spike 处理出自 arXiv 2204.02311 §5.1。方向键 ← → 翻页，空格播放。</p>"
+}

@@ -1,0 +1,33 @@
+{
+ "title": "LoRA 低秩适配动画",
+ "h1": "LoRA：只训两个小矩阵，就能微调大模型",
+ "kicker": "大模型原理动画 · 5 / 微调",
+ "lede": "从全参微调的代价出发，用一个 8×8 的玩具 Linear、rank = 2，把 MiniMind 的 LoRA 从低秩分解、前向旁路、B = 0 初始化、只给 A/B 求梯度，一直讲到合并与插拔 adapter。矩阵里都是真实算出来的数。",
+ "legend": [
+  [
+   "冻结权重 W₀ / 输入",
+   "var(--x)"
+  ],
+  [
+   "LoRA 降维 A",
+   "var(--k)"
+  ],
+  [
+   "LoRA 升维 B",
+   "var(--v)"
+  ],
+  [
+   "更新量 ΔW = BA",
+   "var(--s)"
+  ],
+  [
+   "输出 h",
+   "var(--o)"
+  ],
+  [
+   "梯度",
+   "var(--accent)"
+  ]
+ ],
+ "foot": "<p>对应教程：<b>minimind-tutorial / 04_LoRA.ipynb</b>（官方 model/model_lora.py、trainer/train_lora.py）。正确率、文件大小、logits 差异等数字取自该 notebook 的实际运行输出。</p><p>为了能画出每个数，这里用 d = 8、rank = 2 的玩具矩阵（固定种子随机生成）；MiniMind 真实规模是 d = 768、默认 rank = 16。方向键 ← → 翻页，空格播放。</p>"
+}

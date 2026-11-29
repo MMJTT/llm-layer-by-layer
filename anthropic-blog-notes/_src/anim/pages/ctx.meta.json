@@ -1,0 +1,34 @@
+{
+ "title": "上下文工程动画",
+ "h1": "上下文工程：怎样用好有限的注意力预算",
+ "kicker": "Anthropic 工程博客动画 · 1 / 上下文工程",
+ "lede": "把上下文窗口画成一条 20 格的格子条：先看为什么上下文是有限的「注意力预算」（n² 两两关系、上下文腐烂），再看一个 Agent 循环怎样把窗口一格格填满；然后是「即时检索」只放标识符、用工具按需取回；最后是长程任务的三招——压缩、结构化笔记、子代理。",
+ "legend": [
+  [
+   "系统提示",
+   "var(--x)"
+  ],
+  [
+   "工具定义",
+   "var(--q)"
+  ],
+  [
+   "消息历史（用户 / 助手）",
+   "var(--o)"
+  ],
+  [
+   "工具结果 / 外部数据",
+   "var(--k)"
+  ],
+  [
+   "摘要（精炼后）",
+   "var(--v)"
+  ],
+  [
+   "笔记（窗口外记忆）",
+   "var(--s)"
+  ]
+ ],
+ "foot": "",
+ "foot_src_note": "<p>对应文章：Effective context engineering for AI agents（https://www.anthropic.com/research/effective-context-engineering-for-ai-agents）的「Why context engineering is important to building capable agents」「The anatomy of effective context」「Context retrieval and agentic search」「Context engineering for long-horizon tasks」（含 Compaction、Structured note-taking、Sub-agent architectures）几节。</p><p>文中数字：n² 两两关系（Why context engineering…）；几十分钟到数小时（long-horizon tasks）；最近访问的 5 个文件（Compaction）；1,234 步、升 8 级、目标 10 级（Structured note-taking）；子代理用数万 token 以上、交回通常 1,000～2,000 token 的摘要（Sub-agent architectures）。<b>示意</b>：窗口画成 20 格、每格代表若干 token，各步的格数、任务 token 流的 60 格、第 3 步的曲线形状、注意力份额条都只是示意，不是实验数据。方向键 ← → 翻页，空格播放。</p>"
+}

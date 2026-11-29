@@ -1,0 +1,1383 @@
+##MD
+# 第 09 章：NaN、梯度爆炸/消失与混合精度排查
+
+> 「基础件、调参与 Debug」第二段的第 4 章。前面几章教你把训练调好、把曲线读懂；这一章处理最让人心慌的那一刻：日志里突然出现 `loss: nan`，或者梯度范数一夜之间涨了 1000 倍。目标是把「重启试试」变成一套**能一步步定位到具体哪一层、哪个算子、哪条数据**的流程。
+
+**本章目标**
+
+1. 知道 NaN / Inf 的 9 个常见来源，能一眼认出「这是 0/0」「这是 exp 溢出」「这是全被 mask 的注意力行」，并理解**为什么一个 NaN 一步之后就会污染全部参数**。
+2. 手写一套定位工具：`isfinite` 守卫（出事就停、把 batch 存下来）、前向 hook 的 `find_first_nonfinite`（找第一个坏掉的模块）、`set_detect_anomaly`（找反向里第一个产生 NaN 的算子）、`grad_norms_by_layer` + 热力图（看梯度在哪一层、哪一步出问题）。
+3. 用每层梯度范数热力图认出**梯度爆炸**和**梯度消失**的「指纹」，知道各自的修法。
+4. 注意力和输出层里的数值问题：为什么除以 $\sqrt d$、QK-Norm、logit soft-capping、全 mask 行的 NaN、z-loss。
+5. 混合精度下的 NaN：读懂 GradScaler 的 scale 曲线，知道哪些算子要留在 fp32；最后在 8 卡 H20 上知道往 MiniMind 训练循环里加什么检查。
+
+**前置知识**
+
+- 浮点格式的位分配、fp16 下溢、loss scaling、`GradScaler`、fp32 主权重：**distributed-inference-tutorial 第 1 章 1.3、1.4 节**（本章不重讲，只用结论）。
+- 数值稳定的 softmax（减最大值）：**handwritten-code-tutorial 第 1 章 1.1 节**；注意力的 $\sqrt d$ 和全被遮住行的 NaN：**第 3 章 3.2、3.3 节**；RMSNorm 在 fp32 里算：**第 2 章**。
+- 梯度裁剪 `clip_grad_norm_`：**minimind-tutorial 第 0 章 0.5 节**；MiniMind 训练循环：**第 0 章 0.7 节、第 2 章 2.4–2.5 节**。
+- 初始化与残差缩放（梯度消失/爆炸的「预防」）：本教程**第 04 章**；loss 曲线上的 spike 长什么样：**第 08 章**。
+
+| 节 | 内容 | 核心图 / 验证 |
+|---|---|---|
+| 1 | NaN 和 Inf 从哪来；一个 NaN 怎么污染整个模型 | 溢出阈值图；「NaN 传播」热力图 |
+| 2 | 定位工具箱：守卫、前向 hook、anomaly 模式、每层梯度范数；**动画** | `find_first_nonfinite` 定位到层；step × 层 梯度热力图 |
+| 3 | 梯度消失与爆炸：深网络的指纹与修法 | 4 种配置的梯度热力图 |
+| 4 | 注意力与输出层：$\sqrt d$、QK-Norm、soft-capping、全 mask 行、z-loss | logit 增长曲线；z-loss 前后 $\log Z$ |
+| 5 | 混合精度下的 NaN：scale 曲线、bf16、哪些算子留在 fp32 | 真实 `GradScaler` 的 scale 曲线 |
+| 6 | 出现 NaN 时的排查流程 | 流程图 |
+| 7 | 8 卡 H20 上怎么做（NCCL 报错 vs NaN、rank 0 打印的坑） | 代码片段【需要 GPU，本次未运行】 |
+| 8 | 练习、本章要点、面试题、延伸阅读 | |
+
+**符号与约定**
+
+```text
+B, T, V          batch 大小、序列长度、词表大小
+z  [B, V]        输出 logits；log Z = logsumexp(z)  （softmax 的归一化常数取对数）
+s  [B, H, T, T]  注意力 logits（打分）= q·k / √d
+g_l              第 l 层（或第 l 组参数）的梯度 L2 范数，热力图里画 log10(g_l)
+fp16 上限 65504；fp16 最小次正规数 2^-24 ≈ 5.96e-8；bf16 / fp32 上限 ≈ 3.4e38（下面实测）
+```
+
+本章所有实验在 CPU 上、单线程跑。需要「像真的 LLM」时用玩具 MiniMind（`mm_lite.py`，结构和官方一样：Pre-Norm、RMSNorm、QK-Norm、GQA、SwiGLU）。本机环境没有装 `tokenizers`，所以这里用**字符级编码**（加法世界语料里的 33 个字符 + pad/bos/eos，词表 36）代替 BPE——对「数值为什么坏、坏在哪」的排查没有任何影响。
+
+##CODE
+import sys, os; sys.path.insert(0, ".")
+import math, time, warnings
+import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt
+from matplotlib.colors import LinearSegmentedColormap
+from tc_utils import setup_plot, check, exercise, show_anim
+setup_plot()
+torch.set_num_threads(1)               # 这台机器上还有别的 notebook 在跑：只用 1 个线程
+torch.manual_seed(0); np.random.seed(0)
+T0 = time.time()                       # 记录整本 notebook 的运行时间
+print("torch", torch.__version__)
+
+##MD
+---
+## 1 NaN 和 Inf 是怎么来的
+
+### 1.1 一张表：9 个最常见的来源
+
+IEEE 754 浮点数有两类「特殊值」：**Inf**（溢出：结果太大，超出这个格式能表示的最大值）和 **NaN**（Not a Number：结果在数学上没有定义，比如 0/0、∞−∞）。它们有两条规则决定了训练里的一切麻烦：
+
+- **Inf 会「升级」成 NaN**：∞−∞、∞×0、∞/∞ 都是 NaN。所以溢出往往先出现 Inf，一两个算子之后变成 NaN。
+- **NaN 只进不出**：任何和 NaN 做的算术结果都是 NaN；NaN 和任何数比较（包括它自己）都是 False，所以 `max()`、`clamp()`、`if loss < best` 这类逻辑会悄悄出错。
+
+下面逐条演示（每条一行代码，fp32 和 fp16 都跑一次）：
+
+##CODE
+f16, f32 = torch.float16, torch.float32
+ninf = float("-inf")
+cases = [
+    # (说明, 一行代码, 训练里在哪出现)
+    ("log(0)",                 lambda d: torch.log(torch.tensor(0., dtype=d)),                       "交叉熵里 log(p) 且 p 下溢成 0"),
+    ("0 / 0",                  lambda d: torch.tensor(0., dtype=d) / torch.tensor(0., dtype=d),     "masked mean：有效 token 数为 0"),
+    ("inf − inf",              lambda d: torch.tensor(float('inf'), dtype=d) - float('inf'),        "softmax 里 exp 溢出后再相减/相除"),
+    ("exp(90) / exp(12)",      lambda d: torch.exp(torch.tensor(90. if d == f32 else 12., dtype=d)), "朴素 softmax 不减最大值"),
+    ("sqrt(−1)",               lambda d: torch.sqrt(torch.tensor(-1., dtype=d)),                     "手写 std / 距离时方差算成了负数"),
+    ("70000 存成 fp16",        lambda d: torch.tensor(70000., dtype=d),                              "fp16 激活 / 梯度超过 65504"),
+    ("softmax(全 −inf 行)",    lambda d: torch.softmax(torch.full((3,), ninf, dtype=f32), -1)[0].to(d), "注意力里整行都被 mask"),
+    ("(x−μ)/std，std = 0",     lambda d: ((torch.ones(4, dtype=d) - 1) / torch.ones(4, dtype=d).std())[0], "不加 eps 的归一化，输入是常数"),
+    ("参数 1e38 × 10",         lambda d: torch.tensor(1e38 if d == f32 else 6e4, dtype=d) * 10,      "学习率过大，参数一路涨到溢出"),
+]
+from IPython.display import Markdown, display
+tbl = "| 来源 | fp32 结果 | fp16 结果 | 训练里在哪出现 |\n|---|---|---|---|\n"
+for name, fn, where in cases:
+    r32, r16 = fn(f32).item(), fn(f16).item()
+    tbl += f"| `{name}` | {r32:.4g} | {r16:.4g} | {where} |\n"
+display(Markdown(tbl))
+
+##MD
+几点要注意的：
+
+- `exp` 的溢出阈值在 fp16 里低得惊人：$\ln 65504 \approx 11.09$，**logit 只要超过 11 就溢出**（上表 fp16 那一列用的是 exp(12)）。fp32 / bf16 的阈值是 $\ln(3.4\times10^{38})\approx 88.7$。
+- 「softmax(全 −inf 行)」这一条和 dtype 无关：分母 $\sum e^{-\infty}=0$，分子也是 0，0/0 = NaN。
+- 「std = 0」这一条同理：分子 $x-\mu$ 全是 0，分母也是 0。所以所有归一化都要加 `eps`（第 01 章；handwritten 第 2 章的 LayerNorm/RMSNorm 都有 `eps`）。
+
+下面把「每种格式在哪里溢出、在哪里下溢」画成一张图：左边是 $e^x$ 在三种格式下什么时候变成 inf，右边是三种格式能表示的数量级范围（数字全部来自本机 `torch.finfo` 和实测）。
+
+##CODE
+fig, ax = plt.subplots(1, 2, figsize=(12, 3.8), gridspec_kw={"width_ratios": [1.15, 1]})
+xs = torch.linspace(0, 100, 2001)
+for d, c, lab in [(torch.float32, "#3b4a6b", "fp32"), (torch.bfloat16, "#0b8a64", "bf16"), (torch.float16, "#d9480f", "fp16")]:
+    y = torch.exp(xs.to(d)).float()
+    fin = torch.isfinite(y)
+    ax[0].plot(xs[fin], torch.log10(y[fin]), color=c, lw=2.2 if d != torch.float32 else 4, alpha=.9, label=lab)
+    thr = xs[~fin][0].item()                                  # 网格上第一个变成 inf 的 x
+    ax[0].axvline(thr, color=c, ls="--", lw=1)
+if True:
+    ax[0].annotate(f"fp16：x ≥ ln 65504 ≈ {math.log(65504):.2f}\n时 exp(x) = inf", (11.09, 4.8), xytext=(18, 15), color="#d9480f", fontsize=9,
+                   arrowprops=dict(arrowstyle="->", color="#d9480f", relpos=(0, 0)))
+    ax[0].annotate(f"fp32 / bf16：x ≥ {math.log(torch.finfo(torch.float32).max):.2f}\n时 exp(x) = inf", (88.7, 38), xytext=(50, 30), color="#3b4a6b", fontsize=9,
+                   arrowprops=dict(arrowstyle="->", color="#3b4a6b", relpos=(1, 1)))
+ax[0].set_xlabel("x（例如一个 logit）"); ax[0].set_ylabel("log10 exp(x)"); ax[0].set_title("exp(x) 在哪里溢出：fp16 只能到 x ≈ 11")
+ax[0].legend(loc="lower right")
+# 右：数量级范围
+for k, (d, c, lab) in enumerate([(torch.float32, "#3b4a6b", "fp32"), (torch.bfloat16, "#0b8a64", "bf16"), (torch.float16, "#d9480f", "fp16")]):
+    fi = torch.finfo(d)
+    sub = torch.tensor(2.0 ** -149 if d == torch.float32 else (2.0 ** -133 if d == torch.bfloat16 else 2.0 ** -24)).to(d).item()   # 最小正次正规数（实测能表示）
+    ax[1].barh(k, math.log10(fi.max) - math.log10(fi.tiny), left=math.log10(fi.tiny), color=c, alpha=.85, height=.5)
+    ax[1].barh(k, math.log10(fi.tiny) - math.log10(sub), left=math.log10(sub), color=c, alpha=.3, height=.5)
+    ax[1].text(math.log10(fi.max) + 1, k, f"max {fi.max:.4g}", va="center", fontsize=9)
+    ax[1].text(math.log10(sub) - 1, k + .34, f"最小 {sub:.3g}", va="center", ha="left", fontsize=8.5, color=c)
+ax[1].set_yticks([0, 1, 2], ["fp32", "bf16", "fp16"]); ax[1].set_xlim(-48, 52); ax[1].set_ylim(-.5, 2.65)
+ax[1].set_xlabel("log10 |x|（深色 = 正规数，浅色 = 次正规数，左边之外下溢成 0，右边之外溢出成 inf）")
+ax[1].set_title("三种格式的数量级范围：bf16 和 fp32 一样宽，fp16 窄得多")
+plt.tight_layout(); plt.show()
+print("fp16 次正规数:", torch.tensor(2.0 ** -24, dtype=torch.float16).item(), "  2^-25 存成 fp16:", torch.tensor(2.0 ** -25, dtype=torch.float16).item())
+
+##MD
+**怎么读：** bf16 的指数位和 fp32 一样多（8 位），所以**范围**和 fp32 几乎一样（上限都约 $3.4\times10^{38}$），代价是尾数只有 7 位、精度粗（distributed 第 1 章 1.3 节）；fp16 的范围只有 $[5.96\times10^{-8},\ 65504]$。这就是为什么 fp16 训练里 NaN 的头号来源是「溢出 + 下溢」，而 bf16 训练里 NaN 更多来自「真正的数学问题」（0/0、全 mask 行、学习率过大让参数发散）。
+
+### 1.2 一个 NaN 怎么在一步之内污染整个模型
+
+面试常问：「batch 里只有一条坏样本，为什么整个模型就废了？」下面用一个 4 层 MLP 亲眼看一遍。batch 有 8 条样本，**只有第 0 条的一个特征是 NaN**（比如数据预处理时除了 0）：
+
+1. **前向**：NaN 只在第 0 条样本那一行传播（行与行之间在 MLP 里不交互），所以每层激活里正好 1/8 是 NaN；
+2. **loss**：`mean()` 把 8 条样本加在一起 → loss 是 NaN；
+3. **反向**：$\partial L/\partial W = X^\top \delta$ 是**对 batch 求和**，第 0 行的 NaN 会进入每一个权重的梯度；
+4. **optimizer.step()**：$W \leftarrow W - \eta\cdot\text{NaN}$，参数变 NaN；AdamW 的 $m, v$ 也变 NaN，**以后每一步都是 NaN**，就算后面的数据全是干净的。
+
+##CODE
+torch.manual_seed(0)
+mlp = nn.Sequential(nn.Linear(8, 16), nn.ReLU(), nn.Linear(16, 16), nn.ReLU(), nn.Linear(16, 16), nn.ReLU(), nn.Linear(16, 4))
+lin_idx = [0, 2, 4, 6]                                   # 4 个 Linear 在 Sequential 里的下标
+opt_mlp = torch.optim.AdamW(mlp.parameters(), lr=1e-3)
+xb, yb = torch.randn(8, 8), torch.randint(0, 4, (8,))
+xb[0, 3] = float("nan")                                  # 只有一个数是 NaN
+
+nan_frac = lambda t: torch.isnan(t).float().mean().item()
+acts = {}
+hooks = [mlp[i].register_forward_hook(lambda m, inp, out, i=i: acts.__setitem__(i, out.detach())) for i in lin_idx]
+loss = F.cross_entropy(mlp(xb), yb)
+row_fwd = [nan_frac(acts[i]) for i in lin_idx]
+loss.backward()
+row_grad = [nan_frac(mlp[i].weight.grad) for i in lin_idx]
+opt_mlp.step(); opt_mlp.zero_grad()
+row_param = [nan_frac(mlp[i].weight) for i in lin_idx]
+_ = mlp(torch.randn(8, 8))                               # 下一步：一个完全干净的 batch
+row_next = [nan_frac(acts[i]) for i in lin_idx]
+for h in hooks: h.remove()
+print("loss =", loss.item())
+
+M_ = np.array([row_fwd, row_grad, row_param, row_next])
+fig, ax = plt.subplots(figsize=(8.6, 3.4))
+cmap = LinearSegmentedColormap.from_list("nan", ["#eef0f5", "#f4a6a6", "#c92a2a"])
+ax.imshow(M_, cmap=cmap, vmin=0, vmax=1, aspect="auto")
+for r in range(4):
+    for c in range(4):
+        ax.text(c, r, f"{M_[r, c]:.1%}", ha="center", va="center", fontsize=12, color="white" if M_[r, c] > .5 else "#14110f")
+ax.set_xticks(range(4), ["Linear 1", "Linear 2", "Linear 3", "Linear 4（输出）"])
+ax.set_yticks(range(4), ["① 前向激活", "② 反向梯度 ∂L/∂W", "③ step 后的权重", "④ 下一步（干净 batch）激活"])
+ax.set_title("一个 NaN 的传播：每格 = 这一项里 NaN 元素的比例")
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 第 ① 行每层正好 12.5%（= 1/8，只有坏样本那一行）；到第 ② 行梯度直接跳到 100%：坏样本那一行在每一层都是 NaN（ReLU(NaN) 还是 NaN），反向时误差信号 $\delta$ 的那一行也全是 NaN，而 $\partial L/\partial W = X^\top\delta$ 对 batch 求和，坏样本那一行的 NaN 进了每一个权重元素。第 ③ 行 step 之后权重的 NaN 比例和梯度一样；第 ④ 行喂一个完全干净的 batch，**所有激活都是 NaN**——模型已经死了，只能回滚 checkpoint。
+
+**梯度裁剪救不了 NaN，还会帮倒忙**。`clip_grad_norm_` 先算所有梯度的总范数 $\|g\|$，再把每个梯度乘 $\min(1, c/\|g\|)$。只要有一个元素是 inf，$\|g\|=\infty$，系数变成 0：**所有正常的梯度被清零**、inf 那个元素变成 $\infty\times0=$ NaN；有一个 NaN 则总范数是 NaN，所有梯度都乘了 NaN：
+
+##CODE
+for bad in [float("inf"), float("nan")]:
+    p1, p2 = nn.Parameter(torch.ones(3)), nn.Parameter(torch.ones(3))
+    p1.grad = torch.tensor([1., bad, 1.]); p2.grad = torch.tensor([1., 2., 3.])
+    total = torch.nn.utils.clip_grad_norm_([p1, p2], max_norm=1.0)
+    print(f"一个梯度元素 = {bad}:  总范数 = {total.item()}   p1.grad = {p1.grad.tolist()}   p2.grad（本来完全正常）= {p2.grad.tolist()}")
+try:
+    p1.grad = torch.tensor([1., float("nan"), 1.])
+    torch.nn.utils.clip_grad_norm_([p1, p2], max_norm=1.0, error_if_nonfinite=True)
+except RuntimeError as e:
+    print("error_if_nonfinite=True 时直接报错：", str(e)[:90], "…")
+
+##MD
+所以：**梯度裁剪只防「大」，不防「坏」**。`clip_grad_norm_` 的返回值（裁剪前的总范数）是最便宜的健康检查——它不是有限数，这一步就不该 `step()`。这正是下一节守卫要做的事，也是 fp16 的 `GradScaler` 内部做的事（发现 inf 就跳过这一步，见第 5 节）。
+
+---
+## 2 定位工具箱
+
+出事之后，要回答 4 个问题：**哪一步**（第几个 step 第一次出现）→ **哪条数据**（这个 batch 本身有没有问题）→ **哪一层**（前向里第一个产生非有限值的模块）→ **哪个算子**（反向里第一个产生 NaN 的算子）。下面 4 个工具各回答一个。
+
+先准备玩具 MiniMind 和字符级数据：
+
+##CODE
+from mm_lite import MiniMindForCausalLM, toy_config, read_jsonl, get_lr
+
+rows = read_jsonl("toy_data/pretrain_toy.jsonl")
+chars = sorted(set("".join(r["text"] for r in rows)))
+PAD, BOS, EOS = 0, 1, 2
+stoi = {c: i + 3 for i, c in enumerate(chars)}
+V, SEQ = len(chars) + 3, 48
+data = torch.full((len(rows), SEQ), PAD)
+for i, r in enumerate(rows):
+    ids = [BOS] + [stoi[c] for c in r["text"]][: SEQ - 2] + [EOS]
+    data[i, : len(ids)] = torch.tensor(ids)
+
+def get_batch(step, bs=12):
+    """第 step 步的 batch（由 step 决定随机数：出事后能精确复现同一个 batch）。"""
+    g = torch.Generator().manual_seed(1000 + step)
+    x = data[torch.randint(0, len(data), (bs,), generator=g)]
+    y = x.clone(); y[x == PAD] = -100
+    return x, y
+
+def masked_lm_loss(logits, labels):
+    """按有效 token 求平均的 LM loss：sum(ce * mask) / mask.sum()。很多 SFT 实现都这么写。"""
+    lg, tg = logits[:, :-1], labels[:, 1:]
+    mask = (tg != -100).float()
+    ce = F.cross_entropy(lg.reshape(-1, lg.size(-1)), tg.clamp(min=0).reshape(-1), reduction="none").view_as(mask)
+    return (ce * mask).sum() / mask.sum()
+
+def new_model(seed=0):
+    torch.manual_seed(seed)
+    return MiniMindForCausalLM(toy_config(vocab_size=V))
+
+m0 = new_model()
+print(f"词表 {V}，序列长 {SEQ}，样本 {len(data)} 条；玩具 MiniMind 参数 {sum(p.numel() for p in m0.parameters()) / 1e6:.2f}M")
+print("第一条：", rows[0]["text"])
+
+##MD
+### 2.1 工具 a：每步检查 `isfinite`，出事就停下、把现场存下来
+
+最便宜也最重要的一步。要点：
+
+- 检查 **loss** 和 **裁剪前的梯度总范数**（`clip_grad_norm_` 的返回值）两样。loss 有限但梯度不有限的情况是存在的（比如反向里某个算子在某些输入上导数是 inf，2.3 节会看到）。
+- 出事时**先不要 `step()`**，把「现场」存盘：这个 batch（或者能重新生成它的随机种子 / 数据下标）、模型参数、优化器状态、step 号。有了现场，问题就能在单机上离线复现。
+- 然后可以选择**停止**（调试时）或**跳过这个 batch 继续**（长训练里，配合报警）。
+
+我们制造一个真实会发生的数据问题：第 20 步的 batch 里**所有 label 都是 −100**（SFT 里这种情况很常见：一个 micro-batch 里的样本回复部分全部被 `max_length` 截掉了，minimind-tutorial 第 3 章 3.2 节演示过截断）。用 `sum(ce * mask) / mask.sum()` 算 loss 时就是 0/0：
+
+##CODE
+BAD_STEP = 20
+def get_batch_maybe_bad(step, bs=12, bad_step=BAD_STEP):
+    x, y = get_batch(step, bs)
+    if step == bad_step: y[:] = -100          # 这个 batch 的回复全被截掉了：没有一个有效 label
+    return x, y
+
+def train(steps, lr=3e-3, guard=False, seed=0, log_layers=False, bad_step=BAD_STEP, dump_dir="/tmp/nan_dump"):
+    model = new_model(seed)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
+    hist = {"loss": [], "gnorm": [], "layers": [], "skipped": []}
+    for step in range(steps):
+        for g in opt.param_groups: g["lr"] = get_lr(step, steps, lr, 0.05)
+        x, y = get_batch_maybe_bad(step, bad_step=bad_step)
+        loss = masked_lm_loss(model(x).logits, y)
+        loss.backward()
+        if log_layers: hist["layers"].append(grad_norms_by_layer(model))
+        gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)   # 返回裁剪前的总范数
+        hist["loss"].append(loss.item()); hist["gnorm"].append(gnorm.item())
+        if guard and not (torch.isfinite(loss) and torch.isfinite(gnorm)):
+            os.makedirs(dump_dir, exist_ok=True)                           # 1) 保存现场
+            torch.save({"step": step, "x": x, "y": y, "model": model.state_dict(), "opt": opt.state_dict()},
+                       f"{dump_dir}/bad_step{step}.pt")
+            print(f"  [守卫] step {step}: loss={loss.item():.4g} gnorm={gnorm.item():.4g} → 跳过这一步，现场已存到 {dump_dir}/bad_step{step}.pt")
+            hist["skipped"].append(step)
+            opt.zero_grad(set_to_none=True)                                # 2) 丢掉这一步的梯度，不 step
+            continue
+        opt.step(); opt.zero_grad(set_to_none=True)
+        if not guard and step > BAD_STEP + 8: break                        # 没有守卫的那次：坏了之后再看几步就够了
+    return model, hist
+
+def grad_norms_by_layer(model):
+    """把参数按「层 × 子模块」分组，返回 {组名: 这一组所有参数梯度的 L2 范数}。2.4 节详细讲。"""
+    sq = {}
+    for name, p in model.named_parameters():
+        if p.grad is None: continue
+        parts = name.split(".")
+        if parts[1] == "layers":   # model.layers.{i}.self_attn / mlp / *_layernorm
+            key = f"L{parts[2]}." + {"self_attn": "attn", "mlp": "mlp"}.get(parts[3], "norm")
+        else:
+            key = parts[1] if parts[0] == "model" else parts[0]   # embed_tokens / norm（lm_head 和 embed 共享权重）
+        sq[key] = sq.get(key, 0.0) + p.grad.detach().float().pow(2).sum().item()
+    return {k: math.sqrt(v) for k, v in sq.items()}
+
+t = time.time()
+print("无守卫："); m_noguard, h_noguard = train(60, guard=False)
+print("有守卫："); m_guard, h_guard = train(60, guard=True, log_layers=True)
+print(f"（两次训练共 {time.time() - t:.0f}s）")
+print("无守卫 step 18–24 的 loss:", [f"{v:.3f}" for v in h_noguard["loss"][18:25]])
+print("无守卫模型里 NaN 参数的比例:", f"{np.mean([torch.isnan(p).float().mean().item() for p in m_noguard.parameters()]):.0%}")
+
+##CODE
+fig, ax = plt.subplots(1, 2, figsize=(12, 3.6))
+s_ng = np.arange(len(h_noguard["loss"])); s_g = np.arange(len(h_guard["loss"]))
+ax[0].plot(s_g, h_guard["loss"], color="#0b8a64", lw=2, label="有守卫：跳过坏 batch")
+ln = np.array(h_noguard["loss"]); ok = np.isfinite(ln)
+ax[0].plot(s_ng[ok], ln[ok], color="#d9480f", lw=2, label="无守卫")
+ax[0].scatter(s_ng[~ok], np.full((~ok).sum(), 1.0), marker="x", color="#c92a2a", s=40, zorder=3, label="无守卫：loss = NaN")
+ax[0].axvline(BAD_STEP, color="#c92a2a", ls=":", lw=1)
+ax[0].annotate("第 20 步：整个 batch\n没有有效 label（0/0）", (BAD_STEP, 2.2), xytext=(BAD_STEP + 6, 2.6), fontsize=9, color="#c92a2a",
+               arrowprops=dict(arrowstyle="->", color="#c92a2a"))
+ax[0].set_xlabel("step"); ax[0].set_ylabel("loss"); ax[0].set_title("同一个坏 batch：有没有 isfinite 守卫"); ax[0].legend(fontsize=9)
+gn = np.array(h_noguard["gnorm"]); okg = np.isfinite(gn)
+ax[1].semilogy(s_g, h_guard["gnorm"], color="#0b8a64", lw=2, label="有守卫")
+ax[1].semilogy(s_ng[okg], gn[okg], color="#d9480f", lw=2, label="无守卫")
+ax[1].scatter(s_ng[~okg], np.full((~okg).sum(), np.nanmax(gn[okg])), marker="x", color="#c92a2a", s=40, label="梯度范数 = NaN")
+ax[1].set_xlabel("step"); ax[1].set_ylabel("裁剪前的梯度总范数（log）"); ax[1].set_title("clip_grad_norm_ 的返回值：最便宜的健康检查"); ax[1].legend(fontsize=9)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 没有守卫时，第 20 步 loss 和梯度范数都变成 NaN，`clip_grad_norm_` 把 NaN 乘进了所有梯度，`step()` 之后**参数 100% 是 NaN**，之后每一步都是 NaN（红叉一直延续）。有守卫时只丢了一步，曲线和什么都没发生一样。
+
+一个容易踩的细节：如果你用的是 `F.cross_entropy(..., ignore_index=-100)` 的默认 `mean`，全被忽略时 loss 同样打印成 NaN，但**梯度是 0**（下面验证），模型不会坏——日志里看到 NaN、模型却没事，别被吓到；反过来，自己写的 `sum / mask.sum()` 梯度就是 NaN。**loss 是不是 NaN 和梯度是不是 NaN 是两回事，要分别检查。**
+
+##CODE
+z = torch.randn(3, 5, requires_grad=True)
+l = F.cross_entropy(z, torch.full((3,), -100))
+l.backward()
+print("F.cross_entropy 全部 ignore：loss =", l.item(), "  梯度全是 0：", bool((z.grad == 0).all()))
+z2 = torch.randn(3, 5, requires_grad=True); mask = torch.zeros(3)
+l2 = (F.cross_entropy(z2, torch.zeros(3, dtype=torch.long), reduction="none") * mask).sum() / mask.sum()
+l2.backward()
+print("sum(ce*mask)/mask.sum()：loss =", l2.item(), "  梯度里 NaN 的比例：", nan_frac(z2.grad))
+
+##MD
+**复现现场**：守卫存下来的文件就是离线调试的起点。拿出那个 batch 单独前向——如果它**在出事前的 checkpoint 上也算出 NaN**，问题在数据（或数据 + 实现）；如果单独算是正常的，问题在训练状态（参数已经长到危险区、学习率、优化器状态），这是第 6 节流程图的第一个分叉。
+
+##CODE
+dump = torch.load(f"/tmp/nan_dump/bad_step{BAD_STEP}.pt")
+probe = new_model(); probe.load_state_dict(dump["model"])
+with torch.no_grad():
+    l_bad = masked_lm_loss(probe(dump["x"]).logits, dump["y"])
+    l_ok = masked_lm_loss(probe(get_batch(BAD_STEP + 1)[0]).logits, get_batch(BAD_STEP + 1)[1])
+print(f"出事 batch 单独前向：loss = {l_bad.item()}   有效 label 数 = {(dump['y'][:, 1:] != -100).sum().item()}")
+print(f"同一份参数、换一个正常 batch：loss = {l_ok.item():.3f}")
+print("结论：参数没问题，是这个 batch 让 loss 变成 0/0 → 修法：loss 分母写成 mask.sum().clamp(min=1)，或在数据侧过滤掉没有有效 label 的样本")
+
+##MD
+### 2.2 工具 b：前向 hook 找「第一个」坏掉的模块
+
+NaN 一旦出现就会传遍后面所有层，所以**最后一层是 NaN 没有任何信息量**，有信息量的是**第一个**产生非有限值的模块。做法：给每个模块注册 `forward_hook`，按调用顺序记录输出的 `max|x|` 和是否有限；第一个「输入有限、输出不有限」的模块就是元凶。
+
+实现时的几个坑：
+
+- 有的模块输出是 tuple（MiniMind 的 `Attention` 返回 `(output, past_kv)`，`MiniMindBlock` 也返回 tuple），要取出里面的张量；
+- 容器模块（`MiniMindBlock`、`ModuleList`）的 hook 在它的子模块**之后**触发，所以按「hook 触发顺序」排第一的非有限模块一定是最底层的叶子模块——正好是我们要的；
+- 只在调试时挂 hook，用完 `remove()`，否则每一步都多一次 `.abs().max()`，而且会持有激活的引用。
+
+##CODE
+def _first_tensor(o):
+    if torch.is_tensor(o): return o
+    if isinstance(o, (tuple, list)):
+        for v in o:
+            t = _first_tensor(v)
+            if t is not None: return t
+    return None
+
+@torch.no_grad()
+def find_first_nonfinite(model, *inputs, warn=1e4, **kw):
+    """前向一次，返回 (第一个输出非有限的模块, 第一个 max|out| > warn 的模块, 记录表)。
+    记录表按 hook 触发顺序：[(名字, max|out|, out 是否有限, max|in|)]。warn 是「快要出事」的阈值（fp16 训练可设 1e4）。"""
+    records, handles = [], []
+    for name, mod in model.named_modules():
+        if name == "": continue
+        def hook(m, inp, out, name=name):
+            o, i = _first_tensor(out), _first_tensor(inp)
+            if o is None or not o.is_floating_point(): return
+            amax = o.detach().abs().float().nan_to_num(nan=float("inf")).max().item()   # NaN 也记成 inf，方便画图
+            records.append((name, amax, bool(torch.isfinite(o).all()),
+                            i.detach().abs().float().max().item() if (i is not None and i.is_floating_point()) else float("nan")))
+        handles.append(mod.register_forward_hook(hook))
+    try:
+        model(*inputs, **kw)
+    finally:
+        for h in handles: h.remove()                  # 一定要拆掉 hook
+    first = next((r[0] for r in records if not r[2]), None)
+    first_big = next((r[0] for r in records if r[1] > warn), None)
+    return first, first_big, records
+
+# 在训练好的玩具 MiniMind 里人为制造一个坏层：第 2 层 FFN 的 up_proj 被放大到 1e38 量级（模拟参数发散）
+sick = new_model(); sick.load_state_dict(m_guard.state_dict())
+with torch.no_grad():
+    sick.model.layers[2].mlp.up_proj.weight.mul_(1e38)
+x_probe = get_batch(999)[0]
+first, first_big, rec = find_first_nonfinite(sick, x_probe)
+print("第一个输出非有限的模块：", first)
+print("第一个 max|out| > 1e4 的模块：", first_big)
+print(f"{'模块':<42}{'max|in|':>10}{'max|out|':>10}  有限?")
+k0 = [r[0] for r in rec].index(first)
+for name, amax, fin, imax in rec[max(0, k0 - 4): k0 + 5]:
+    tag = "✔" if fin else "✘"
+    if name == first: tag += "  ← 第一个非有限"
+    if name == first_big: tag += "  ← 第一个 > 1e4（真正的元凶）"
+    print(f"{name:<44}{imax:>10.3g}{amax:>10.3g}  {tag}")
+w = sick.model.layers[2].mlp.up_proj.weight
+print(f"\n看 up_proj 的权重：max|W| = {w.abs().max().item():.3g}，isfinite = {bool(torch.isfinite(w).all())}   → 输入正常、权重巨大：是参数的问题，不是数据的问题")
+
+##CODE
+names = [r[0] for r in rec]; amax = np.array([r[1] for r in rec]); fins = np.array([r[2] for r in rec])
+y = np.log10(np.clip(np.where(np.isfinite(amax), amax, 1e40), 1e-3, None))
+fig, ax = plt.subplots(figsize=(13, 4))
+cols = ["#3b4a6b" if f else "#c92a2a" for f in fins]
+ax.bar(range(len(rec)), y + 2, bottom=-2, color=cols, width=.8)     # 从 -2 画起，量级 ~1 的柱子也看得见
+kb = names.index(first_big)
+ax.bar([kb], [y[kb] + 2], bottom=-2, color="#f08c00", width=.8)
+ax.annotate(f"第一个 max|out| > 1e4：\n{first_big}（{amax[kb]:.2g}，还是有限数）", (kb, y[kb] - 6), xytext=(max(0, kb - 30), 14), fontsize=10, color="#d9480f",
+            arrowprops=dict(arrowstyle="->", color="#d9480f", lw=1.5))
+ax.axhline(math.log10(3.4e38), color="#c92a2a", ls="--", lw=1); ax.text(0, 39.3, "fp32 上限 3.4e38（高度 40 的红柱 = inf/NaN）", color="#c92a2a", fontsize=9)
+ax.annotate(f"第一个非有限：\n{first}", (k0, y[k0]), xytext=(max(0, k0 - 30), 27), fontsize=10, color="#c92a2a",
+            arrowprops=dict(arrowstyle="->", color="#c92a2a", lw=1.5))
+short = [n.replace("model.layers.", "L").replace("self_attn", "attn").replace("_layernorm", "_ln").replace("model.", "") for n in names]
+ax.set_xticks(range(len(rec)), short, rotation=90, fontsize=6.5)
+ax.set_ylabel("log10 max|输出|"); ax.set_xlim(-1, len(rec)); ax.set_ylim(-2, 43)
+ax.set_title("前向 hook 记录的每个模块输出（按调用顺序）：up_proj 先变巨大，down_proj 第一个溢出，之后全部 inf/NaN")
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 横轴是 hook 触发顺序（embedding → 第 0 层的 norm、q/k/v/o → … → lm_head）。第 2 层 FFN 的 `up_proj` 之前所有模块的输出都在 $10^{0}$ 量级。然后有两个值得记住的细节：
+
+1. **「第一个非有限」不一定是元凶。** `up_proj` 的输出是 $2.5\times10^{38}$——巨大，但**还是有限数**，所以 `isfinite` 检查放过了它；下一个模块 `down_proj` 把 128 个这么大的数加起来才溢出成 inf（之后 $\infty-\infty$ 变 NaN）。所以 `find_first_nonfinite` 同时报告「第一个 max|out| 超过阈值的模块」：真正的元凶 `up_proj` 在它前面一格。**看 max|x| 的跳变比只看 isfinite 更早**（fp16 训练里把阈值设成 1e4 左右，在溢出前就能报警）。
+2. **定位到层之后，问「输入坏还是权重坏」。** 表格里 `up_proj` 的 `max|in|` 是 3.66，完全正常；权重 max 是 $10^{37}$ 量级，一眼看出是参数发散。真实训练里对应的就是「学习率过大 / 某层参数一路长大」。
+
+（顺带一个 hook 的坑：表里第 2 层的激活函数显示成 `model.layers.0.mlp.act_fn`。这是因为 `mm_lite` 和官方代码一样，激活函数来自全局字典 `ACT2FN`，**所有层共用同一个 `nn.SiLU` 对象**，`named_modules()` 只给它第一个名字。hook 挂在共享模块上会在每一层都触发，看名字时要心里有数。）
+
+下面这个动画（14 步）把 1.2 节和这一节串起来：一个 4 层小网络的前向在 fp16 里算，训练到第 25 步时 logits 超过 $\ln 65504\approx11.09$ → 手写 softmax 里 exp 上溢成 inf → inf/inf = NaN → NaN 进入 loss → 反向时梯度里出现 NaN 列（ReLU 的反向把未激活单元的 NaN 挡成 0，所以是 1/4～1/3 而不是 100%）→ `step()` 后参数被写进 NaN，下一次前向全部 NaN；然后回放这一步、用 hook 逐层查 `isfinite`，找到元凶是没减最大值的 softmax。后半段是 2.4 节和第 3 节的梯度范数热力图（换成 12 层 tanh MLP：gain 4 爆炸、加裁剪、改回 gain 1），以及第 5 节的 fp16 数轴和 loss scaling。
+
+操作：点 ▶ 播放，或用 ← → 翻页、拖动进度条、点右侧步骤列表跳到任意一步。所有数都是页面里用 JS 真算出来的（固定随机种子），fp16 的舍入和溢出按 IEEE 半精度规则逐元素模拟。
+
+##CODE tags=anim:nan
+show_anim("nan")
+
+##MD
+### 2.3 工具 c：`torch.autograd.set_detect_anomaly(True)`：反向里第一个产生 NaN 的算子
+
+前向 hook 管前向。有一类 NaN **只在反向出现**：前向完全正常，loss 正常，梯度却是 NaN。经典例子是「用 `torch.where` 屏蔽掉危险区域」：
+
+```python
+y = torch.where(x > 0, torch.sqrt(x), torch.zeros_like(x))   # 前向：x ≤ 0 的位置取 0，看起来很安全
+```
+
+`torch.where` 的反向会把梯度分给**两个分支**，没被选中的分支拿到的梯度是 0；但 `sqrt` 在 $x=0$ 处的导数 $\frac{1}{2\sqrt{x}}=\infty$，$0\times\infty=\text{NaN}$。负数处 `sqrt` 的前向就是 NaN，导数也是 NaN，同样 $0\times\text{NaN}=\text{NaN}$。
+
+`set_detect_anomaly(True)` 会在前向时记录每个算子的 Python 调用栈，反向时检查每个算子的输出，**第一个返回 NaN 的反向算子直接抛 RuntimeError**，并打印它对应的**前向那一行代码**：
+
+##CODE
+x_w = torch.tensor([4.0, 1.0, 0.0, -1.0], requires_grad=True)
+y_w = torch.where(x_w > 0, torch.sqrt(x_w), torch.zeros_like(x_w))
+y_w.sum().backward()
+print("前向结果：", y_w.tolist(), "（全部有限）")
+print("梯度：    ", x_w.grad.tolist(), "← x=0 和 x<0 处是 NaN")
+
+x_w.grad = None
+with warnings.catch_warnings(record=True) as wlist:
+    warnings.simplefilter("always")
+    try:
+        with torch.autograd.set_detect_anomaly(True):
+            y_w = torch.where(x_w > 0, torch.sqrt(x_w), torch.zeros_like(x_w))
+            y_w.sum().backward()
+    except RuntimeError as e:
+        print("\nanomaly 模式抛出的错误：", e)
+for wm in wlist:
+    msg = str(wm.message)
+    if "Error detected" in msg:
+        lines = [l for l in msg.splitlines() if l.strip()]
+        print("同时以警告形式给出的前向调用栈（第一行 + 最内层两行）：")
+        print("   ", lines[0]); [print("   ", l) for l in lines[-2:]]
+
+# 修法：先把危险区域的「输入」换成安全值，再进 sqrt（double-where 技巧）
+x_w.grad = None
+safe_x = torch.where(x_w > 0, x_w, torch.ones_like(x_w))
+y_w = torch.where(x_w > 0, torch.sqrt(safe_x), torch.zeros_like(x_w))
+y_w.sum().backward()
+print("\n修复后的梯度：", x_w.grad.tolist())
+
+##MD
+anomaly 模式很慢（每个算子都要存调用栈、反向时逐个检查），**只在复现问题时打开**，不要放在训练循环里常开。在玩具 MiniMind 上量一下开销：
+
+##CODE
+def fwd_bwd(model, x, y):
+    masked_lm_loss(model(x).logits, y).backward(); model.zero_grad(set_to_none=True)
+mm_t = new_model(); xb_t, yb_t = get_batch(0)
+fwd_bwd(mm_t, xb_t, yb_t)
+def timeit(fn, n=5):
+    best = 1e9
+    for _ in range(n):
+        t = time.perf_counter(); fn(); best = min(best, time.perf_counter() - t)
+    return best
+t_plain = timeit(lambda: fwd_bwd(mm_t, xb_t, yb_t))
+with torch.autograd.set_detect_anomaly(True):
+    t_anom = timeit(lambda: fwd_bwd(mm_t, xb_t, yb_t))
+print(f"普通：{t_plain * 1e3:.0f} ms/步   anomaly 模式：{t_anom * 1e3:.0f} ms/步   → 慢 {t_anom / t_plain:.1f} 倍（CPU 上的玩具模型；GPU 上还会因为同步变得更慢）")
+
+##MD
+### 2.4 工具 d：每层梯度范数 + 热力图（本章核心图）
+
+前三个工具都是「出事之后」用的。**每层梯度范数**是「出事之前」就该一直记录的东西：总范数（`clip_grad_norm_` 的返回值）只告诉你「梯度大了」，分层范数告诉你**哪一层先大起来、是突然跳还是慢慢涨、是一层的问题还是全局的问题**。
+
+`grad_norms_by_layer(model)` 在 2.1 节已经定义：把参数按「第 l 层的 attn / mlp / norm」和 embedding、最终 norm 分组，每组算 $g=\sqrt{\sum_{p\in\text{组}}\|\nabla p\|_2^2}$。各组平方和再开方就等于总范数，下面先验证这一点，然后画热力图：**横轴 step，纵轴层（从下往上 = 从输入到输出），颜色 = $\log_{10} g$**。
+
+我们对比两次训练：2.1 节有守卫的那次（lr = 3e-3，正常）和一次 lr = 1e-1 的「学习率过大」训练。
+
+##CODE
+mm_c = new_model(); xb_c, yb_c = get_batch(0)
+masked_lm_loss(mm_c(xb_c).logits, yb_c).backward()
+per = grad_norms_by_layer(mm_c)
+total = torch.nn.utils.clip_grad_norm_(mm_c.parameters(), float("inf"))     # max_norm=inf：只算范数、不裁剪
+check("分组范数的平方和开方 = 总范数", torch.tensor(math.sqrt(sum(v * v for v in per.values()))), total)
+
+m_hot, h_hot = train(60, lr=1e-1, guard=True, log_layers=True, bad_step=None)     # 这次不放坏 batch
+GROUPS = ["embed_tokens"] + [f"L{l}.{s}" for l in range(4) for s in ["attn", "mlp", "norm"]] + ["norm"]
+
+def heat_matrix(hist):
+    return np.array([[math.log10(max(h.get(g, 0.0), 1e-12)) for h in hist["layers"]] for g in GROUPS])
+
+def draw_heat(ax, Mh, title, vmin, vmax, ylabels=True):
+    cm = plt.get_cmap("magma").copy(); cm.set_bad("#9aa0ad")          # NaN（守卫跳过的那一步）画成灰色
+    im = ax.imshow(np.ma.masked_invalid(Mh), aspect="auto", origin="lower", cmap=cm, vmin=vmin, vmax=vmax, interpolation="nearest")
+    ax.set_yticks(range(len(GROUPS)), GROUPS if ylabels else [""] * len(GROUPS), fontsize=8)
+    ax.set_xlabel("step"); ax.set_title(title, fontsize=11)
+    return im
+
+H1, H2 = heat_matrix(h_guard), heat_matrix(h_hot)
+vmin, vmax = np.nanmin([H1, H2]), np.nanmax([H1, H2])
+fig = plt.figure(figsize=(13, 6.2))
+gs = fig.add_gridspec(2, 3, height_ratios=[2.2, 1], width_ratios=[1, 1, .04], hspace=.45, wspace=.12)
+a1, a2, cax = fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1]), fig.add_subplot(gs[0, 2])
+im = draw_heat(a1, H1, "lr = 3e-3（正常）：每行颜色稳定，随训练缓慢变暗", vmin, vmax)
+draw_heat(a2, H2, "lr = 1e-1（过大）：先整列变亮，之后 L1–L3 attn 变黑", vmin, vmax, ylabels=False)
+fig.colorbar(im, cax=cax, label="log10 梯度范数")
+b1 = fig.add_subplot(gs[1, :2])
+b1.plot(h_guard["loss"], color="#0b8a64", lw=2, label="lr = 3e-3")
+b1.plot(h_hot["loss"], color="#d9480f", lw=2, label="lr = 1e-1")
+b1.set_xlabel("step"); b1.set_ylabel("loss"); b1.legend(); b1.set_title("对应的 loss 曲线")
+k_peak = int(np.nanargmax(h_hot["gnorm"]))
+a2.annotate(f"总范数峰值 {h_hot['gnorm'][k_peak]:.1f}\n（step {k_peak}）", (k_peak, len(GROUPS) - 1), xytext=(k_peak + 12, len(GROUPS) - 3.5),
+            color="white", fontsize=9, arrowprops=dict(arrowstyle="->", color="white"))
+plt.show()
+print("lr=3e-3 总范数范围: %.2f – %.2f；lr=1e-1: %.2f – %.2f" % (min(h_guard["gnorm"]), max(h_guard["gnorm"]), min(h_hot["gnorm"]), max(h_hot["gnorm"])))
+for g_ in ["L1.attn", "L2.attn", "L3.attn", "L0.mlp"]:
+    i_ = GROUPS.index(g_)
+    print(f"  {g_:8s} step 30–59 梯度范数中位数：lr=3e-3 {10 ** np.nanmedian(H1[i_, 30:]):.1e}   lr=1e-1 {10 ** np.nanmedian(H2[i_, 30:]):.1e}")
+print("q_proj 权重的 Frobenius 范数（4 层平均）：lr=3e-3 %.1f   lr=1e-1 %.1f" % tuple(np.mean([m.model.layers[l].self_attn.q_proj.weight.norm().item() for l in range(4)]) for m in [m_guard, m_hot]))
+print("lr=1e-1 的 loss：开始 %.2f，最高 %.2f（step %d），最后 %.2f；lr=3e-3 最后 %.2f" % (h_hot["loss"][0], max(h_hot["loss"]), int(np.argmax(h_hot["loss"])), h_hot["loss"][-1], h_guard["loss"][-1]))
+
+##MD
+**怎么读这张图（本章最重要的一张）：**
+
+- **左图（正常）**：每一行的颜色在整个训练里基本稳定，随着 loss 下降缓慢变暗；第 20 步那一列是灰的，是守卫跳过的坏 batch。最亮的一行是 `embed_tokens`——玩具 MiniMind 的 embedding 和 `lm_head` **共享权重**（`tie_word_embeddings=True`），这一组的梯度包含了输出层的梯度，所以最大，这是正常的。各个 `norm` 组（RMSNorm 的增益向量，参数很少）最暗，也正常。**先记住正常长什么样**，出问题时才看得出哪里不一样。
+- **右图（lr = 1e-1）**：前几步**整列一起变亮**——不是某一层的问题，是全局的：学习率太大，参数一步走太远，loss 从 3.6 冲到 8.3（下面的 loss 曲线）。注意这次训练开着 `clip_grad_norm_(1.0)`（MiniMind 默认），**裁剪限制了每步梯度的大小，但 AdamW 每个元素的更新量 $m/\sqrt{v}$ 对梯度的整体缩放几乎不敏感（大约总是 lr 量级）**，所以裁剪挡不住大学习率。
+- 更隐蔽的是之后：L1–L3 的 attn 那几行**变成黑色**（梯度范数从正常的 ~1e-1 掉到 ~1e-4），loss 卡在 2.4 左右下不去。打印的权重范数给了线索：q_proj 的范数涨了约 20 倍。被 RMSNorm / QK-Norm 包住的权重有**尺度不变性**（权重整体放大 $c$ 倍，输出不变、梯度缩小 $c$ 倍），权重一旦被大学习率推大，这些层的有效学习率就塌了——**爆炸之后接着是「假死」**。只看总范数（0.2–8）完全看不出这件事，分层热力图一眼就能看到。
+
+**面试时怎么说：** 「我会在训练里按层记录梯度范数，画 step × 层 的热力图。整列一起亮是全局问题，通常是学习率 / warmup；某一行先亮再传开是局部问题，去看那一层的输入和权重；某几行变黑是那几层不学了，可能是饱和、死神经元或者被 norm 吸收的权重膨胀。」
+##MD
+---
+## 3 梯度消失与爆炸：深网络的「指纹」
+
+第 04 章从「初始化怎么选」的角度讲了信号在深网络里怎么逐层放大或衰减；这一节换成**排查**的视角：训练已经在跑了，怎么从每层梯度范数里**认出**是消失还是爆炸，以及各种修法分别改变了热力图的哪一部分。
+
+**为什么会逐层放大 / 衰减。** 反向传播时，第 $l$ 层的误差信号是上一层的乘上一个雅可比矩阵：
+
+$$\delta_{l} = J_{l+1}^\top\,\delta_{l+1}, \qquad J_{l+1} = \mathrm{diag}\big(\phi'(a_{l+1})\big)\,W_{l+1}$$
+
+$L$ 层下来就是 $L$ 个矩阵连乘。只要每层雅可比的「典型放大倍数」稍微偏离 1，连乘之后就是指数级的差距：
+
+- **消失**：sigmoid 的导数最大只有 0.25，乘 24 次以后，靠近输入的层几乎收不到梯度——**底层不学**；
+- **爆炸**：tanh 前向是有界的（输出在 ±1），但如果权重太大（初始化标准差远大于 $1/\sqrt{n}$），反向每层把误差放大好几倍，**越往输入走梯度越大**。
+
+用一个 24 层、宽 64 的 MLP 在同一个回归任务上对比 4 种配置（SGD，lr = 0.05，60 步）：
+
+| 配置 | 激活 | 权重初始化 std | 结构 | 预期 |
+|---|---|---|---|---|
+| A 消失 | sigmoid | $1/\sqrt{n}$ | 直连 | 底层梯度 ≈ 0 |
+| B 爆炸 | tanh | $4/\sqrt{n}$ | 直连 | 底层梯度巨大 |
+| C 爆炸 + 裁剪 | tanh | $4/\sqrt{n}$ | 直连，`clip_grad_norm_(1.0)` | 每步总范数被压住 |
+| D 修好 | ReLU | $\sqrt{2}/\sqrt{n}$（He） | Pre-LN 残差块 + 最终 LN | 各层差不多 |
+
+##CODE
+D_IN, WID, DEPTH = 16, 64, 24
+torch.manual_seed(0)
+X_reg = torch.randn(512, D_IN); w_teacher = torch.randn(D_IN, 1)
+Y_reg = torch.tanh(X_reg @ w_teacher / 4)                       # 一个简单的回归目标，方差 ≈ 0.39
+
+class DeepMLP(nn.Module):
+    def __init__(self, act, gain, resid=False):
+        super().__init__()
+        self.inp = nn.Linear(D_IN, WID); self.out = nn.Linear(WID, 1)
+        self.layers = nn.ModuleList(nn.Linear(WID, WID) for _ in range(DEPTH))
+        self.act, self.resid = act, resid
+        self.norms = nn.ModuleList(nn.LayerNorm(WID) for _ in range(DEPTH)) if resid else None
+        self.final_norm = nn.LayerNorm(WID) if resid else nn.Identity()
+        for l in self.layers:
+            nn.init.normal_(l.weight, std=gain / math.sqrt(WID)); nn.init.zeros_(l.bias)
+    def forward(self, x):
+        h = self.inp(x)
+        for i, l in enumerate(self.layers):
+            if self.resid: h = h + l(self.act(self.norms[i](h))) / math.sqrt(DEPTH)   # Pre-LN 残差，分支按 1/√L 缩放（第 04 章）
+            else:          h = self.act(l(h))
+        return self.out(self.final_norm(h))
+
+def run_deep(act, gain, resid=False, clip=None, lr=0.05, steps=60):
+    torch.manual_seed(1)
+    m = DeepMLP(act, gain, resid); opt = torch.optim.SGD(m.parameters(), lr=lr)
+    G, L = [], []
+    for s in range(steps):
+        idx = torch.randint(0, 512, (64,))
+        loss = F.mse_loss(m(X_reg[idx]), Y_reg[idx]); opt.zero_grad(); loss.backward()
+        if clip: torch.nn.utils.clip_grad_norm_(m.parameters(), clip)    # C：记录「裁剪之后真正用来更新的梯度」
+        G.append([l.weight.grad.norm().item() for l in m.layers]); L.append(loss.item())
+        opt.step()
+    return np.array(G).T, np.array(L)                                    # G: [层, step]
+
+CFG = [("A 消失：sigmoid", torch.sigmoid, 1.0, False, None), ("B 爆炸：tanh, std=4/√n", torch.tanh, 4.0, False, None),
+       ("C 爆炸 + 裁剪 1.0", torch.tanh, 4.0, False, 1.0), ("D 修好：He 初始化 + Pre-LN 残差", F.relu, math.sqrt(2), True, None)]
+res_deep = {name: run_deep(a, g, r, c) for name, a, g, r, c in CFG}
+for name, (G, L) in res_deep.items():
+    print(f"{name:<28} step0 梯度：底层 {G[0, 0]:.1e} / 顶层 {G[-1, 0]:.1e}   step59：底层 {G[0, -1]:.1e} / 顶层 {G[-1, -1]:.1e}   loss {L[0]:.3f} → 最后 10 步均值 {L[-10:].mean():.3f}")
+
+##CODE
+fig = plt.figure(figsize=(14, 7.2))
+gs = fig.add_gridspec(2, 5, width_ratios=[1, 1, 1, 1, .05], height_ratios=[1.5, 1], hspace=.42, wspace=.18)
+allv = np.concatenate([np.log10(np.clip(G, 1e-20, None)).ravel() for G, _ in res_deep.values()])
+vmin, vmax = -17, 4
+for k, (name, (G, L)) in enumerate(res_deep.items()):
+    ax = fig.add_subplot(gs[0, k])
+    im = ax.imshow(np.log10(np.clip(G, 1e-20, None)), aspect="auto", origin="lower", cmap="magma", vmin=vmin, vmax=vmax, interpolation="nearest")
+    ax.set_title(name, fontsize=10.5); ax.set_xlabel("step")
+    ax.set_ylabel("层（下 = 靠近输入）" if k == 0 else ""); ax.set_yticks([0, 11, 23], ["1", "12", "24"])
+fig.colorbar(im, cax=fig.add_subplot(gs[0, 4]), label="log10 ‖∇W_l‖")
+# 下左：step 0 的「指纹」：梯度范数 vs 层
+ax = fig.add_subplot(gs[1, :2])
+cols4 = ["#5d5a66", "#d9480f", "#b5257f", "#0b8a64"]
+for (name, (G, L)), c in zip(res_deep.items(), cols4):
+    ax.semilogy(range(1, DEPTH + 1), G[:, 0], "o-", ms=3, color=c, label=name)
+ax.set_xlabel("层（1 = 靠近输入）"); ax.set_ylabel("step 0 的梯度范数"); ax.set_title("初始化时的指纹：消失是向输入方向指数下降，爆炸是指数上升", fontsize=10.5)
+ax.legend(fontsize=8, loc="lower right", ncol=2)
+ax = fig.add_subplot(gs[1, 2:4])
+for (name, (G, L)), c in zip(res_deep.items(), cols4):
+    ax.plot(L, color=c, lw=1.8, label=name)
+ax.axhline(Y_reg.var().item(), color="#999", ls=":", lw=1); ax.text(59, 1.1, "灰色虚线 = 只预测常数时的 loss（目标方差 0.39）", fontsize=8.5, color="#777", ha="right")
+ax.set_ylim(0, 1.2); ax.set_xlabel("step"); ax.set_ylabel("MSE loss"); ax.set_title("loss：只有 D 真正在学", fontsize=10.5)
+plt.show()
+
+##MD
+**怎么读：**
+
+- **A 消失（sigmoid）**：热力图从上往下由亮变黑，step 0 时顶层梯度 $1.3\times10^{-1}$、底层 $8.6\times10^{-16}$，**差了 14 个数量级**（左下图那条灰线是一条直线 = 每层乘一个固定的小于 1 的倍数）。底下十几层等于没在训练；loss 停在 0.41，和「只预测常数」（0.39）差不多。
+- **B 爆炸（tanh，权重太大）**：方向反过来，**越靠近输入梯度越大**：step 0 底层 $6.9\times10^{3}$、顶层 0.42。SGD 用这么大的梯度走一步，底层权重被推得很大，tanh 立刻饱和；之后底层梯度又掉到 $10^{-3}$ 量级（热力图最底下一行变暗、闪烁），loss 在 0.46 附近乱跳——**爆炸之后紧跟着饱和**，和 2.4 节 MiniMind 大学习率时看到的是同一个故事。
+- **C 爆炸 + 裁剪**：画的是**裁剪后**真正用来更新的梯度。裁剪把每步总范数压到 1，热力图整体「变平、变暗」，不会再有一步走飞；但**层与层之间的比例没变**（底层仍比顶层大 4 个数量级），病因还在，loss 0.73 甚至比 B 还差。**裁剪是安全带，不是治疗。**
+- **D 修好**：He 初始化 + Pre-LN 残差（第 04 章），每层梯度都在 $10^{-1}$ 附近，热力图是一片均匀的颜色，loss 降到 0.036。残差让 $\delta_l = \delta_{l+1} + (\cdots)$，梯度有一条不经过连乘的「直通路」；LN 把每层输入的尺度拉回 1。
+
+**修法对照表**（从「治本」到「止血」）：
+
+| 症状（热力图上） | 可能原因 | 修法 |
+|---|---|---|
+| 从输出到输入逐层变暗（消失） | 饱和激活（sigmoid/tanh）、初始化太小、没有残差 | 换 ReLU/GELU/SwiGLU；He/Xavier 初始化；加残差和 norm |
+| 从输出到输入逐层变亮（爆炸） | 初始化太大、没有 norm、深度太深 | 正确初始化 + 残差分支缩放（第 04 章）；加 norm |
+| 整列同时变亮（某几步） | 学习率太大 / warmup 太短、坏 batch | 降 lr、加长 warmup；守卫跳过坏 batch |
+| 某一行先变亮再传开 | 局部问题：某层参数发散、注意力 logits 爆炸 | 前向 hook 查那一层；QK-Norm；z-loss |
+| 全程很亮但没有 NaN | 已经在靠裁剪「硬扛」 | 裁剪只是止血：查 lr 和初始化 |
+
+**面试时怎么说：** 「梯度消失和爆炸本质上是反向传播里雅可比连乘的结果。我会看每层梯度范数随深度的变化：指数下降是消失，指数上升是爆炸。治本靠初始化、残差、归一化；梯度裁剪只是防止单步走飞的安全带，它不改变层间的比例。」
+
+---
+## 4 注意力与输出层里的数值问题
+
+Transformer 里最容易出数值问题的两个地方都是 **softmax**：注意力的 $\mathrm{softmax}(QK^\top/\sqrt d)$ 和输出层的 $\mathrm{softmax}(z)$。softmax 对输入的**绝对大小**极其敏感：logits 一大，要么 exp 溢出（fp16 里 logit > 11 就溢出，1.1 节），要么输出几乎是 one-hot、梯度几乎为 0（饱和）。
+
+### 4.1 为什么要除以 $\sqrt d$
+
+Attention Is All You Need（arXiv 1706.03762）**3.2.1 节**的原话大意：$d_k$ 大的时候点积的量级变大，把 softmax 推进梯度极小的区域，所以要除以 $\sqrt{d_k}$；脚注 4 给了理由：如果 $q, k$ 的各分量独立、均值 0、方差 1，那么 $q\cdot k=\sum_{i=1}^{d_k}q_ik_i$ 的均值是 0、**方差是 $d_k$**。（handwritten-code-tutorial 第 3 章 3.2 节已经推过，这里只看「不除会怎样」的数值后果。）
+
+下面直接测：随机 $q,k\sim\mathcal N(0,1)$，一个 query 对 64 个 key，看 logits 的标准差、softmax 最大概率，以及 **softmax 雅可比的范数**（= 反传回 logits 的梯度能有多大）：
+
+##CODE
+def softmax_stats(d, scale, n_key=64, n_q=256, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    q, k = torch.randn(n_q, d, generator=g), torch.randn(n_key, d, generator=g)
+    s = (q @ k.T) * scale                                         # [n_q, n_key]
+    p = torch.softmax(s, -1)
+    ent = -(p * p.clamp_min(1e-30).log()).sum(-1)                 # 每个 query 的注意力熵
+    J = torch.diag_embed(p) - p.unsqueeze(-1) * p.unsqueeze(-2)   # softmax 的雅可比 diag(p) − p pᵀ
+    jn = torch.linalg.matrix_norm(J, ord=2)                       # 谱范数：logits 上能收到的最大梯度倍数
+    return s.std().item(), ent.mean().item(), (jn < 1e-3).float().mean().item(), s.abs().max().item()
+
+ds = [4, 16, 64, 256, 1024]
+st_raw = [softmax_stats(d, 1.0) for d in ds]
+st_scl = [softmax_stats(d, 1 / math.sqrt(d)) for d in ds]
+for d, a, b in zip(ds, st_raw, st_scl):
+    print(f"d={d:5d}  不缩放：logit std {a[0]:6.2f}  max|logit| {a[3]:6.1f}  熵 {a[1]:.2f}  ‖J‖<1e-3 的比例 {a[2]:.0%}    除以√d：std {b[0]:.2f}  熵 {b[1]:.2f}  ‖J‖<1e-3 {b[2]:.0%}")
+
+fig, ax = plt.subplots(1, 3, figsize=(13.5, 3.6))
+ax[0].loglog(ds, [a[0] for a in st_raw], "o-", color="#d9480f", label="q·k（不缩放）")
+ax[0].loglog(ds, [b[0] for b in st_scl], "o-", color="#1d2bd8", label="q·k / √d")
+ax[0].loglog(ds, np.sqrt(ds), ":", color="#999", label="√d（理论）")
+ax[0].set_xlabel("head 维度 d"); ax[0].set_ylabel("logit 标准差"); ax[0].set_title("不缩放：logit 的标准差 = √d"); ax[0].legend(fontsize=8.5)
+ax[1].semilogx(ds, [a[1] for a in st_raw], "o-", color="#d9480f", label="不缩放"); ax[1].semilogx(ds, [b[1] for b in st_scl], "o-", color="#1d2bd8", label="除以 √d")
+ax[1].axhline(math.log(64), color="#999", ls=":"); ax[1].text(4, math.log(64) - .35, "均匀分布的熵 ln 64 = 4.16", fontsize=8.5, color="#777")
+ax[1].set_xlabel("head 维度 d"); ax[1].set_ylabel("注意力熵（平均）"); ax[1].set_title("不缩放：熵 → 0，注意力退化成 one-hot"); ax[1].legend(fontsize=8.5)
+ax[2].semilogx(ds, [100 * a[2] for a in st_raw], "o-", color="#d9480f", label="不缩放"); ax[2].semilogx(ds, [100 * b[2] for b in st_scl], "o-", color="#1d2bd8", label="除以 √d")
+ax[2].set_xlabel("head 维度 d"); ax[2].set_ylabel("‖∂softmax/∂s‖ < 1e-3 的 query（%）"); ax[2].set_title("饱和的代价：这些 query 几乎收不到梯度"); ax[2].legend(fontsize=8.5)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 不缩放时 logit 的标准差和 $\sqrt d$ 完全重合（左图）；$d=1024$ 时 max|logit| 已经 139，在 fp16 里朴素 softmax 早就溢出了（> 11.09）。就算用了减最大值的稳定 softmax、不溢出，问题也没解决：注意力熵从均匀分布的 4.16 掉到 0.15（中图，几乎 one-hot），**53% 的 query 的 softmax 雅可比范数小于 $10^{-3}$**（右图），这些 query 传回 $Q,K$ 的梯度几乎是 0——这就是论文说的「梯度极小的区域」。除以 $\sqrt d$ 之后，各个 $d$ 下的 std 都是 1、熵都在 3.7 左右。
+
+**面试时怎么说：** 「点积是 $d$ 个独立项之和，方差是 $d$；不缩放的话 $d$ 越大 logits 越大，softmax 饱和成 one-hot，梯度消失；fp16 下还会直接溢出。除以 $\sqrt d$ 把方差拉回 1。」
+
+### 4.2 训练中 logits 还会长：QK-Norm 与 logit soft-capping
+
+除以 $\sqrt d$ 只在**初始化时**（$q,k$ 方差为 1）把 logits 控制住。训练中 $W_Q, W_K$ 会长大：如果两者都放大 $c$ 倍，logits 放大 $c^2$ 倍。ViT-22B（Dehghani et al., arXiv 2302.05442）**第 2 节**报告：约 8B 参数的模型训练几千步后 loss 发散，原因是注意力 logits 变得极大，注意力权重几乎 one-hot、熵接近 0；**附录 B** 说不加处理时 logits 很快涨到 5 万以上。他们的修法是对 $q, k$ 先做 LayerNorm 再点积（**QK-Norm**）：
+
+$$\mathrm{softmax}\!\Big(\tfrac{1}{\sqrt d}\,\mathrm{LN}(XW^Q)\,\mathrm{LN}(XW^K)^\top\Big)$$
+
+MiniMind 也用了 QK-Norm（`mm_lite.Attention` 里的 `q_norm`、`k_norm`，是 RMSNorm，作用在每个头的 `head_dim` 上）。归一化以后 $\|q\|=\|k\|=\sqrt d\cdot$（增益），所以 $|q\cdot k|/\sqrt d \le \sqrt d\cdot g_qg_k$：**不管 $W_Q,W_K$ 长多大，logits 都有上界**。下面用 MiniMind 自己的 `Attention` 模块验证：把 $W_Q, W_K$ 同时放大 $c$ 倍，比较有 / 没有 QK-Norm 时 logits 的最大值。
+
+另一种思路是 **logit soft-capping**：Gemma 2（arXiv 2408.00118）**第 2 节**把 logits 过一个缩放的 tanh：$\text{logits}\leftarrow \text{soft\_cap}\cdot\tanh(\text{logits}/\text{soft\_cap})$，自注意力层 soft_cap = 50.0、最后一层 soft_cap = 30.0。它把 logits 硬性限制在 $(-\text{cap}, \text{cap})$ 里，小的 logits 几乎不变。
+
+##CODE
+from mm_lite import Attention, precompute_freqs_cis
+cfg_a = toy_config(vocab_size=V)
+attn = Attention(cfg_a).eval()
+torch.manual_seed(0)
+for lin in [attn.q_proj, attn.k_proj, attn.v_proj, attn.o_proj]: nn.init.normal_(lin.weight, std=0.02)
+xa = torch.randn(2, 16, cfg_a.hidden_size)
+cos, sin = precompute_freqs_cis(cfg_a.head_dim, 16)
+
+def attn_logits(attn, x, use_qk_norm):
+    """复刻 mm_lite.Attention.forward 的前半段，返回 softmax 之前的 scores：[B, H, T, T]。"""
+    B, T_, _ = x.shape
+    q = attn.q_proj(x).view(B, T_, attn.n_local_heads, attn.head_dim)
+    k = attn.k_proj(x).view(B, T_, attn.n_local_kv_heads, attn.head_dim)
+    if use_qk_norm: q, k = attn.q_norm(q), attn.k_norm(k)
+    from mm_lite import apply_rotary_pos_emb, repeat_kv
+    q, k = apply_rotary_pos_emb(q, k, cos, sin)
+    q, k = q.transpose(1, 2), repeat_kv(k, attn.n_rep).transpose(1, 2)
+    return (q @ k.transpose(-2, -1)) / math.sqrt(attn.head_dim)
+
+# 先确认复刻是对的：带 QK-Norm 的 scores 经过 causal softmax、乘 V、o_proj，和模块自己的输出一致
+with torch.no_grad():
+    s_ = attn_logits(attn, xa, True) + torch.full((16, 16), float("-inf")).triu(1)
+    v_ = attn.v_proj(xa).view(2, 16, attn.n_local_kv_heads, attn.head_dim)
+    from mm_lite import repeat_kv
+    o_ = (torch.softmax(s_, -1) @ repeat_kv(v_, attn.n_rep).transpose(1, 2)).transpose(1, 2).reshape(2, 16, -1)
+    check("复刻的 scores → 输出 = mm_lite.Attention", attn.o_proj(o_), attn(xa, (cos, sin))[0], atol=1e-5)
+
+cs = [1, 2, 4, 8, 16, 32, 64]
+mx_no, mx_qk = [], []
+W0q, W0k = attn.q_proj.weight.data.clone(), attn.k_proj.weight.data.clone()
+with torch.no_grad():
+    for c in cs:
+        attn.q_proj.weight.data, attn.k_proj.weight.data = W0q * c, W0k * c      # 模拟训练中 W_Q、W_K 长大
+        mx_no.append(attn_logits(attn, xa, False).abs().max().item())
+        mx_qk.append(attn_logits(attn, xa, True).abs().max().item())
+attn.q_proj.weight.data, attn.k_proj.weight.data = W0q, W0k
+print("W_Q,W_K 放大倍数 c:", cs)
+print("无 QK-Norm 的 max|logit|:", [f"{v:.3g}" for v in mx_no])
+print("有 QK-Norm 的 max|logit|:", [f"{v:.3g}" for v in mx_qk], f"   理论上界 √d = {math.sqrt(cfg_a.head_dim):.2f}（增益为 1 时）")
+
+fig, ax = plt.subplots(1, 2, figsize=(12, 3.7))
+ax[0].loglog(cs, mx_no, "o-", color="#d9480f", lw=2, label="无 QK-Norm：∝ c²")
+ax[0].loglog(cs, mx_qk, "o-", color="#1d2bd8", lw=2, label="有 QK-Norm（MiniMind）")
+ax[0].axhline(math.log(65504), color="#c92a2a", ls="--", lw=1); ax[0].text(1.05, math.log(65504) * 1.15, "朴素 softmax 在 fp16 溢出：11.09", color="#c92a2a", fontsize=8.5)
+ax[0].axhline(50, color="#0b8a64", ls=":", lw=1); ax[0].text(1.05, 57, "Gemma 2 注意力 soft-cap = 50", color="#0b8a64", fontsize=8.5)
+ax[0].set_xlabel("W_Q、W_K 的放大倍数 c"); ax[0].set_ylabel("max |注意力 logit|"); ax[0].set_title("权重变大时注意力 logits 怎么长"); ax[0].legend(fontsize=9)
+xx = np.linspace(-150, 150, 400)
+for cap, c in [(50, "#0b8a64"), (30, "#b7791f")]:
+    ax[1].plot(xx, cap * np.tanh(xx / cap), color=c, lw=2, label=f"soft_cap = {cap}：cap·tanh(x/cap)")
+ax[1].plot(xx, xx, ":", color="#999", label="不封顶 y = x")
+ax[1].set_ylim(-80, 80); ax[1].set_xlabel("原始 logit"); ax[1].set_ylabel("封顶后的 logit"); ax[1].set_title("logit soft-capping（Gemma 2）：小值几乎不变，大值被压住"); ax[1].legend(fontsize=8.5)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 先用 `check()` 确认复刻的 scores 和 MiniMind 的 `Attention` 模块输出逐元素一致。然后：没有 QK-Norm 时，$W_Q,W_K$ 放大 $c$ 倍，max|logit| 精确地按 $c^2$ 增长（$c=1$ 时 0.18，$c=64$ 时 735 ≈ 0.18 × 4096），$c=8$ 左右就超过了 fp16 朴素 softmax 的溢出线 11.09；有 QK-Norm 时**完全不变**（3.5，在上界 $\sqrt{32}=5.66$ 以内），因为 RMSNorm 对输入的整体缩放不敏感。这就是 minimind-tutorial 第 2 章说「QK-Norm 让训练够稳，默认不 warmup」的原因之一。
+
+两个提醒：
+
+- QK-Norm 的**增益参数**（`q_norm.weight`、`k_norm.weight`）还是可以学大的，上界是 $\sqrt d\, g_q g_k$，所以它把「无界增长」变成了「受增益控制的有界增长」，不是绝对保险；
+- soft-capping 直接改写了 logits 的数值（大的 logit 被压扁，模型就分不清 60 和 100 了）；QK-Norm 只是在投影后多一个 norm。两者都是在**数值上**限制 logits，学习率、初始化这些上游原因还是要查。
+
+### 4.3 全被 mask 的注意力行：NaN 怎么「绕过」mask 漏出去
+
+handwritten-code-tutorial 第 3 章 3.3 节讲过：如果某个 query 的**所有** key 都被 mask 成 $-\infty$，softmax 是 $0/0=$ NaN。什么时候会整行都被 mask？最常见的是 **padding**：比如 batch 推理时左补齐（left padding）再叠加因果 mask，开头那几个 pad 位置作为 query 时，能看的只有它自己和更前面的 pad，全被 key-padding mask 遮住。
+
+很多人觉得「pad 位置的输出反正不算 loss，NaN 就 NaN 吧」。**错。** 下一层里，正常 token 的 query 对 pad 位置的 key 权重是 0，但 pad 位置的 value 已经是 NaN 了，而 $0\times\text{NaN}=\text{NaN}$：
+
+##CODE
+def manual_attn(x, Wq, Wk, Wv, mask_add):
+    """单头注意力，mask_add 是加到 scores 上的 [T, T] 矩阵（0 或 −inf / −1e9）。"""
+    q, k, v = x @ Wq, x @ Wk, x @ Wv
+    s = q @ k.transpose(-2, -1) / math.sqrt(q.shape[-1]) + mask_add
+    return torch.softmax(s, -1) @ v
+
+torch.manual_seed(0)
+Tm, dm = 6, 8
+xm = torch.randn(Tm, dm)
+Ws = [torch.randn(dm, dm) / math.sqrt(dm) for _ in range(6)]
+is_pad = torch.tensor([True, True, False, False, False, False])          # 左补齐：前 2 个位置是 pad
+allowed = torch.ones(Tm, Tm).tril().bool() & ~is_pad.unsqueeze(0)        # 因果 & 不能看 pad 的 key
+print("每个 query 能看的 key 个数:", allowed.sum(-1).tolist(), "  ← 前两行一个都没有")
+
+for name, fill in [("用 −inf 遮", float("-inf")), ("用 −1e9 遮（MiniMind 的 padding mask 写法）", -1e9)]:
+    madd = torch.zeros(Tm, Tm).masked_fill(~allowed, fill)
+    h1 = manual_attn(xm, *Ws[:3], madd)                  # 第 1 层
+    h2 = manual_attn(h1, *Ws[3:], madd)                  # 第 2 层
+    print(f"{name}:  第 1 层 NaN 的行 = {torch.isnan(h1).any(-1).nonzero().flatten().tolist()}   第 2 层 NaN 的行 = {torch.isnan(h2).any(-1).nonzero().flatten().tolist()}")
+
+##MD
+用 $-\infty$ 时：第 1 层只有两个 pad 行是 NaN；到第 2 层，**所有 6 行都是 NaN**——包括那 4 个正常 token，因为它们对 pad 的注意力权重是 0，乘上的却是 NaN 的 value。用一个有限的大负数（MiniMind 在 `attention_mask` 分支里写的是 `(1 - mask) * -1e9`）时，全遮住的行会变成「对所有 key 均匀分布」，结果是一个有限的（没有意义但无害的）值，NaN 不会出现。
+
+但 $-10^9$ 在 fp16 里**本身就是 $-\infty$**（fp16 最大只到 65504），于是同样的代码在 fp16 下又回到 NaN。更稳的写法：
+
+##CODE
+print("−1e9 存成 fp16:", torch.tensor(-1e9, dtype=torch.float16).item(), "   torch.finfo(fp16).min:", torch.finfo(torch.float16).min)
+s16 = torch.tensor([[-1.0, -2.0, -0.5, -3.0], [0.3, 1.0, 2.0, -1.0]], dtype=torch.float16)
+row_mask = torch.tensor([[True, True, True, True], [True, False, False, True]])          # True = 遮住；第 0 行全被遮住
+neg = torch.tensor(-1e9, dtype=torch.float16)                                            # 悄悄变成了 −inf
+print("fp16，用 where 填 −1e9：      第 0 行 softmax =", torch.softmax(torch.where(row_mask, neg, s16), -1)[0].tolist())
+try:
+    s16.masked_fill(row_mask, -1e9)
+except RuntimeError as e:
+    print("fp16，masked_fill(−1e9)：     直接报错 →", e)
+print("fp16，masked_fill(finfo.min)：第 0 行 softmax =", torch.softmax(s16.masked_fill(row_mask, torch.finfo(torch.float16).min), -1)[0].tolist(), "（均匀、有限）")
+# PyTorch 的 SDPA 对全被遮住的行：本机这个版本的实测行为
+qs, ks, vs = torch.randn(1, 1, 3, 4), torch.randn(1, 1, 3, 4), torch.randn(1, 1, 3, 4)
+bm = torch.tensor([[True, True, True], [False, False, False], [True, False, True]])     # True = 可以看
+print(f"F.scaled_dot_product_attention（torch {torch.__version__}，CPU）全遮住那一行的输出:", F.scaled_dot_product_attention(qs, ks, vs, attn_mask=bm)[0, 0, 1].tolist())
+
+##MD
+所以修法有三层：
+
+1. **用 `masked_fill(mask, torch.finfo(dtype).min)`**，不要在低精度下写死 $-10^9$（`masked_fill` 会报错算是好的，用 `torch.tensor(-1e9, dtype=fp16)` 或 `where` 时它会悄悄变成 $-\infty$）；
+2. **从源头避免全遮住的行**：右补齐（训练时 MiniMind 就是右补齐 + label = −100），或者让 pad query 至少能看自己；
+3. **在 softmax 之后把全遮住的行显式清零**：`p = p.masked_fill(~allowed.any(-1, keepdim=True), 0)`（下面练习 1 就写这个）。PyTorch 的 `scaled_dot_product_attention` 在本机这个版本上对全遮住的行直接输出 0（上面实测），但这是**实现相关的行为**，不同版本、不同后端（math / flash / efficient）不一定一样，换版本时要重新测。
+
+### 4.4 输出层 logits 漂移与 z-loss
+
+输出层的交叉熵 $\mathrm{CE}=\log Z - z_y$，$\log Z=\log\sum_j e^{z_j}$。它有一个**对称性**：所有 logits 同时加一个常数 $c$，$\log Z$ 和 $z_y$ 都加 $c$，CE 不变。所以「整体平移」这个方向上**没有任何梯度**把 logits 拉回来，训练中 logits 的整体水平可能慢慢漂走；加上模型越来越自信，$\max z$ 也越来越大。漂得很远时，低精度会出问题：bf16 只有 8 位有效精度，**在 256 附近相邻两个可表示数差 2**，logits 之间 0.5 的差别直接被量化掉。
+
+PaLM（arXiv 2204.02311）**第 5 节「Training Setup」的 Loss function 一条**：除了标准 LM loss，还加了辅助损失 $\text{z\_loss}=10^{-4}\cdot\log^2 Z$，「鼓励 softmax 归一化常数 $\log(Z)$ 接近 0」，并说这样提高了训练稳定性。因为它只作用在 CE 不在乎的平移方向上（外加一点对整体幅度的约束），**几乎不影响主任务**。
+
+先看量化问题有多严重：
+
+##CODE
+base = torch.tensor([0.0, 0.5, 1.0, 1.5])                  # 同样的「相对差」
+for shift in [0.0, 300.0]:
+    zb = (base + shift).to(torch.bfloat16)
+    print(f"logits = {(base + shift).tolist()} 存成 bf16 → {zb.float().tolist()}   softmax = {[round(v, 3) for v in torch.softmax(zb.float(), -1).tolist()]}")
+print("fp32 下这两组的 softmax 完全一样：", [round(v, 3) for v in torch.softmax(base, -1).tolist()])
+
+##MD
+平移 300 之后，bf16 把 300.5 舍入成 300、301.5 舍入成 302，概率分布被改得面目全非。
+
+下面在一个线性可分的 8 类分类问题上演示 z-loss：初始偏置设成 +10（模拟 logits 已经整体漂了一段），Adam 训练 1500 步，对比 z-loss 系数 0 / 1e-4（PaLM 的值）/ 1e-3 / 1e-2 时 $\log Z$、最大 logit 和 CE。
+
+##CODE
+def z_loss_ref(logits, coef=1e-4):
+    """PaLM 的 z-loss：coef · mean( logsumexp(z)^2 )（按 token 平均）。"""
+    return coef * torch.logsumexp(logits.float(), dim=-1).pow(2).mean()
+
+torch.manual_seed(0)
+Xc = torch.randn(1024, 16); Wtrue = torch.randn(16, 8); yc = (Xc @ Wtrue).argmax(-1)       # 线性可分的 8 类问题
+def train_cls(zcoef, steps=1500, lr=0.05):
+    torch.manual_seed(0)
+    lin = nn.Linear(16, 8); nn.init.constant_(lin.bias, 10.0)                                # 所有 logits 整体偏了 +10
+    opt = torch.optim.Adam(lin.parameters(), lr=lr)
+    hist = {"logZ": [], "zmax": [], "ce": [], "acc": []}
+    for s in range(steps):
+        idx = torch.randint(0, 1024, (128,)); z = lin(Xc[idx])
+        ce = F.cross_entropy(z, yc[idx]); loss = ce + (z_loss_ref(z, zcoef) if zcoef else 0)
+        opt.zero_grad(); loss.backward(); opt.step()
+        hist["logZ"].append(torch.logsumexp(z, -1).mean().item()); hist["zmax"].append(z.max().item())
+        hist["ce"].append(ce.item()); hist["acc"].append((z.argmax(-1) == yc[idx]).float().mean().item())
+    return hist
+hz = {c: train_cls(c) for c in [0.0, 1e-4, 1e-3, 1e-2]}
+for c, h in hz.items():
+    zm = np.mean(h['zmax'][-20:])
+    print(f"z-loss 系数 {c:<7g} 最后 20 步：平均 log Z = {np.mean(h['logZ'][-20:]):6.2f}   max logit = {zm:6.2f}（bf16 在这里的间距 {2.0 ** (math.floor(math.log2(zm)) - 7):.3g}）   CE = {np.mean(h['ce'][-20:]):.3f}   准确率 = {np.mean(h['acc'][-20:]):.3f}")
+
+fig, ax = plt.subplots(1, 2, figsize=(12, 3.6))
+for (c, h), col in zip(hz.items(), ["#d9480f", "#b7791f", "#0b8a64", "#1d2bd8"]):
+    lab = "无 z-loss" if c == 0 else f"z-loss 系数 {c:g}" + ("（PaLM 的值）" if c == 1e-4 else "")
+    ax[0].plot(h["logZ"], color=col, lw=1.6, label=lab); ax[1].semilogy(np.convolve(h["ce"], np.ones(25) / 25, "valid"), color=col, lw=1.6, label=lab)
+ax[0].axhline(0, color="#999", ls=":"); ax[0].set_xlabel("step"); ax[0].set_ylabel("batch 平均 log Z"); ax[0].set_title("没有 z-loss 时 log Z 一路上涨；z-loss 把它往 0 拉"); ax[0].legend(fontsize=9)
+ax[1].set_xlabel("step"); ax[1].set_ylabel("CE（25 步滑动平均，log）"); ax[1].set_title("代价：系数越大，CE 越降不下去"); ax[1].legend(fontsize=9)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 没有 z-loss 时 $\log Z$ 从 12 一路涨到 32，最大 logit 到了 66——在 bf16 里这个量级相邻可表示数的间距是 0.5，logits 之间小于 0.25 的差别全部被舍入掉。PaLM 的系数 $10^{-4}$ 在这个 1500 步的小实验里把 $\log Z$ 压到 23；系数越大拉得越狠，$10^{-2}$ 时 $\log Z\approx0.1$。右图是代价：**这个玩具问题是线性可分的，CE 自己就想把 logits 推向无穷大（越自信 CE 越小）**，z-loss 限制了这一点，所以系数大时 CE 降得慢。LLM 的下一个 token 不是可分的（同一个上下文后面可以接很多 token），CE 不会把 logits 推向无穷；PaLM 选的 $10^{-4}$ 很小，就是为了只约束漂移、不干扰主任务。
+
+z-loss 的实现就一行：`z_loss = coef * torch.logsumexp(logits.float(), -1).pow(2).mean()`，注意 **logsumexp 要在 fp32 里算**（第 5 节）。下面练习 2 让你自己写一遍。
+##MD
+---
+## 5 混合精度下的 NaN
+
+fp16 / bf16 的位分配、为什么 fp16 小梯度会下溢、loss scaling 的原理、手写 `DynamicLossScaler` 并和 `torch.amp.GradScaler("cpu")` 对照，**distributed-inference-tutorial 第 1 章 1.3、1.4 节**都做过了。这一节只讲排查：**出了 NaN，怎么从 scaler 的行为判断问题在哪**；以及 bf16 训练里「不会 NaN 但会悄悄学不动」的坑。
+
+### 5.1 GradScaler 在做什么（一句话版）+ 怎么读 scale 曲线
+
+`GradScaler` 每步：① 把 loss 乘以 scale 再 backward（梯度整体右移出下溢区）；② `unscale_` 时检查所有梯度里有没有 inf/NaN；③ **有就跳过这一步的 `optimizer.step()`，并把 scale 乘 `backoff_factor`**；④ 连续 `growth_interval` 步都没有 inf，就把 scale 乘 `growth_factor`。本机实测的默认值：
+
+##CODE
+import inspect
+print("torch.amp.GradScaler 默认参数：", {k: v.default for k, v in inspect.signature(torch.amp.GradScaler.__init__).parameters.items() if k not in ("self", "device")})
+
+##MD
+Mixed Precision Training（Micikevicius et al., arXiv 1710.03740）**3.2 节**提出了 loss scaling：他们在 Multibox SSD 上统计到 fp32 训练里 67% 的激活梯度值在 fp16 里会变成 0，乘 8 就足以追平 fp32；论文也提到可以检测溢出、跳过那一次更新，动态调整 scale 列为未来工作（第 5 节）——这就是今天 `GradScaler` 的做法。
+
+所以 **scale 曲线是一个免费的诊断信号**。下面用真实的 `torch.amp.GradScaler("cpu")` + CPU 上的 fp16 autocast 跑两个场景（为了在 100 步里看到增长，把 `growth_interval` 设成 20）：
+
+- **健康**：初始 scale 故意设大（$2^{24}$），开头几步溢出、scale 迅速减半到合适的量级，之后是「涨一次、偶尔退一次」的锯齿；
+- **输入没归一化**（特征量级 $10^3$）：loss 一开始就是两三百，梯度很大，先是 scale 太大导致梯度溢出、连续跳过；scale 退到能通过的时候，那**一次**更新把参数推飞，之后 fp16 前向本身就产生 inf/NaN，**不管 scale 多小都没用**，scaler 每一步都发现 inf、每一步都减半——这就是日志里「loss scale 不断减半直到很小」的含义。
+
+##CODE
+torch.manual_seed(0)
+Xs, ys = torch.randn(256, 32), torch.randint(0, 4, (256,))
+
+def run_scaler(x_scale=1.0, steps=100, init_scale=2.0 ** 24, growth_interval=20):
+    torch.manual_seed(0)
+    net = nn.Sequential(nn.Linear(32, 64), nn.ReLU(), nn.Linear(64, 64), nn.ReLU(), nn.Linear(64, 4))
+    opt = torch.optim.SGD(net.parameters(), lr=0.05)
+    scaler = torch.amp.GradScaler("cpu", init_scale=init_scale, growth_interval=growth_interval)
+    scales, skipped, losses = [], [], []
+    for s in range(steps):
+        idx = torch.randint(0, 256, (64,))
+        with torch.autocast("cpu", dtype=torch.float16):                   # 前向在 fp16 里算（权重仍是 fp32 主权重）
+            loss = F.cross_entropy(net(Xs[idx] * x_scale).float(), ys[idx])
+        opt.zero_grad()
+        scaler.scale(loss).backward()
+        before = scaler.get_scale()
+        scaler.step(opt)                                                    # 发现 inf 时内部会跳过 opt.step()
+        scaler.update()
+        scales.append(before); skipped.append(scaler.get_scale() < before); losses.append(loss.item())
+    return np.array(scales), np.array(skipped), np.array(losses)
+
+sc_ok = run_scaler()
+sc_bad = run_scaler(x_scale=3000.0, init_scale=2.0 ** 16)
+for name, (S, K, Lh) in [("健康", sc_ok), ("输入没归一化", sc_bad)]:
+    bad_l = np.where(~np.isfinite(Lh))[0]
+    print(f"{name}: 跳过 {K.sum()} / {len(K)} 步   scale 从 {S[0]:.3g} 到 {S[-1]:.3g}   前 3 步 loss {np.round(Lh[:3], 3).tolist()}   最后 loss {Lh[-1]:.4g}")
+    print(f"      真正执行了更新的前几个 step：{np.where(~K)[0][:5].tolist()}（当时 scale = {S[~K][:1].tolist()}）   第一个 loss 非有限的 step：{bad_l[0] if len(bad_l) else '无'}")
+
+fig, ax = plt.subplots(1, 2, figsize=(12.5, 3.7))
+for a, (S, K, Lh), title, col in [(ax[0], sc_ok, "健康：先退到合适量级，之后是锯齿", "#0b8a64"),
+                                  (ax[1], sc_bad, "输入没归一化：一次坏更新之后，每步都跳过、scale 一路减半", "#c92a2a")]:
+    st = np.arange(len(S))
+    a.semilogy(st, S, color=col, lw=2, drawstyle="steps-post", label="loss scale")
+    a.scatter(st[K], S[K], marker="x", color="#c92a2a", s=30, zorder=3, label="这一步发现 inf → 跳过 + 减半")
+    a.set_xlabel("step"); a.set_ylabel("scale（log）"); a.set_title(title, fontsize=11); a.legend(fontsize=8.5, loc="best")
+k_up = int(np.where(np.diff(sc_ok[0]) > 0)[0][0]) + 1                     # 第一次增长的那一步
+ax[0].annotate("连续 20 步无 inf → ×2", (k_up, sc_ok[0][k_up]), xytext=(k_up + 12, 3e6), fontsize=9,
+               arrowprops=dict(arrowstyle="->", color="#555"))
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 左图（健康）：初始 scale $2^{24}\approx1.7\times10^7$ 太大：第 0–3 步连续发现 inf、每步减半到 $2^{20}$，第 6、8 步又各溢出一次，退到 $2^{18}\approx2.6\times10^5$ 后稳定；之后每连续 20 步没有 inf 就翻倍到 $5.2\times10^5$，一翻倍又溢出、退回来——**锯齿是正常的**，说明 scaler 在「下溢」和「溢出」之间找到了最大的安全 scale。100 步里一共跳过 9 步，loss 正常下降。
+
+右图（输入没归一化）：前 9 步 loss 在 130–260 之间（正常应该是 ln 4 ≈ 1.39），scale 太大、梯度溢出，连跳 9 步、scale 从 65536 退到 128；第 9 步终于通过检查、执行了一次更新——梯度本来就大（输入大），这一步把参数推飞，**从第 10 步起 fp16 前向就是 NaN**，之后每一步都跳过，scale 一路减半到 $2\times10^{-25}$。scale 再小也救不了，因为 inf/NaN 已经不是在「把 loss 放大」这一步产生的，而是**前向本身**。看到这种曲线，就用 2.2 节的 `find_first_nonfinite(model, x, warn=1e4)` 查前向里第一个超过 fp16 范围的模块，并回头看第一次异常的 loss（这里 loss 一开始就是 200，说明输入 / 初始化就不对）。
+
+**面试时怎么说：** 「scale 偶尔减半、然后锯齿状波动是正常的；如果一直减半、几乎每一步都在跳过，说明 inf 和 scale 无关，是前向溢出或者数据里有 NaN，要去查激活，或者换 bf16。」
+
+### 5.2 bf16：基本不需要 loss scaling，但精度粗
+
+bf16 的指数位和 fp32 一样（1.1 节的图），能表示到 $10^{-38}$ 量级，梯度几乎不会下溢，所以 **bf16 训练一般不用 `GradScaler`**——MiniMind 官方训练脚本默认 `--dtype bfloat16`，只在不支持 bf16、退回 fp16 时才启用 `GradScaler`（minimind-tutorial 第 2 章 2.4 节的参数表）。在玩具 MiniMind 上对比 fp32 和 CPU 上的 bf16 autocast（权重仍是 fp32，只有前向的矩阵乘在 bf16 里算）：
+
+##CODE
+def train_dtype(dtype, steps=30, lr=3e-3):
+    model = new_model(0); opt = torch.optim.AdamW(model.parameters(), lr=lr)
+    out = []
+    for s in range(steps):
+        x, y = get_batch(s)
+        if dtype is None: logits = model(x).logits
+        else:
+            with torch.autocast("cpu", dtype=dtype): logits = model(x).logits
+        loss = masked_lm_loss(logits.float(), y); loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0); opt.step(); opt.zero_grad(set_to_none=True)
+        out.append(loss.item())
+    return np.array(out)
+l_fp32, l_bf16 = train_dtype(None), train_dtype(torch.bfloat16)
+print("fp32  loss:", np.round(l_fp32[::6], 3).tolist())
+print("bf16 autocast loss:", np.round(l_bf16[::6], 3).tolist(), f"   30 步里最大差 {np.abs(l_fp32 - l_bf16).max():.3f}")
+
+##MD
+bf16 autocast 的 loss 和 fp32 基本一致（30 步里最大差 0.15，来自 bf16 矩阵乘的舍入，会随步数累积成小的轨迹差异），也没有出现任何 inf——不需要 scaler。**bf16 的坑在精度**：尾数只有 7 位，$1$ 附近相邻两个数的间距是 $2^{-7}\approx0.0078$。如果你图省事把**整个模型**转成 bf16（`model.to(torch.bfloat16)`）直接训练、没有 fp32 主权重，那么任何小于间距一半的更新都会被**舍入回原值**——参数根本不动，loss 不报错、不 NaN，只是「学不动」。
+
+量一下：对玩具 MiniMind 的参数做一步 AdamW（Adam 每个元素的更新量大约是 lr），看有多少比例的参数真的变了：
+
+##CODE
+def frac_changed(lr, pure_bf16):
+    model = new_model(0)
+    if pure_bf16: model = model.to(torch.bfloat16)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.0)
+    x, y = get_batch(0)
+    masked_lm_loss(model(x).logits.float(), y).backward()
+    before = {n: p.detach().clone() for n, p in model.named_parameters()}
+    opt.step()
+    res = {"RMSNorm 增益（≈1.0）": [], "线性层权重（≈0.02）": []}
+    for n, p in model.named_parameters():
+        key = "RMSNorm 增益（≈1.0）" if "norm" in n else "线性层权重（≈0.02）" if p.dim() == 2 else None
+        if key: res[key].append((p.detach() != before[n]).float().mean().item())
+    return {k: float(np.mean(v)) for k, v in res.items()}
+
+lrs = [1e-6, 1e-5, 1e-4, 1e-3, 1e-2]
+fc = {pb: [frac_changed(lr, pb) for lr in lrs] for pb in [False, True]}
+fig, ax = plt.subplots(figsize=(8.5, 3.6))
+for key, mk in [("RMSNorm 增益（≈1.0）", "o"), ("线性层权重（≈0.02）", "s")]:
+    ax.semilogx(lrs, [100 * r[key] for r in fc[True]], mk + "-", color="#d9480f", lw=2, label=f"纯 bf16 参数：{key}")
+    ax.semilogx(lrs, [100 * r[key] for r in fc[False]], mk + "--", color="#3b4a6b", lw=1.5, label=f"fp32 参数：{key}")
+ax.axvspan(1e-6, 2e-5, color="#f4a6a6", alpha=.25); ax.text(1.1e-6, 50, "SFT / RL 常用的 lr", fontsize=9, color="#c92a2a")
+ax.set_xlabel("学习率（Adam 每个元素的更新量 ≈ lr）"); ax.set_ylabel("一步之后真的变了的参数（%）")
+ax.set_title("纯 bf16 参数：更新小于间距的一半就被舍入掉"); ax.legend(fontsize=8, loc="center right")
+plt.tight_layout(); plt.show()
+for pb in [False, True]:
+    print(("纯 bf16" if pb else "fp32  "), " ".join(f"lr={lr:g}: 增益 {r['RMSNorm 增益（≈1.0）']:.0%} / 权重 {r['线性层权重（≈0.02）']:.0%}" for lr, r in zip(lrs, fc[pb])))
+
+##MD
+**怎么读：** 参数存 fp32 时（虚线），哪怕 lr = 1e-6，100% 的参数都更新了。纯 bf16 参数时（实线）：
+
+- **RMSNorm 的增益初始化为 1.0**，bf16 在 1 附近的间距是 $2^{-8}$（1 以下）到 $2^{-7}$（1 以上），一半间距约 0.002–0.004。lr ≤ 1e-3 时**一个都没更新**，要到 lr = 1e-2 才会动。
+- **线性层权重**是 std = 0.02 的小数，间距小得多，lr = 1e-4 时 88% 更新了，lr = 1e-5 只有 16%，lr = 1e-6 只有 2%。
+
+SFT 的学习率常在 1e-5 量级、RL 更小（minimind-tutorial 第 2 章 2.4 节的参数表：预训练 5e-4，SFT 只用 1e-5），**纯 bf16 参数在这个区间里几乎学不动，而且不会报任何错**。所以混合精度一定是「fp32 主权重 + 低精度计算」（Mixed Precision Training 3.1 节），优化器状态也要 fp32。
+
+### 5.3 哪些算子要留在 fp32
+
+原则（Mixed Precision Training 3.3 节）：**大的归约（reduction）在 fp32 里做**——点积的累加、batch norm / softmax 里的求和。落到 LLM 训练上就是：
+
+| 留在 fp32 | 为什么 |
+|---|---|
+| 主权重、优化器状态 $m, v$ | 5.2 节：小更新会被舍入掉；$v$ 是梯度平方，fp16 下极易下溢/溢出 |
+| RMSNorm / LayerNorm 的统计量 | 均方根是对几百上千个数的求和；MiniMind 的 `RMSNorm.forward` 里明确写了 `self.norm(x.float())` |
+| softmax（尤其是注意力 scores） | 指数 + 求和；MiniMind 手写注意力分支里写了 `scores = (xq @ xk.transpose(-2, -1)).float() / math.sqrt(...)` |
+| logsumexp / 交叉熵 / 最终 loss、z-loss | 对整个词表求和；log Z 漂移时低精度会丢信息（4.4 节） |
+| 梯度范数、loss 的跨步累加（日志） | 求和；fp16 下平方和很容易溢出 |
+
+`torch.autocast` 帮你处理了一部分，但**CPU 和 CUDA 的规则不一样**。下面是本机 CPU autocast（bf16）的实测：
+
+##CODE
+xa_ = torch.randn(4, 8)
+with torch.autocast("cpu", dtype=torch.bfloat16):
+    mm_ = xa_ @ torch.randn(8, 8)
+    print("CPU autocast(bf16) 下各算子输出的 dtype：")
+    for name, out in [("matmul", mm_), ("softmax", torch.softmax(mm_, -1)), ("log_softmax", F.log_softmax(mm_, -1)),
+                      ("layer_norm", F.layer_norm(mm_, (8,))), ("cross_entropy", F.cross_entropy(mm_, torch.zeros(4, dtype=torch.long))),
+                      ("exp", torch.exp(mm_)), ("sum", mm_.sum())]:
+        print(f"   {name:<14} {out.dtype}")
+
+##MD
+在本机这个版本的 CPU autocast 下，`matmul` 输出 bf16（预期之内），`cross_entropy` 输出 fp32，但 **`softmax`、`log_softmax`、`layer_norm` 拿到 bf16 输入就输出 bf16**。PyTorch AMP 文档（`amp.rst`）里 **CUDA** 的「autocast 到 float32 的算子」列表包含 `softmax`、`log_softmax`、`layer_norm`、`group_norm`、`cross_entropy` 等，所以同样的代码在 GPU 上和 CPU 上精度行为不同。结论：**不要完全依赖 autocast 的列表**，像 MiniMind 一样在 norm 和注意力 scores 处**显式 `.float()`**，最安全，也和设备无关。
+
+---
+## 6 出现 NaN 时的排查流程
+
+把前面所有工具串起来。核心原则：**先复现，再二分**（数据 vs 状态 → 哪一层 → 输入 vs 权重 → 哪个算子），每一步都用证据缩小范围，而不是改一堆超参数重跑碰运气。
+
+##CODE
+from matplotlib.patches import FancyBboxPatch
+fig, ax = plt.subplots(figsize=(13, 9.2)); ax.set_xlim(0, 13); ax.set_ylim(0, 10.6); ax.axis("off")
+C_STEP, C_Q, C_FIX, C_INK = "#e7ebf8", "#fdf0d5", "#dff3ea", "#14110f"
+def box(x, y, w, h, text, fc, fs=9.5, bold=False):
+    ax.add_patch(FancyBboxPatch((x - w / 2, y - h / 2), w, h, boxstyle="round,pad=0.02,rounding_size=0.12", fc=fc, ec="#5d5a66", lw=1.2))
+    ax.text(x, y, text, ha="center", va="center", fontsize=fs, color=C_INK, fontweight="bold" if bold else "normal", linespacing=1.35)
+def arr(x0, y0, x1, y1, label="", lx=0.0, ly=0.0):
+    ax.annotate("", (x1, y1), (x0, y0), arrowprops=dict(arrowstyle="-|>", color="#5d5a66", lw=1.4, shrinkA=2, shrinkB=2))
+    if label: ax.text((x0 + x1) / 2 + lx, (y0 + y1) / 2 + ly, label, fontsize=9, color="#b5257f", ha="center", fontweight="bold")
+box(6.2, 10.05, 6.6, .75, "① 发现：守卫报警（loss 或 裁剪前梯度总范数 非有限）\n停下，不 step；存 batch / 种子 / 参数 / 优化器状态 / step 号", C_STEP, bold=True)
+box(6.2, 8.85, 6.6, .75, "② 复现：载入出事前的 checkpoint + 存下的 batch，单机单步重放\n（固定种子；多卡时先在出事的那个 rank 的 batch 上试）", C_STEP)
+box(11.35, 8.85, 2.9, .85, "复现不出来？\n非确定性：数据顺序、硬件、\n多卡通信 → 查环境 / 换卡", C_Q, fs=8.5)
+box(6.2, 7.6, 6.6, .75, "③ 数据还是状态？出事 batch 在 checkpoint 上单独前向\n再换一个正常 batch 前向，对比", C_Q)
+box(2.2, 6.25, 3.9, 1.05, "只有出事 batch 坏 → 数据 / 实现\n空 label（0/0）、全 mask 行、\n异常长度、label 越界、输入含 NaN", C_FIX, fs=8.8)
+box(7.9, 6.25, 5.0, .8, "正常 batch 也坏 → 训练状态坏了\n④ 前向 hook：find_first_nonfinite\n（看「> 阈值」和「非有限」两个）", C_STEP, fs=8.8)
+box(4.0, 4.75, 3.9, 1.0, "该层输入就坏 → 往前追；\n输入正常、权重巨大 →\n学习率 / 初始化 / 缺 norm", C_FIX, fs=8.8)
+box(8.5, 4.75, 4.2, 1.0, "输入、权重都正常、输出坏 →\n算子数值问题：softmax 溢出、\n0/0、sqrt(负数)、fp16 超 65504", C_FIX, fs=8.8)
+box(11.75, 6.25, 2.1, .8, "前向全正常？\n⑤ anomaly 模式\n找反向算子", C_Q, fs=8.5)
+box(6.5, 3.15, 8.6, .8, "⑥ 对症修复：降 lr / 加 warmup；QK-Norm / z-loss / soft-cap；norm、softmax、loss 留 fp32；\n    mask 用 finfo.min；loss 分母 clamp(min=1)；fp16 → bf16；过滤坏数据", C_STEP)
+box(6.5, 1.9, 8.6, .8, "⑦ 回滚到出事前的 checkpoint 继续（PaLM 的做法：退回约 100 步，跳过约 200–500 个 batch），\n    保留守卫 + 分层梯度范数监控，确认同一位置不再复发", C_STEP, bold=True)
+box(6.5, .75, 8.6, .65, "记录：哪一步、哪个 rank、哪个 batch、哪一层、改了什么 —— 下次 spike 时第一件事就是翻这本账", "#f5f6fa", fs=9)
+arr(6.35, 9.67, 6.35, 9.23); arr(9.5, 8.85, 9.9, 8.85); arr(6.35, 8.47, 6.35, 7.98)
+arr(4.5, 7.22, 2.8, 6.78, "数据", -.3, .1); arr(7.6, 7.22, 7.9, 6.66, "状态", .5, .0)
+arr(6.6, 5.85, 4.6, 5.25); arr(8.5, 5.85, 8.5, 5.25); arr(10.4, 6.25, 10.7, 6.25)
+arr(2.2, 5.72, 4.0, 3.55); arr(4.0, 4.25, 5.5, 3.55); arr(8.5, 4.25, 7.5, 3.55); arr(11.8, 5.85, 9.6, 3.55)
+arr(6.5, 2.75, 6.5, 2.3); arr(6.5, 1.5, 6.5, 1.08)
+ax.set_title("出现 NaN / loss spike 时的排查流程", fontsize=14, fontweight="bold")
+plt.tight_layout(); plt.show()
+
+##MD
+几条经验：
+
+- **永远先复现**。复现不出来的 NaN（同一个 batch、同一份参数单独跑是好的）通常是**非确定性**问题：数据顺序没固定、多卡通信、硬件（某张卡的显存错误）。这类问题改超参数没用。
+- **数据 vs 状态是第一个分叉**，最便宜也最能缩小范围。PaLM 5.1 节的经验很有代表性：约 20 次 loss spike，从 spike 前约 100 步的 checkpoint 重启、跳过约 200–500 个 batch 就不再出现；而用更早的 checkpoint 重放同一批数据也不 spike——他们的结论是 spike 来自**特定数据和特定参数状态的组合**，而不是单纯的「坏数据」。
+- **修复后要回滚**：NaN 出现时 AdamW 的 $m, v$ 已经被污染（1.2 节），在坏掉的状态上「修一下继续」是不行的，必须从出事前的 checkpoint 恢复（minimind-tutorial 第 2 章 2.6 节讲了为什么续训要存优化器状态）。
+
+---
+## 7 在 8 卡 H20 上：真实训练里加什么
+
+### 7.1 先分清：NCCL 报错 vs NaN
+
+| | NCCL / 通信问题 | NaN / 数值问题 |
+|---|---|---|
+| 表现 | **卡住**（hang）或抛异常退出；GPU 利用率掉到 0 | 训练**照常跑**，速度正常，只是 loss / 梯度范数变成 nan、inf，或者 loss 突然飙升 |
+| 发生在 | 某次 all-reduce / broadcast；常见原因：某个 rank 先崩了、各 rank 执行的集合通信次数不一致（比如只有部分 rank 走进了某个 `if`）、网络 / 驱动问题 | 前向或反向的某个算子 |
+| 怎么查 | 看**所有 rank** 的日志找第一个出错的；`NCCL_DEBUG=INFO` 打开 NCCL 自己的日志 | 本章的守卫 + hook + 分层梯度范数 |
+| 一个坑 | 默认超时：本机 `torch.distributed.constants.default_pg_nccl_timeout` 是 10 分钟，hang 住要等这么久才报错 | 「跳过这一步」必须**所有 rank 一致**，否则一个 rank 跳、其他 rank 不跳，下一次 all-reduce 就会因为次数不一致而 hang——数值问题变成了通信问题 |
+
+##CODE
+from torch.distributed import constants as dist_constants
+print("本机 torch 的默认超时：default_pg_timeout =", dist_constants.default_pg_timeout, "  default_pg_nccl_timeout =", dist_constants.default_pg_nccl_timeout)
+
+##MD
+### 7.2 只在 rank 0 打印的坑（在 CPU 上模拟 4 个 rank）
+
+MiniMind（和大多数训练脚本）只在 `is_main_process()`（rank 0）上打印日志。DDP 在 `backward()` 里对梯度做 all-reduce **求平均**：任何一个 rank 的梯度里有 NaN，平均之后**所有 rank 的梯度都是 NaN**。于是：
+
+- 出事那一步，rank 0 打印的是**它自己那份 batch 的 loss**——是正常的；
+- `optimizer.step()` 之后所有 rank 的参数都变成 NaN，**下一步** rank 0 才打印出 nan；
+- 你去查 rank 0 在「nan 那一步」的 batch：它是无辜的。真正的坏 batch 在另一个 rank 上、早一步。
+
+下面不开真正的多进程，用 4 份同样的模型 + 手动求平均来模拟 DDP 的这个行为（DDP 的 all-reduce 平均在数学上就是这样）：
+
+##CODE
+WORLD, BAD_RANK, BAD_AT = 4, 2, 3
+torch.manual_seed(0)
+base_net = nn.Sequential(nn.Linear(8, 16), nn.ReLU(), nn.Linear(16, 4))
+replicas = [nn.Sequential(nn.Linear(8, 16), nn.ReLU(), nn.Linear(16, 4)) for _ in range(WORLD)]
+for r in replicas: r.load_state_dict(base_net.state_dict())                        # DDP：各 rank 初始参数相同
+opts = [torch.optim.AdamW(r.parameters(), lr=1e-2) for r in replicas]
+print(f"{'step':<6}{'rank 0 打印的 loss':<22}{'所有 rank 的 loss':<40}")
+for step in range(6):
+    losses = []
+    for rank, (net, opt) in enumerate(zip(replicas, opts)):
+        g = torch.Generator().manual_seed(step * 10 + rank)
+        xb_, yb_ = torch.randn(16, 8, generator=g), torch.randint(0, 4, (16,), generator=g)   # 每个 rank 各自的数据
+        if step == BAD_AT and rank == BAD_RANK: xb_[5, 0] = float("nan")                      # 坏样本在 rank 2 上
+        loss = F.cross_entropy(net(xb_), yb_); opt.zero_grad(); loss.backward(); losses.append(loss.item())
+    for ps in zip(*[r.parameters() for r in replicas]):                                 # all-reduce：梯度求平均
+        avg = torch.stack([p.grad for p in ps]).mean(0)
+        for p in ps: p.grad = avg.clone()
+    for opt in opts: opt.step()
+    print(f"{step:<6}{losses[0]:<22.4f}{str([round(v, 3) for v in losses]):<40}")
+
+##MD
+rank 0 的日志在第 3 步一切正常（1.4 左右），第 4 步才出现 nan；而坏样本其实在**第 3 步的 rank 2** 上。所以分布式训练里的守卫要做两件事：**各 rank 先检查自己的 loss，再用 all-reduce（MAX）把「是否有问题」同步到所有 rank**，并且出事时**每个 rank 都把自己的 batch 存下来、文件名带上 rank**。
+
+### 7.3 往 MiniMind 官方训练循环里加的代码【需要 GPU，本次未运行】
+
+下面的片段对应 minimind-tutorial 第 0 章 0.7 节 / 第 2 章 2.5 节的 `train_epoch` 结构（`autocast_ctx`、`scaler`、`accumulation_steps`、`grad_clip` 都是官方脚本里的变量名），改动都用 `# NEW` 标出。命令在 8 卡 H20 上：`torchrun --nproc_per_node 8 train_pretrain.py --dtype bfloat16`（bf16 是默认值，H20 支持 bf16，`scaler` 不启用）。
+
+```python
+# 【需要 GPU，本次未运行】—— 加在 train_pretrain.py / train_full_sft.py 的 train_epoch 里
+import torch.distributed as dist, math, os
+
+def nonfinite_any_rank(*ts):                                   # NEW：任何一个 rank 有问题，所有 rank 都知道
+    bad = torch.tensor([0.0 if all(torch.isfinite(t).all() for t in ts) else 1.0], device=ts[0].device)
+    if dist.is_initialized(): dist.all_reduce(bad, op=dist.ReduceOp.MAX)
+    return bad.item() > 0
+
+def grad_norms_by_layer(model):                                # NEW：和本章 2.4 节一样，先剥 DDP 壳
+    m = model.module if hasattr(model, "module") else model
+    sq = {}
+    for n, p in m.named_parameters():
+        if p.grad is None: continue
+        parts = n.split(".")
+        key = f"L{parts[2]}.{ {'self_attn': 'attn', 'mlp': 'mlp'}.get(parts[3], 'norm') }" if parts[1] == "layers" else parts[1]
+        sq[key] = sq.get(key, 0.0) + p.grad.float().pow(2).sum()
+    return {k: v.sqrt().item() for k, v in sq.items()}       # .item() 会同步 GPU：只在记录的步调用
+
+for step, (input_ids, labels) in enumerate(loader, start=start_step + 1):
+    input_ids, labels = input_ids.to(args.device), labels.to(args.device)
+    ...                                                        # 学习率调度，同官方
+    with autocast_ctx:
+        res = model(input_ids, labels=labels)
+        loss = (res.loss + res.aux_loss) / args.accumulation_steps
+    if nonfinite_any_rank(loss.detach()):                      # NEW：前向就坏了 —— 存现场，跳过
+        torch.save({"step": step, "rank": dist.get_rank() if dist.is_initialized() else 0,
+                    "input_ids": input_ids.cpu(), "labels": labels.cpu()},
+                   f"{args.save_dir}/bad_step{step}_rank{dist.get_rank() if dist.is_initialized() else 0}.pt")
+        optimizer.zero_grad(set_to_none=True); continue        # 所有 rank 同时 continue：集合通信次数保持一致
+    scaler.scale(loss).backward()
+    if step % args.accumulation_steps == 0:
+        scaler.unscale_(optimizer)
+        gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)   # 返回裁剪前总范数（DDP 下各 rank 相同）
+        if not torch.isfinite(gnorm):                          # NEW：反向坏了（bf16 下 scaler 不启用，要自己跳）
+            optimizer.zero_grad(set_to_none=True); scaler.update(); continue
+        scaler.step(optimizer); scaler.update()
+        if step % (args.log_interval * 10) == 0 and is_main_process():
+            Logger(f"gnorm={gnorm.item():.3f} per_layer={grad_norms_by_layer(model)}")   # NEW：分层梯度范数（存下来画热力图）
+            # 也可以 wandb.log({f"gnorm/{k}": v for k, v in ...})
+        optimizer.zero_grad(set_to_none=True)
+```
+
+看什么、怎么改（8 卡 H20、MiniMind 768×8、bf16）：
+
+1. **先看 `gnorm`**：正常训练时它应该在一个稳定的范围里小幅波动（2.4 节左图那种样子）。如果频繁远大于 `grad_clip`（默认 1.0），说明一直在被裁剪「硬扛」——先把学习率降一半（预训练默认 5e-4），或者加 `--warmup_ratio`。
+2. **出现 spike**：翻分层梯度范数的记录，看是整列亮（全局：lr / warmup）还是某一行先亮（局部：那一层）；用守卫存下的 `bad_step*_rank*.pt` 在单卡上复现，走第 6 节的流程。
+3. **出现 nan 但 `gnorm` 正常**：多半是日志本身的问题（比如 SFT 里一个 micro-batch 全是 −100 的 label，`F.cross_entropy` 打印 nan 但梯度是 0，见 2.1 节）。
+4. **退回 fp16（老卡）时**：盯 `scaler.get_scale()`，一直减半就是前向溢出（5.1 节），去查哪一层激活超过 65504。
+5. **NCCL hang 不是 NaN**：先看所有 rank 的日志里谁第一个报错；如果加了「跳过」逻辑后出现 hang，检查是不是只有部分 rank 跳了。
+
+---
+## 8 练习
+
+### 练习 1：安全的 masked softmax
+
+写 `safe_masked_softmax(scores, allowed)`：`scores` 形状 `[..., T]`，`allowed` 是同形状的 bool（True = 可以看）。要求：
+
+- 有可看位置的行：结果和「把不可看位置填 −inf 再 softmax」一样；
+- **全部不可看的行：输出全 0**（不是 NaN，也不是均匀分布）；
+- 反向传播时 `scores` 的梯度里**没有 NaN**。
+
+##CODE
+def safe_masked_softmax(scores, allowed):
+    """scores: [..., T] 浮点；allowed: [..., T] bool。全被遮住的行输出 0，前向反向都不产生 NaN。"""
+    raise NotImplementedError
+
+def _test_safe_softmax():
+    torch.manual_seed(0)
+    s = torch.randn(3, 5, requires_grad=True)
+    al = torch.tensor([[True, True, False, True, False], [False] * 5, [True] * 5])
+    p = safe_masked_softmax(s, al)
+    ref = torch.softmax(s.detach().masked_fill(~al, float("-inf")), -1)
+    assert p.shape == s.shape, "形状不对"
+    assert torch.allclose(p[0], ref[0], atol=1e-6) and torch.allclose(p[2], ref[2], atol=1e-6), "有可看位置的行应该和普通 masked softmax 一样"
+    assert torch.equal(p[1], torch.zeros(5)), f"全被遮住的行应该全是 0，现在是 {p[1].tolist()}"
+    (p * torch.randn(3, 5)).sum().backward()
+    assert torch.isfinite(s.grad).all(), f"梯度里有非有限值：{s.grad}"
+    assert torch.equal(s.grad[1], torch.zeros(5)), "全被遮住的行，梯度应该是 0"
+exercise("安全的 masked softmax", _test_safe_softmax)
+
+##MD
+<details><summary>提示</summary>
+
+先用 `masked_fill(~allowed, torch.finfo(scores.dtype).min)`（有限的最小值，不是 −inf）做 softmax，这样全遮住的行会得到均匀分布而不是 NaN；再用 `allowed.any(-1, keepdim=True)` 把这些行乘成 0。也可以对 `p` 再 `masked_fill(~allowed, 0)`，让「不可看的位置」严格为 0。
+</details>
+
+### 练习 2：z-loss
+
+按 PaLM 的定义写 `z_loss(logits, coef=1e-4)`：$\text{coef}\cdot\text{mean}(\log^2 Z)$，$\log Z=\text{logsumexp}$ 沿最后一维，**在 fp32 里算**（输入可能是 bf16）。
+
+##CODE
+def z_loss(logits, coef=1e-4):
+    """logits: [..., V]（可能是 bf16）。返回标量：coef * mean(logsumexp(logits)^2)，在 fp32 里计算。"""
+    raise NotImplementedError
+
+def _test_z_loss():
+    torch.manual_seed(0)
+    lg = torch.randn(4, 7, 50) * 3 + 20
+    got = z_loss(lg, 1e-4)
+    ref = 1e-4 * torch.logsumexp(lg.double(), -1).pow(2).mean()
+    assert got.dim() == 0, "应该返回标量"
+    assert abs(got.item() - ref.item()) < 1e-6 * ref.item() + 1e-9, f"数值不对：{got.item()} vs {ref.item()}"
+    got_bf = z_loss(lg.to(torch.bfloat16), 1e-4)
+    assert got_bf.dtype == torch.float32, f"结果应该是 fp32，现在是 {got_bf.dtype}"
+    ref_bf = 1e-4 * torch.logsumexp(lg.to(torch.bfloat16).double(), -1).pow(2).mean()
+    assert abs(got_bf.item() - ref_bf.item()) < 1e-5 * ref_bf.item(), "bf16 输入时没有在 fp32 里计算 logsumexp"
+    shifted = z_loss(lg - torch.logsumexp(lg, -1, keepdim=True), 1.0)
+    assert shifted.item() < 1e-8, "所有 logits 减去 log Z 之后 z-loss 应该是 0"
+exercise("z-loss", _test_z_loss)
+
+##MD
+### 练习 3：动态 loss scaler 的 `update`
+
+照 `GradScaler` 的规则补全 `update(found_inf)`：发现 inf → `scale *= backoff`、计数清零；否则计数 +1，计数到 `growth_interval` → `scale *= growth`、计数清零。测试会拿 5.1 节「健康」那次训练里**真实的 `GradScaler`** 每步的 found_inf 序列喂给你的 scaler，要求每一步的 scale 都和 `GradScaler` 一致。
+
+##CODE
+class MyLossScaler:
+    def __init__(self, init_scale=2.0 ** 16, growth=2.0, backoff=0.5, growth_interval=2000):
+        self.scale, self.growth, self.backoff, self.interval, self.good_steps = init_scale, growth, backoff, growth_interval, 0
+    def update(self, found_inf: bool):
+        raise NotImplementedError
+
+def _test_scaler():
+    S, K, _ = sc_ok                                    # 5.1 节真实 GradScaler 的记录：每步开始时的 scale、这一步是否发现 inf
+    my = MyLossScaler(init_scale=2.0 ** 24, growth_interval=20)
+    for t in range(len(S)):
+        assert my.scale == S[t], f"第 {t} 步开始时 scale 应为 {S[t]}，你的是 {my.scale}"
+        my.update(bool(K[t]))
+exercise("动态 loss scaler", _test_scaler)
+
+##MD
+<details><summary>提示</summary>
+
+`found_inf` 为真：`self.scale *= self.backoff; self.good_steps = 0`；否则 `self.good_steps += 1`，若 `self.good_steps == self.interval`：`self.scale *= self.growth; self.good_steps = 0`。
+</details>
+
+---
+## 本章要点
+
+1. **NaN 的来源就那么几类**：0/0（空 mask 的平均、std = 0 的归一化）、inf 参与运算（∞−∞、∞×0）、exp 溢出（fp16 里 logit > 11.09 就溢出）、sqrt/log 的定义域、全 mask 的注意力行。每个 norm 加 eps，每个分母 clamp。
+2. **一个 NaN 一步之后污染全部参数**：前向只污染坏样本那一行，反向 $X^\top\delta$ 对 batch 求和把它带进每个权重，`step()` 之后连优化器状态一起坏掉，只能回滚。梯度裁剪救不了，还会把正常梯度一起清零 / 乘成 NaN。
+3. **守卫**：每步检查 loss 和裁剪前梯度总范数是否有限，出事不 step、存现场；**loss 是 NaN 和梯度是 NaN 是两回事**。
+4. **定位四件套**：守卫（哪一步）→ 出事 batch 单独前向（数据还是状态）→ 前向 hook（哪一层；同时看「第一个超阈值」和「第一个非有限」）→ anomaly 模式（反向里哪个算子；很慢，只在复现时开）。
+5. **每层梯度范数热力图**是最有信息量的监控：整列亮 = 全局（lr / warmup），某行先亮 = 局部，逐层指数变暗 / 变亮 = 消失 / 爆炸，某几行变黑 = 那几层不学了。
+6. **梯度消失与爆炸**的根源是雅可比连乘，治本靠初始化、残差、归一化；**裁剪是安全带**，不改变层间比例。
+7. **注意力 / 输出层的 softmax** 对绝对大小敏感：除以 $\sqrt d$、QK-Norm（MiniMind 有）、soft-capping 控制注意力 logits；mask 用 `finfo.min` 并处理全遮住的行（0×NaN 仍是 NaN）；z-loss 控制输出层 log Z 的漂移。
+8. **混合精度**：scale 一直减半 = 前向本身溢出；bf16 不需要 scaler 但精度粗，纯 bf16 参数在小学习率下根本不更新；norm / softmax / loss / 优化器状态留 fp32，且不要完全依赖 autocast（CPU 和 CUDA 的规则不同）。多卡时「是否跳过」要所有 rank 一致，rank 0 的日志会晚一步、指错 batch。
+
+## 面试题（附参考答案）
+
+**Q1：训练到一半 loss 变成 NaN，你的排查步骤是什么？**
+<details><summary>参考答案</summary>
+
+先止血：守卫让这一步不 step，存下 batch、参数、优化器状态、step 号。然后复现：从出事前的 checkpoint 单步重放这个 batch。第一个分叉是数据还是状态：出事 batch 单独前向坏、正常 batch 好，就是数据 / 实现问题（空 label、全 mask 行、异常值）；正常 batch 也坏，就是训练状态坏了。再用前向 hook 找第一个超阈值 / 非有限的模块，看它的输入和权重：输入坏往前追，权重巨大查学习率 / 初始化，都正常则是算子数值问题。前向全正常就开 anomaly 模式找反向算子。修好后从出事前的 checkpoint 回滚继续，保留监控。
+</details>
+
+**Q2：batch 里只有一条样本有 NaN，为什么整个模型都坏了？梯度裁剪能防住吗？**
+<details><summary>参考答案</summary>
+
+前向时 NaN 只在那条样本的行里传播；但 loss 对 batch 求平均，反向时 $\partial L/\partial W = X^\top\delta$ 对 batch 求和，坏样本的 NaN 进入每个权重的梯度；step 后参数和 Adam 的 $m, v$ 都变 NaN，之后每一步都是 NaN。梯度裁剪防不住：总范数是 NaN，裁剪系数也是 NaN，所有梯度都被乘成 NaN；如果是 inf，系数为 0，正常梯度被清零、inf 那个元素变 NaN。正确做法是检查总范数是否有限，不有限就跳过这一步。
+</details>
+
+**Q3：`F.cross_entropy` 的 loss 打印出 NaN，模型一定坏了吗？**
+<details><summary>参考答案</summary>
+
+不一定。如果一个 batch 的所有 label 都是 ignore_index，默认 `reduction='mean'` 是 0/0，loss 打印成 NaN，但梯度是 0，模型不受影响。反过来，自己写的 `sum(ce * mask) / mask.sum()` 在 mask 全 0 时 loss 和梯度都是 NaN，step 后模型就坏了。所以要分别检查 loss 和梯度范数；分母写成 `mask.sum().clamp(min=1)`。
+</details>
+
+**Q4：注意力为什么要除以 $\sqrt d$？有了它为什么还需要 QK-Norm？**
+<details><summary>参考答案</summary>
+
+$q, k$ 各分量独立、方差 1 时，$q\cdot k$ 的方差是 $d$；不缩放的话 $d$ 越大 logits 越大，softmax 饱和成 one-hot，梯度几乎为 0，fp16 下还会溢出（Transformer 原论文 3.2.1 节）。但除以 $\sqrt d$ 只保证初始化时方差为 1；训练中 $W_Q, W_K$ 变大，logits 按 $c^2$ 增长，ViT-22B 在约 8B 规模上就因为注意力 logits 失控而发散。QK-Norm 在点积前对 $q, k$ 做归一化，logits 上界变成 $\sqrt d\,g_qg_k$，与权重尺度无关。
+</details>
+
+**Q5：padding 位置的输出反正不算 loss，attention 里全被 mask 的行出 NaN 有关系吗？**
+<details><summary>参考答案</summary>
+
+有。下一层里正常 token 对 pad 位置的注意力权重是 0，但 pad 位置的 value 已经是 NaN，$0\times\text{NaN}=\text{NaN}$，于是所有位置都被污染。修法：mask 用 `masked_fill(..., finfo(dtype).min)` 而不是 −inf（也不要在 fp16 下写死 −1e9，它本身就是 −inf）；或者 softmax 之后把全遮住的行显式清零；或者从数据上避免（右补齐）。
+</details>
+
+**Q6：什么是 z-loss？为什么它基本不影响主任务？**
+<details><summary>参考答案</summary>
+
+PaLM 加的辅助损失 $10^{-4}\cdot\log^2 Z$，$\log Z$ 是输出 softmax 的归一化常数的对数，鼓励它接近 0，提高训练稳定性。交叉熵 $\log Z - z_y$ 对所有 logits 同加常数不变，所以「整体平移」方向上 CE 没有梯度，logits 可能整体漂移；漂远了，在 bf16 这种低精度里 logits 之间的小差别会被量化掉。z-loss 主要作用在 CE 不关心的平移方向上，系数又很小，所以对主任务影响很小（系数太大则会限制模型的置信度）。
+</details>
+
+**Q7：如何从每层梯度范数判断是梯度消失还是爆炸？分别怎么修？**
+<details><summary>参考答案</summary>
+
+画 step × 层 的 log 梯度范数热力图，或看某一步梯度范数随深度的曲线。从输出到输入指数下降是消失（底层不学），指数上升是爆炸。根源是反向传播里每层雅可比的连乘。消失：换非饱和激活、正确初始化、加残差和归一化；爆炸：正确初始化（含残差分支缩放）、加归一化、降学习率；梯度裁剪只能防止单步走飞，不改变层间比例。
+</details>
+
+**Q8：fp16 训练时日志显示 loss scale 不断减半直到非常小，说明什么？**
+<details><summary>参考答案</summary>
+
+GradScaler 每发现一次梯度里有 inf/NaN 就跳过这一步并把 scale 减半。正常情况下减几次就会稳定，之后呈锯齿。如果一直减半，说明每一步都有 inf，而且和 scale 无关——通常是前向本身就溢出了（某层激活超过 65504、softmax 溢出、loss 本身是 NaN），或者数据里有 NaN。这时要用前向 hook 找超过 fp16 范围的那一层，或换 bf16，而不是继续调 scaler。
+</details>
+
+**Q9：bf16 为什么基本不需要 loss scaling？它有什么坑？**
+<details><summary>参考答案</summary>
+
+bf16 的指数位和 fp32 一样是 8 位，范围到 $10^{\pm38}$，梯度几乎不会下溢或溢出。坑在精度：尾数只有 7 位，1 附近间距 $2^{-7}$。如果参数本身存成 bf16、没有 fp32 主权重，小于间距一半的更新会被舍入掉，参数不动，loss 不报错只是学不动——SFT / RL 用 1e-5、1e-6 的学习率时尤其严重。所以要 fp32 主权重和优化器状态，norm、softmax、loss 这类归约在 fp32 里算。
+</details>
+
+**Q10：8 卡训练时只在 rank 0 打印 loss，NaN 排查有什么坑？怎么区分 NCCL 问题和 NaN？**
+<details><summary>参考答案</summary>
+
+DDP 的 all-reduce 会把任何一个 rank 的 NaN 梯度平均到所有 rank，step 后所有参数都坏；但 rank 0 打印的是自己 batch 的 loss，出事那一步是正常的，下一步才显示 nan，坏 batch 实际在别的 rank、早一步。所以要先各 rank 检查、再 all-reduce(MAX) 同步「是否有问题」，每个 rank 都存自己的 batch。跳过某一步也必须所有 rank 一致，否则集合通信次数不一致会 hang。NCCL 问题表现为卡住或通信报错（默认 NCCL 超时 10 分钟），而 NaN 时训练照常运行、只是数值坏了。
+</details>
+
+**Q11：`set_detect_anomaly(True)` 能做什么？为什么不常开？**
+<details><summary>参考答案</summary>
+
+它在前向时记录每个算子的调用栈，反向时检查每个反向函数的输出，第一个产生 NaN 的就抛 RuntimeError，并打印对应的前向代码位置。适合「前向正常、梯度 NaN」的问题，比如 `torch.where` 屏蔽了 sqrt 的危险区域，但反向里未选中分支的梯度 $0\times\infty=$ NaN。它很慢（本章 CPU 玩具上慢 4～5 倍，随机器负载浮动），所以只在复现问题时打开。
+</details>
+
+## 延伸阅读
+
+- Vaswani et al., *Attention Is All You Need*, arXiv [1706.03762](https://arxiv.org/abs/1706.03762)：3.2.1 节与脚注 4（为什么除以 $\sqrt{d_k}$）。
+- Micikevicius et al., *Mixed Precision Training*, arXiv [1710.03740](https://arxiv.org/abs/1710.03740)：3.1 节 fp32 主权重、3.2 节 loss scaling、3.3 节哪些运算要 fp32 累加。
+- Chowdhery et al., *PaLM: Scaling Language Modeling with Pathways*, arXiv [2204.02311](https://arxiv.org/abs/2204.02311)：第 5 节（z-loss、梯度裁剪 1.0）、5.1 节（loss spike 与回滚 + 跳过 batch）。
+- Dehghani et al., *Scaling Vision Transformers to 22 Billion Parameters*, arXiv [2302.05442](https://arxiv.org/abs/2302.05442)：第 2 节与附录 B（注意力 logits 增长与 QK-Norm）。
+- Gemma Team, *Gemma 2: Improving Open Language Models at a Practical Size*, arXiv [2408.00118](https://arxiv.org/abs/2408.00118)：第 2 节 logit soft-capping（注意力 50、最后一层 30）。
+- 本套教程：第 04 章（初始化与残差缩放）、第 08 章（读懂 loss 曲线）、第 10 章（数据与实现 bug、显存、DDP 排查清单）；distributed-inference-tutorial 第 1 章（混合精度与 loss scaling）。
+
+##CODE
+print(f"整本 notebook 运行时间：{time.time() - T0:.0f} 秒")

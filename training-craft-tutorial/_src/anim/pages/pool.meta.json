@@ -1,0 +1,8 @@
+{
+ "title": "池化与序列聚合动画",
+ "h1": "池化与序列聚合：从 2×2 窗口到句向量",
+ "kicker": "训练基本功动画 · 02 / 池化",
+ "lede": "前半在一张 6×6 特征图上看 max / avg pooling 的滑窗、平移一格后输出变了多少、反向梯度怎么只回到最大值或被平均分摊、global average pooling 怎么把整张图压成一个数；后半切到 LLM：一个 batch 里两条长度不同的序列，错误的 mean vs masked mean、masked max、左右 padding 下 first / last-token 的指针、attention pooling，最后用「单独跑 vs 放进 batch」做单测。每个格子都是用固定种子真实算出来的。",
+ "legend": [["输入 / 隐状态", "var(--x)"], ["输出（池化结果）", "var(--o)"], ["梯度 / 打分", "var(--s)"], ["正确写法 / masked", "var(--v)"], ["错误写法 / pad", "var(--k)"], ["first 指针 / query", "var(--q)"]],
+ "foot": "<p>对应教程：<b>training-craft-tutorial / 02_池化与序列聚合.ipynb</b> 的 2.3 节（动画格所在处）；第 1–2 步对应 2.1 节，第 3 步对应 2.4 节，第 4–5 步对应 2.2 节，第 6 步对应 3.1 节，第 7–14 步对应 5.1–5.5 节与 6 节。代码片段与 notebook 里的实现一致。</p><p>玩具规模：特征图 6×6（0–9 的随机数，固定种子）、2×2 窗口 stride 2，上游梯度与 notebook 2.2 节相同；GAP 用 3 个 6×6 通道；序列部分 D = 4，A 长 6、B 长 4 + 2 个 pad，pad 位置的隐状态是随机「垃圾值」；attention pooling 的 query 是手设的示意值且令 W<sub>k</sub> = I。ResNet-50 的参数账出自 arXiv 1512.03385 表 1。方向键 ← → 翻页，空格播放。</p>"
+}

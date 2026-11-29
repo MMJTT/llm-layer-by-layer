@@ -1,0 +1,33 @@
+{
+ "title": "SFT 与 loss mask 动画",
+ "h1": "SFT：错一位的标签，和只算回答的 loss",
+ "kicker": "大模型原理动画 · 6 / 微调",
+ "lede": "用 MiniMind 分词器的真实 token id，一步步看清 labels 为什么要错一位、交叉熵在每个位置算什么，以及 SFT 怎样用 −100 把用户的问题从 loss 里挖掉。",
+ "legend": [
+  [
+   "模板 / 特殊 token",
+   "var(--accent)"
+  ],
+  [
+   "输入 / 用户内容",
+   "var(--x)"
+  ],
+  [
+   "助手回答",
+   "var(--v)"
+  ],
+  [
+   "参与 loss 的 label",
+   "var(--o)"
+  ],
+  [
+   "概率",
+   "var(--s)"
+  ],
+  [
+   "被错误训练的 pad",
+   "var(--k)"
+  ]
+ ],
+ "foot": "<p>对应教程：<b>minimind-tutorial / 02_预训练.ipynb</b>（PretrainDataset、forward 里的错位）和 <b>03_SFT监督微调.ipynb</b>（SFTDataset.generate_labels、A/B 对照、截断的坑）。token id 来自教程的 tokenizer.json，labels 由 generate_labels 的逐行移植算出；A/B 正确率取自 notebook 的实际输出。</p><p>每个位置的概率和 −log p 是示意数值，用来演示算法；序列很短（max_length 10 / 28），官方 SFT 用 768。方向键 ← → 翻页，空格播放。</p>"
+}

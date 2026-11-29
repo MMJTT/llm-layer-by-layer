@@ -1,0 +1,763 @@
+##MD
+# 进阶专题 02：MLA 多头潜在注意力（Multi-head Latent Attention）
+
+> 出处：DeepSeek-V2（arXiv 2405.04434）§2.1 首次提出，DeepSeek-V3（arXiv 2412.19437）§2.1.1 沿用；Kimi Linear（arXiv 2510.26692）把它用作全局注意力层。
+
+MiniMind 第 1 章讲过：自回归生成时每一层都要把历史 token 的 K、V 存下来（KV cache），GQA 通过减少 KV 头数把 cache 砍掉一部分，代价是效果变差。MLA 走的是另一条路：**不存 K、V，只存一个很短的「潜向量」$c^{KV}$**，需要 K、V 时再从它上投影出来；而且通过**矩阵吸收**，推理时连上投影都可以省掉。DeepSeek-V2 报告它的 KV cache 只相当于 2.25 组的 GQA，效果却比 MHA 还强（V2 §2.1.4）。
+
+**本章目标**
+
+1. 能写出 MLA 的全部公式（和 V2/V3 论文符号一致），说清楚每个矩阵的形状；
+2. 能用代码证明「矩阵吸收」前后结果相同，并说出 prefill 和 decode 各用哪种计算顺序更划算；
+3. 能讲清楚「RoPE 为什么和低秩压缩不兼容」以及解耦 RoPE 怎么解决；
+4. 手写一个带 KV cache 的 MLA 模块，能算出 DeepSeek-V3 在 128K 上下文下的 KV cache 大小。
+
+**前置知识**：MiniMind 第 1 章 1.2 RoPE、1.3 GQA、1.4 KV cache；手撕代码第 3 章（MHA/GQA）、第 4 章（RoPE）、第 5 章（KV cache 与增量解码）。
+
+| 节 | 内容 | 验证方式 |
+|---|---|---|
+| 2.1 | 推理瓶颈：KV cache 有多大（MHA / GQA / MQA） | 算 MiniMind 和「V3 尺寸的 MHA」 |
+| 2.2 | 低秩 KV 联合压缩：只缓存 $c^{KV}$（**动画**） | 和等效 MHA 逐元素对比 |
+| 2.3 | 矩阵吸收：推理时不算出 K、V | 朴素 vs 吸收 `check`；FLOPs 粗算 |
+| 2.4 | RoPE 为什么和低秩压缩不兼容 | 代码演示吸收公式失效 |
+| 2.5 | 解耦 RoPE：$q^R$ 每头一份，$k^R$ 所有头共享 | 分数分解 `check` |
+| 2.6 | 完整 MLA 模块 + 增量解码 | prefill + decode = 整段；吸收版 = 朴素版 |
+| 2.7 | 小实验：GQA 是 MLA 的特例；同 cache 预算下谁拟合得更好；cache 实测 | 构造性证明 + 蒸馏实验 |
+| 2.8 | 真实规模：DeepSeek-V2/V3 的 KV cache 与 FLOPs | 可复现的计算代码 |
+| 2.9 | 要点、面试题、延伸阅读 | |
+
+**符号约定**（和 V2/V3 论文一致；论文用列向量 $W h$，代码用 `nn.Linear`，`weight` 的形状就是论文里矩阵的形状 `[out, in]`）：
+
+```text
+d        hidden 维度（论文 d，V3 为 7168）       n_h     注意力头数（V3 为 128）
+d_h      每头维度（V3 为 128）                    d_c     KV 压缩维度（V3 为 512）
+d_c'     查询压缩维度（V3 为 1536）               d_h^R   解耦 RoPE 的每头维度（V3 为 64）
+h_t      [d]          第 t 个 token 的输入        c_t^KV  [d_c]        KV 潜向量（要缓存）
+k_t^R    [d_h^R]      共享的 RoPE key（要缓存）    c_t^Q   [d_c']       查询潜向量（不缓存）
+代码里：h [B, T, d]，q/k/v [B, n_h, T, ·]，cache = (c_kv [B, T, d_c], k_r [B, T, d_h^R])
+```
+
+##CODE
+import sys, os; sys.path.insert(0, ".")
+import math, time, torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt
+from adv_utils import setup_plot, check, exercise, show_anim
+setup_plot(); torch.set_num_threads(2); _ = torch.manual_seed(0)
+T0 = time.time()
+print("torch", torch.__version__, "| 线程数", torch.get_num_threads())
+
+# RoPE：和 MiniMind 第 1.2 节同一种写法（前一半、后一半配对旋转，rotate_half）
+def rope_cos_sin(T, d, base=10000.0, offset=0, dtype=torch.float32):
+    inv = 1.0 / base ** (torch.arange(0, d, 2, dtype=torch.float64) / d)       # [d/2] 每对维度的频率
+    pos = torch.arange(offset, offset + T, dtype=torch.float64)               # 位置 offset … offset+T-1
+    f = torch.outer(pos, inv)                                                  # [T, d/2]
+    emb = torch.cat([f, f], -1)                                                # [T, d]
+    return emb.cos().to(dtype), emb.sin().to(dtype)
+
+def rotate_half(x):
+    x1, x2 = x.chunk(2, -1)
+    return torch.cat([-x2, x1], -1)
+
+def apply_rope(x, cos, sin):            # x [..., T, d]，cos/sin [T, d]
+    return x * cos.to(x.dtype) + rotate_half(x) * sin.to(x.dtype)
+
+def causal_mask(Tq, Tk):                # True = 可以看；Tq < Tk 时（增量解码）右下对齐
+    return torch.ones(Tq, Tk, dtype=torch.bool).tril(diagonal=Tk - Tq)
+
+##MD
+---
+## 2.1 推理瓶颈：KV cache 有多大
+
+decode 阶段每生成一个 token，每一层都要把**全部历史 token 的 K、V 从显存读一遍**。上下文越长、batch 越大，cache 越大，读得越慢，能同时服务的请求也越少。所以长上下文推理首先卡在 KV cache 上。
+
+设层数为 $l$，每个 token 要缓存的元素数（DeepSeek-V2 表 1）：
+
+| 机制 | 每 token KV cache | 能力（V2 表 1 的评价） |
+|---|---|---|
+| MHA | $2 n_h d_h l$ | Strong |
+| GQA | $2 n_g d_h l$（$n_g$ 个 KV 组） | Moderate |
+| MQA | $2 d_h l$ | Weak |
+| MLA | $(d_c + d_h^R)\, l \approx \tfrac{9}{2} d_h l$ | Stronger |
+
+GQA/MQA 是「减少 K、V 的份数」，所有共享一组 KV 的头被迫看到**完全一样**的 key 和 value。下面先算两个例子：MiniMind（GQA，第 1 章 1.4 节算过 12 KB/token），以及「如果 DeepSeek-V3 的注意力用 MHA」会怎样。
+
+##CODE
+def kv_elems_per_token(kind, n_layers, n_h=None, d_h=None, n_g=None, d_c=None, d_hR=None):
+    """每个 token 在所有层里要缓存的元素个数（V2 表 1 的公式）。"""
+    if kind == "MHA": per_layer = 2 * n_h * d_h
+    elif kind == "GQA": per_layer = 2 * n_g * d_h
+    elif kind == "MQA": per_layer = 2 * d_h
+    elif kind == "MLA": per_layer = d_c + d_hR
+    return per_layer * n_layers
+
+GiB = 1024 ** 3
+# MiniMind（第 1 章）：8 层，8 个 Q 头，4 个 KV 头，head_dim 96，bf16
+mm = kv_elems_per_token("GQA", 8, d_h=96, n_g=4) * 2
+print(f"MiniMind（GQA, 4 组）: {mm} 字节/token = {mm/1024:.0f} KB/token")
+
+# DeepSeek-V3 的注意力尺寸（V3 §4.2）：61 层，128 头，d_h = 128；假如用 MHA 缓存完整 K、V
+mha = kv_elems_per_token("MHA", 61, n_h=128, d_h=128) * 2
+print(f"V3 尺寸若用 MHA: {mha/1024**2:.2f} MB/token；128K 上下文一条序列 = {mha*131072/GiB:.0f} GiB")
+
+##MD
+「V3 尺寸的 MHA」每个 token 要 3.8 MB，一条 128K 的序列就要 488 GiB，一张 80GB 的卡连一条请求都放不下。MLA 要把这个数降一到两个数量级，同时**不降低**效果。
+
+---
+## 2.2 低秩 KV 联合压缩：只缓存 $c^{KV}$
+
+### 公式（V2 §2.1.2 式 (9)～(13)，V3 §2.1.1）
+
+先把 $h_t$ **下投影**成一个很短的潜向量，K 和 V **共用**它（所以叫「联合」压缩），需要时再**上投影**回每个头：
+
+$$c_t^{KV} = W^{DKV} h_t,\qquad k_t^C = W^{UK} c_t^{KV},\qquad v_t^C = W^{UV} c_t^{KV}$$
+
+- $W^{DKV}\in\mathbb R^{d_c\times d}$（D = down），$W^{UK},W^{UV}\in\mathbb R^{d_h n_h\times d_c}$（U = up），$d_c \ll d_h n_h$；
+- $k_t^C, v_t^C \in \mathbb R^{d_h n_h}$ 拆成 $n_h$ 个头 $k_{t,i}^C, v_{t,i}^C$。**每个头的 K、V 仍然不同**（各头用 $W^{UK}$ 的不同行块），只是它们都落在同一个 $d_c$ 维子空间里；
+- 推理时**只缓存 $c_t^{KV}$**：每 token 每层 $d_c$ 个元素，而 MHA 是 $2 n_h d_h$。
+
+查询也做低秩压缩，论文原话是为了**减少训练时的激活显存**（和 KV cache 无关，查询本来就不缓存）：
+
+$$c_t^Q = W^{DQ} h_t,\qquad q_t^C = W^{UQ} c_t^Q,\qquad W^{DQ}\in\mathbb R^{d_c'\times d},\ W^{UQ}\in\mathbb R^{d_h n_h\times d_c'}$$
+
+（V2 §3.1.2 还提到：压缩后的潜向量后面另加了 RMSNorm，在宽度瓶颈处乘了额外的缩放系数，为了训练稳定。本章为了看清结构省略了它们；RMSNorm 作用在 $c^{KV}$ 上、在 $W^{UK}$ 之前，不影响下面的矩阵吸收。）
+
+### 动画：MLA 一步步怎么算
+
+下面的动画用一个玩具尺寸（$d=8$、2 个头、$d_h=4$、$d_c=3$、$d_h^R=2$、4 个 token）把整章的主线走一遍：$h \to c^{KV}$ → 只缓存 $c^{KV}$ → 上投影还原 K、V → 打分 → 矩阵吸收（两条路径分数相同）→ RoPE 为什么破坏吸收 → 解耦 RoPE → softmax 与输出 → $W^{UV}$ 吸收进 $W^O$ → 真实配置下每 token 缓存量对比。格子里的数都是动画里用固定种子真实算出来的。
+
+操作：点 ▶ 自动播放，← → 方向键或按钮翻页，拖动进度条跳到任意一步；鼠标悬停在格子上可以看精确数值。建议先完整看一遍，再回来对照 2.3～2.6 节的代码。
+
+##CODE tags=anim:mla
+show_anim("mla", height=900)
+
+##MD
+### 代码：低秩 K、V 就是「权重被分解了的 MHA」
+
+不考虑位置编码时，$k^C = W^{UK} W^{DKV} h$，等价于一个 $W^K = W^{UK}W^{DKV}$ 的普通 MHA，只是这个 $W^K$ 的秩不超过 $d_c$；$W^V$ 同理，而且 $[W^K; W^V]$ **合起来**的秩也不超过 $d_c$（因为共用同一个 $c^{KV}$）。
+
+##CODE
+d, n_h, d_h, d_c, T = 64, 4, 16, 12, 5
+W_DKV = torch.randn(d_c, d) / math.sqrt(d)            # 论文 W^{DKV}: [d_c, d]
+W_UK = torch.randn(n_h * d_h, d_c) / math.sqrt(d_c)   # 论文 W^{UK}:  [d_h n_h, d_c]
+W_UV = torch.randn(n_h * d_h, d_c) / math.sqrt(d_c)
+h = torch.randn(T, d)
+
+c_kv = h @ W_DKV.T                                     # [T, d_c]   ← 推理时只缓存它
+k_C = (c_kv @ W_UK.T).view(T, n_h, d_h)                # [T, n_h, d_h] 每个头一份 key
+v_C = (c_kv @ W_UV.T).view(T, n_h, d_h)
+
+W_K_eff, W_V_eff = W_UK @ W_DKV, W_UV @ W_DKV           # 等效的 MHA 权重 [n_h d_h, d]
+check("k^C = 等效 MHA 的 h W_K^T", k_C.reshape(T, -1), h @ W_K_eff.T)
+check("v^C = 等效 MHA 的 h W_V^T", v_C.reshape(T, -1), h @ W_V_eff.T)
+print("等效 W_K 的秩:", torch.linalg.matrix_rank(W_K_eff).item(),
+      "  [W_K; W_V] 合起来的秩:", torch.linalg.matrix_rank(torch.cat([W_K_eff, W_V_eff])).item(), f"（≤ d_c = {d_c}）")
+print("两个头的 key 是否相同:", torch.allclose(k_C[:, 0], k_C[:, 1]), "（不同；GQA/MQA 里共享 KV 的头则完全相同）")
+print(f"每 token 每层缓存元素数: MHA {2*n_h*d_h}，MLA {d_c}")
+
+##MD
+---
+## 2.3 矩阵吸收：推理时不算出 K、V
+
+只缓存 $c^{KV}$ 还不够：如果每个 decode 步都把全部历史 $c_j^{KV}$ 上投影回 $k_j^C, v_j^C$，计算量会非常大（下面会算）。V2 §2.1.2 的关键一句是：**$W^{UK}$ 可以被吸收进查询侧，$W^{UV}$ 可以被吸收进 $W^O$，推理时甚至不用把 K、V 算出来。**
+
+### 推导（先不管 RoPE）
+
+第 $i$ 个头，$W^{UK}_i \in \mathbb R^{d_h\times d_c}$ 是 $W^{UK}$ 的第 $i$ 个行块：
+
+$$q_{t,i}^{C\top} k_{j,i}^C = q_{t,i}^{C\top}\big(W_i^{UK} c_j^{KV}\big) = \big(W_i^{UK\top} q_{t,i}^C\big)^\top c_j^{KV} \;=\; \tilde q_{t,i}^\top c_j^{KV}$$
+
+$\tilde q_{t,i}=W_i^{UK\top}q_{t,i}^C \in \mathbb R^{d_c}$ 只和当前 token 有关，每步算一次；然后**直接和缓存里的潜向量点积**。输出侧同理（$a_{t,j,i}$ 是 softmax 权重）：
+
+$$o_{t,i} = \sum_j a_{t,j,i}\, W_i^{UV} c_j^{KV} = W_i^{UV}\underbrace{\sum_j a_{t,j,i}\, c_j^{KV}}_{\bar o_{t,i}\in\mathbb R^{d_c}},\qquad u_t = \sum_i W_i^O o_{t,i} = \sum_i \big(W_i^O W_i^{UV}\big)\,\bar o_{t,i}$$
+
+所以 $W^{UV}$ 可以和 $W^O$ 合并成每头一个 $d\times d_c$ 的矩阵。注意这里只用了矩阵乘法结合律，**是精确等价，不是近似**。
+
+##CODE
+torch.manual_seed(1)
+t_ctx = 7                                                  # 已缓存 7 个 token
+c_cache = torch.randn(t_ctx, d_c)                          # cache 里的潜向量 [t, d_c]
+q_C = torch.randn(n_h, d_h)                                # 当前 token 每个头的 q^C
+W_O = torch.randn(d, n_h * d_h) / math.sqrt(n_h * d_h)
+scale = 1 / math.sqrt(d_h)
+WUK_h = W_UK.view(n_h, d_h, d_c)                           # 按头切开：W^{UK}_i [d_h, d_c]
+WUV_h = W_UV.view(n_h, d_h, d_c)
+
+# 朴素：先把整个 cache 上投影成 K、V，再做普通注意力
+K = (c_cache @ W_UK.T).view(t_ctx, n_h, d_h).transpose(0, 1)   # [n_h, t, d_h]
+V = (c_cache @ W_UV.T).view(t_ctx, n_h, d_h).transpose(0, 1)
+a_naive = torch.softmax(torch.einsum("hd,htd->ht", q_C, K) * scale, -1)
+o_naive = torch.einsum("ht,htd->hd", a_naive, V)                # [n_h, d_h]
+u_naive = W_O @ o_naive.reshape(-1)                             # [d]
+
+# 吸收：q̃ = W_i^{UK T} q^C，直接和潜向量点积；输出先在潜空间加权，再乘 (W^O_i W^{UV}_i)
+q_lat = torch.einsum("hd,hdc->hc", q_C, WUK_h)                  # [n_h, d_c]
+a_abs = torch.softmax(q_lat @ c_cache.T * scale, -1)            # [n_h, t]
+o_lat = a_abs @ c_cache                                         # [n_h, d_c]   ō
+W_OV = torch.einsum("mhd,hdc->hmc", W_O.view(d, n_h, d_h), WUV_h)  # 每头 W^O_i W^{UV}_i: [n_h, d, d_c]
+u_abs = torch.einsum("hc,hmc->m", o_lat, W_OV)
+
+check("注意力权重：朴素 vs 吸收", a_abs, a_naive)
+check("层输出 u_t：朴素 vs 吸收", u_abs, u_naive)
+
+##MD
+### 每个 decode 步的 FLOPs：朴素 vs 吸收（粗算，V3 尺寸）
+
+只数随上下文长度 $t$ 变化、两种算法不同的部分（一次乘加记 2 FLOPs；$W^{DQ},W^{UQ},W^{DKV},W^O$ 两边一样，不计）：
+
+| | 朴素（每步展开 K、V） | 吸收 |
+|---|---|---|
+| 和 $t$ 无关 | — | $\tilde q$：$2n_hd_hd_c$；$W^{UV}$ 作用在 $\bar o$ 上：$2n_hd_cd_h$ |
+| 每个历史 token | 上投影 K、V：$4d_cn_hd_h$；打分 + 加权：$2n_h(d_h+d_h^R)+2n_hd_h$ | 打分 + 加权：$2n_h(d_c+d_h^R)+2n_hd_c$ |
+
+（$d_h^R$ 的部分 2.5 节才引入，这里先一起算上。）
+
+##CODE
+V3 = dict(d=7168, n_h=128, d_h=128, d_c=512, d_cq=1536, d_hR=64, n_layers=61)   # V3 §4.2
+
+def decode_flops(t, n_h, d_h, d_c, d_hR, **_):
+    """生成 1 个 token、上下文长 t 时，注意力里两种算法不同的那部分 FLOPs（一层）。"""
+    naive = t * (4 * d_c * n_h * d_h + 2 * n_h * (d_h + d_hR) + 2 * n_h * d_h)
+    absorbed = 2 * n_h * d_h * d_c * 2 + t * (2 * n_h * (d_c + d_hR) + 2 * n_h * d_c)
+    return naive, absorbed
+
+def prefill_flops(T, n_h, d_h, d_c, d_hR, **_):
+    """一次处理 T 个 token（T 个 query 对 T 个 key，不计因果减半，两边一样）。"""
+    naive = T * 4 * d_c * n_h * d_h + T * T * (2 * n_h * (d_h + d_hR) + 2 * n_h * d_h)
+    absorbed = T * 4 * n_h * d_h * d_c + T * T * (2 * n_h * (d_c + d_hR) + 2 * n_h * d_c)
+    return naive, absorbed
+
+for t in [1024, 32768]:
+    n_, a_ = decode_flops(t, **V3)
+    print(f"decode，上下文 {t:6d}: 朴素 {n_/1e9:8.1f} GFLOPs  吸收 {a_/1e9:6.2f} GFLOPs  朴素/吸收 = {n_/a_:5.1f}×")
+for T in [1024, 32768]:
+    n_, a_ = prefill_flops(T, **V3)
+    print(f"prefill，T = {T:6d}: 朴素 {n_/1e12:8.2f} TFLOPs  吸收 {a_/1e12:7.2f} TFLOPs  吸收/朴素 = {a_/n_:4.2f}×")
+
+ts = [2 ** k for k in range(4, 18)]
+fig, ax = plt.subplots(1, 2, figsize=(11, 3.4))
+ax[0].plot(ts, [decode_flops(t, **V3)[0] / 1e9 for t in ts], "o-", label="朴素：每步展开 K、V")
+ax[0].plot(ts, [decode_flops(t, **V3)[1] / 1e9 for t in ts], "s-", label="吸收")
+ax[0].set_xscale("log", base=2); ax[0].set_yscale("log"); ax[0].set_xlabel("上下文长度 t"); ax[0].set_ylabel("GFLOPs / token / 层")
+ax[0].set_title("decode：吸收版便宜约两个数量级"); ax[0].legend()
+ax[1].plot(ts, [prefill_flops(T, **V3)[1] / prefill_flops(T, **V3)[0] for T in ts], "o-", c="C3")
+ax[1].axhline(1, c="gray", ls="--"); ax[1].set_xscale("log", base=2)
+ax[1].set_xlabel("prefill 长度 T"); ax[1].set_ylabel("吸收 FLOPs / 朴素 FLOPs"); ax[1].set_title("prefill：吸收版反而更贵")
+plt.tight_layout(); plt.show()
+
+##MD
+**读图**：
+
+- **decode**：朴素算法每个历史 token 都要做一次 $d_c\to 2n_hd_h$ 的上投影（约 3355 万 FLOPs/token），吸收版每个历史 token 只要约 28 万 FLOPs，差 120 倍左右。更关键的是访存：decode 是带宽瓶颈，吸收版每步只读 cache 里的 $d_c+d_h^R=576$ 个数/token，不需要在显存里物化每头的 K、V。
+- **prefill**：两种算法和 $T$ 成正比的部分恰好相等（都是 $4n_hd_hd_c$），但 $T^2$ 项里吸收版要在 $d_c=512$ 维上打分和加权，朴素版只在 $d_h+d_h^R=192$ 维、$d_h=128$ 维上，所以长 prompt 时吸收版约贵 3.4 倍。prefill 是计算瓶颈，应该**先上投影出 K、V，按普通 MHA 算**（K、V 用完即丢，cache 里照样只存 $c^{KV}$）。
+
+> 结论：**prefill 用朴素顺序（像 MHA，qk 维 192、v 维 128），decode 用吸收顺序（像 MQA：所有头共享一个 576 维的 key 和 512 维的 value，见 2.6 节）。**（这是按上面的 FLOPs 公式推出来的；各家推理框架的具体实现未逐一核对。）
+
+### 练习 1：写出吸收版的打分
+
+给定每头的 $q^C$、权重 $W^{UK}$ 和 cache 里的潜向量，不显式算出 K，返回打分 $\tilde q^\top c / \sqrt{d}$。
+
+##CODE
+def absorbed_scores(q_C, W_UK, c_kv, scale):
+    """q_C: [B, n_h, Tq, d_h]；W_UK: nn.Linear 的 weight，形状 [n_h*d_h, d_c]；c_kv: [B, Tk, d_c]
+    返回 scores [B, n_h, Tq, Tk]，等于 q^C · (W^{UK}_i c_j) * scale，但不能算出 K。"""
+    raise NotImplementedError
+
+print("练习 1：补全 absorbed_scores 后运行下一格")
+
+##CODE
+def _test1():
+    B, H, Tq, Tk, dh, dc = 2, 3, 4, 6, 5, 7
+    q, W, c = torch.randn(B, H, Tq, dh), torch.randn(H * dh, dc), torch.randn(B, Tk, dc)
+    K = (c @ W.T).view(B, Tk, H, dh).transpose(1, 2)               # 朴素：展开 K
+    check("absorbed_scores", absorbed_scores(q, W, c, 0.3), q @ K.transpose(-2, -1) * 0.3)
+exercise("吸收版打分", _test1)
+
+##MD
+---
+## 2.4 RoPE 为什么和低秩压缩不兼容
+
+RoPE 要作用在**每个头的 q 和 k 上**，并且依赖位置。如果直接对 $k^C$ 做 RoPE（行向量写法里 $\mathrm{RoPE}(x, m) = x A_m$，$A_m$ 是位置 $m$ 的旋转矩阵）：
+
+$$q_{t,i}^\top k_{j,i} = \big(W_i^{UQ} c_t^Q\big)^\top A_t A_j^\top \big(W_i^{UK} c_j^{KV}\big) = c_t^{Q\top}\;\underbrace{W_i^{UQ\top} A_t A_j^\top W_i^{UK}}_{\text{依赖 } j-t}\; c_j^{KV}$$
+
+旋转矩阵**夹在 $W^{UQ}$ 和 $W^{UK}$ 中间**，而且随 key 的位置 $j$ 变，没法预先乘成一个固定矩阵，于是 $W^{UK}$ 吸收不进查询侧。V2 §2.1.3 原话：RoPE is incompatible with low-rank KV compression；硬要这么做的话，推理时得为所有前缀 token 重算 key（或者干脆缓存旋转后的每头 key，那就回到了 MHA 的 cache 大小）。
+
+下面用代码验证三件事：(1) 夹在中间的矩阵只依赖相对位置；(2) 用 $\Delta=0$ 预先合并的矩阵去算其它位置，结果是错的；(3) 误差随 $\Delta$ 变化。
+
+##CODE
+torch.manual_seed(2)
+dh_, dcq_, dc_ = 8, 6, 4
+WUQ_i = torch.randn(dh_, dcq_, dtype=torch.float64)       # 第 i 个头的 W^{UQ}_i [d_h, d_c']
+WUK_i = torch.randn(dh_, dc_, dtype=torch.float64)        # 第 i 个头的 W^{UK}_i [d_h, d_c]
+cq, ckv = torch.randn(dcq_, dtype=torch.float64), torch.randn(dc_, dtype=torch.float64)
+
+def A(m):                                                 # RoPE(x, m) = x @ A(m)，A(m) 的第 k 行 = RoPE(e_k, m)
+    cos, sin = rope_cos_sin(1, dh_, base=100.0, offset=m, dtype=torch.float64)
+    return apply_rope(torch.eye(dh_, dtype=torch.float64), cos, sin)
+
+def direct_score(t, j):                                   # 直接对 q^C、k^C 做 RoPE 再点积
+    q = (WUQ_i @ cq) @ A(t); k = (WUK_i @ ckv) @ A(j)
+    return q @ k
+
+M = lambda t, j: WUQ_i.T @ A(t) @ A(j).T @ WUK_i           # 夹在中间的「吸收矩阵」[d_c', d_c]
+check("q·k = c^Q^T M(t,j) c^KV", direct_score(9, 4), cq @ M(9, 4) @ ckv, atol=1e-10)
+check("M 只依赖相对位置：M(9,4) = M(25,20)", M(9, 4), M(25, 20), atol=1e-10)
+
+M0 = M(0, 0)                                              # 想「预先吸收」，只能选一个固定矩阵
+deltas = list(range(0, 16))
+rel = [((M(15, 15 - dl) - M0).norm() / M0.norm()).item() for dl in deltas]
+wrong = [abs(direct_score(15, 15 - dl).item() - (cq @ M0 @ ckv).item()) for dl in deltas]
+print("用 M(Δ=0) 代替真实矩阵的相对误差（Δ = 0..5）:", [f"{r:.2f}" for r in rel[:6]])
+fig, ax = plt.subplots(figsize=(6.5, 3))
+ax.bar(deltas, rel, color="C1"); ax.set_xlabel("相对距离 Δ = t − j"); ax.set_ylabel("‖M(Δ) − M(0)‖ / ‖M(0)‖")
+ax.set_title("每个相对位置都需要不同的「吸收矩阵」"); plt.tight_layout(); plt.show()
+
+##MD
+$\Delta=0$ 时误差为 0（这时 RoPE 正好抵消），其它位置误差都是 $O(1)$。也就是说，带 RoPE 的 key 只能**按位置分别处理**：要么缓存旋转后的每头 key（$n_hd_h$ 个数/token，压缩白做了），要么每步把全部历史 $c^{KV}$ 上投影、旋转一遍（2.3 节已经算过，代价很高）。
+
+---
+## 2.5 解耦 RoPE：位置信息单独走一路
+
+### 公式（V2 §2.1.3 式 (14)～(18)，V3 §2.1.1）
+
+解决办法是把「内容」和「位置」拆开：内容部分 $q^C, k^C$ **不加 RoPE**（可以吸收），另外用一组小维度的 $q^R, k^R$ 专门携带 RoPE：
+
+$$q_t^R = \mathrm{RoPE}(W^{QR} c_t^Q),\qquad k_t^R = \mathrm{RoPE}(W^{KR} h_t)$$
+$$q_{t,i} = [q_{t,i}^C;\, q_{t,i}^R],\qquad k_{t,i} = [k_{t,i}^C;\, k_t^R]$$
+$$o_{t,i} = \sum_{j\le t}\mathrm{Softmax}_j\!\Big(\frac{q_{t,i}^\top k_{j,i}}{\sqrt{d_h + d_h^R}}\Big)\, v_{j,i}^C,\qquad u_t = W^O[o_{t,1};\dots;o_{t,n_h}]$$
+
+- $W^{QR}\in\mathbb R^{d_h^R n_h\times d_c'}$：$q^R$ **每个头一份**（query 不缓存，多几份没关系）；
+- $W^{KR}\in\mathbb R^{d_h^R\times d}$：$k^R$ **所有头共享一份**（要缓存，所以越少越好，相当于 RoPE 部分做了 MQA）；
+- 拼接后点积 $= q^{C\top}k^C + q^{R\top}k^R$：前一项照样吸收，后一项本来就很小，直接算；
+- 分母是 $\sqrt{d_h + d_h^R}$（拼接后的维度），不是 $\sqrt{d_h}$；
+- 生成时缓存 $c_t^{KV}$ **和** $k_t^R$（已旋转好），每 token 每层 $d_c + d_h^R$ 个元素。
+
+##CODE
+torch.manual_seed(3)
+B, H, Tq, Tk, dh, dhR, dc = 1, 4, 1, 9, 16, 8, 12
+qC, qR = torch.randn(B, H, Tq, dh), torch.randn(B, H, Tq, dhR)      # q^R 每头一份（已旋转）
+c, kR = torch.randn(B, Tk, dc), torch.randn(B, Tk, dhR)              # cache：潜向量 + 共享 k^R（已旋转）
+W = torch.randn(H * dh, dc)
+sc = 1 / math.sqrt(dh + dhR)
+
+kC = (c @ W.T).view(B, Tk, H, dh).transpose(1, 2)                    # 展开每头 k^C
+k_full = torch.cat([kC, kR[:, None].expand(-1, H, -1, -1)], -1)       # [B, H, Tk, d_h + d_h^R]，k^R 复制给每个头
+s_concat = torch.cat([qC, qR], -1) @ k_full.transpose(-2, -1) * sc    # 朴素：拼接后点积
+
+q_lat = torch.einsum("bhtd,hdc->bhtc", qC, W.view(H, dh, dc))          # 内容部分吸收
+s_split = (q_lat @ c[:, None].transpose(-2, -1) + qR @ kR[:, None].transpose(-2, -1)) * sc
+check("拼接点积 = 吸收的内容分 + RoPE 分", s_split, s_concat)
+print(f"每 token 每层缓存：c^KV {dc} + k^R {dhR} = {dc + dhR} 个数；若 k^R 每头一份则是 {dc + H * dhR}")
+
+##MD
+---
+## 2.6 完整的 MLA 模块 + KV cache 增量解码
+
+把 2.2～2.5 拼起来。`forward(h, cache, absorb)`：
+
+- `cache=None`：prefill（整段）；否则把新 token 的 $c^{KV}, k^R$ 拼到 cache 末尾，RoPE 的位置从 cache 长度开始数（和手撕第 5 章一样）；
+- `absorb=False`：朴素顺序（展开 K、V，适合 prefill / 训练）；`absorb=True`：吸收顺序（适合 decode）；
+- `d_hR=0` 时退化成**不带位置编码（NoPE）的 MLA**，这正是 Kimi Linear 里 MLA 层的用法（位置信息由 KDA 层提供，KDA:MLA = 3:1），这时 cache 只有 $c^{KV}$，能完全吸收。
+
+##CODE
+class MLA(nn.Module):
+    def __init__(self, d, n_h, d_h, d_c, d_cq, d_hR, base=10000.0):
+        super().__init__()
+        self.n_h, self.d_h, self.d_c, self.d_hR, self.base = n_h, d_h, d_c, d_hR, base
+        L = lambda i, o: nn.Linear(i, o, bias=False)
+        self.W_DQ, self.W_UQ = L(d, d_cq), L(d_cq, n_h * d_h)          # 式(12)(13)
+        self.W_DKV = L(d, d_c)                                          # 式(9)
+        self.W_UK, self.W_UV = L(d_c, n_h * d_h), L(d_c, n_h * d_h)     # 式(10)(11)
+        if d_hR:                                                        # 解耦 RoPE，式(14)(15)
+            self.W_QR, self.W_KR = L(d_cq, n_h * d_hR), L(d, d_hR)
+        self.W_O = L(n_h * d_h, d)                                      # 式(19)
+        self.scale = 1 / math.sqrt(d_h + d_hR)                          # 式(18) 的分母
+
+    def forward(self, h, cache=None, absorb=False):
+        B, Tq, _ = h.shape
+        pos0 = 0 if cache is None else cache[0].shape[1]                # 新 token 从第几个位置开始
+        cQ = self.W_DQ(h)                                               # [B, Tq, d_c']
+        qC = self.W_UQ(cQ).view(B, Tq, self.n_h, self.d_h).transpose(1, 2)   # [B, n_h, Tq, d_h]
+        c_kv = self.W_DKV(h)                                            # [B, Tq, d_c]
+        if self.d_hR:
+            cos, sin = rope_cos_sin(Tq, self.d_hR, self.base, offset=pos0)
+            qR = apply_rope(self.W_QR(cQ).view(B, Tq, self.n_h, self.d_hR).transpose(1, 2), cos, sin)
+            k_r = apply_rope(self.W_KR(h), cos, sin)                    # [B, Tq, d_h^R] 所有头共享
+        else:
+            qR, k_r = None, h.new_zeros(B, Tq, 0)
+        if cache is not None:                                           # 只缓存 c^KV 和 k^R
+            c_kv, k_r = torch.cat([cache[0], c_kv], 1), torch.cat([cache[1], k_r], 1)
+        new_cache = (c_kv, k_r)
+        mask = causal_mask(Tq, c_kv.shape[1])
+        o = (self._attn_absorbed if absorb else self._attn_naive)(qC, qR, c_kv, k_r, mask)
+        return self.W_O(o.transpose(1, 2).reshape(B, Tq, -1)), new_cache
+
+    def _attn_naive(self, qC, qR, c_kv, k_r, mask):
+        B, Tk, H = c_kv.shape[0], c_kv.shape[1], self.n_h
+        kC = self.W_UK(c_kv).view(B, Tk, H, self.d_h).transpose(1, 2)   # 展开每头 k^C
+        v = self.W_UV(c_kv).view(B, Tk, H, self.d_h).transpose(1, 2)    # 展开每头 v^C
+        if self.d_hR:
+            q = torch.cat([qC, qR], -1)                                 # [B, H, Tq, d_h + d_h^R]
+            k = torch.cat([kC, k_r[:, None].expand(-1, H, -1, -1)], -1)
+        else:
+            q, k = qC, kC
+        s = (q @ k.transpose(-2, -1) * self.scale).masked_fill(~mask, float("-inf"))
+        return torch.softmax(s, -1) @ v                                 # [B, H, Tq, d_h]
+
+    def _attn_absorbed(self, qC, qR, c_kv, k_r, mask):
+        W_UK = self.W_UK.weight.view(self.n_h, self.d_h, self.d_c)       # W^{UK}_i [d_h, d_c]
+        W_UV = self.W_UV.weight.view(self.n_h, self.d_h, self.d_c)
+        q_lat = torch.einsum("bhtd,hdc->bhtc", qC, W_UK)                 # q̃ = W_i^{UK T} q^C  [B, H, Tq, d_c]
+        s = q_lat @ c_kv[:, None].transpose(-2, -1)                      # 直接和潜向量点积
+        if self.d_hR:
+            s = s + qR @ k_r[:, None].transpose(-2, -1)                  # 加上 RoPE 部分
+        s = (s * self.scale).masked_fill(~mask, float("-inf"))
+        o_lat = torch.softmax(s, -1) @ c_kv[:, None]                     # ō：在潜空间加权 [B, H, Tq, d_c]
+        return torch.einsum("bhtc,hdc->bhtd", o_lat, W_UV)               # 再乘 W^{UV}_i（之后进 W^O）
+
+_m = MLA(d=64, n_h=4, d_h=16, d_c=24, d_cq=32, d_hR=8)
+print("玩具 MLA 各权重形状:", {k: tuple(v.shape) for k, v in _m.state_dict().items()})
+
+##MD
+验证：(1) 整段 forward 两种顺序一致；(2) prefill 5 个 token + 逐个 decode 4 个 token，和 9 个 token 整段计算的结果一致（朴素和吸收两种 decode 都要对）；(3) cache 的形状。
+
+##CODE
+torch.manual_seed(4)
+cfg = dict(d=64, n_h=4, d_h=16, d_c=24, d_cq=32, d_hR=8)
+mla = MLA(**cfg)
+x = torch.randn(2, 9, cfg["d"])
+with torch.no_grad():
+    full, _ = mla(x)                                                     # 不带 cache 的整段计算（参考）
+    check("整段：吸收顺序 = 朴素顺序", mla(x, absorb=True)[0], full)
+    for absorb in [False, True]:
+        out, cache = mla(x[:, :5])                                       # prefill 用朴素顺序
+        outs = [out]
+        for t in range(5, 9):                                            # decode：每次 1 个 token
+            o, cache = mla(x[:, t:t + 1], cache=cache, absorb=absorb)
+            outs.append(o)
+        check(f"prefill + decode（{'吸收' if absorb else '朴素'}）= 整段", torch.cat(outs, 1), full)
+print("cache 形状: c_kv", tuple(cache[0].shape), " k_r", tuple(cache[1].shape),
+      f"→ 每 token 每层 {cache[0].shape[-1] + cache[1].shape[-1]} 个数（同尺寸 MHA 是 {2 * cfg['n_h'] * cfg['d_h']}）")
+
+##MD
+### 吸收后的 decode 就是一个 MQA
+
+看 `_attn_absorbed`：每个头的 query 是 $[\tilde q_i; q_i^R]$（$d_c+d_h^R$ 维），**所有头共用**同一个 key $[c^{KV}; k^R]$ 和同一个 value $c^{KV}$。这正是 1 个 KV 头的 MQA，只是头维度很大（V3 里 key 576 维、value 512 维）。所以 decode 可以直接调用现成的 MQA/GQA kernel，但有一个坑：缩放系数必须是原来的 $1/\sqrt{d_h+d_h^R}$，不是 $1/\sqrt{576}$。
+
+##CODE
+with torch.no_grad():
+    _, cache = mla(x[:, :8])
+    xt = x[:, 8:9]
+    ref, _ = mla(xt, cache=cache, absorb=True)
+    # 手动按 MQA 的形式调用 PyTorch 的 SDPA：1 个 KV 头，enable_gqa 自动广播给 4 个 query 头
+    cQ = mla.W_DQ(xt); B = xt.shape[0]
+    qC = mla.W_UQ(cQ).view(B, 1, 4, 16).transpose(1, 2)
+    cos, sin = rope_cos_sin(1, 8, offset=8)
+    qR = apply_rope(mla.W_QR(cQ).view(B, 1, 4, 8).transpose(1, 2), cos, sin)
+    c_all = torch.cat([cache[0], mla.W_DKV(xt)], 1)
+    kR_all = torch.cat([cache[1], apply_rope(mla.W_KR(xt), cos, sin)], 1)
+    q_mqa = torch.cat([torch.einsum("bhtd,hdc->bhtc", qC, mla.W_UK.weight.view(4, 16, 24)), qR], -1)  # [B, 4, 1, 32]
+    k_mqa = torch.cat([c_all, kR_all], -1)[:, None]                     # [B, 1, 9, 32]  一个 KV 头
+    v_mqa = c_all[:, None]                                              # [B, 1, 9, 24]
+    for sc_name, sc_val in [("1/√(d_h+d_h^R)", mla.scale), ("默认 1/√32（错的）", None)]:
+        o_lat = F.scaled_dot_product_attention(q_mqa, k_mqa, v_mqa, scale=sc_val, enable_gqa=True)
+        o = torch.einsum("bhtc,hdc->bhtd", o_lat, mla.W_UV.weight.view(4, 16, 24))
+        u = mla.W_O(o.transpose(1, 2).reshape(B, 1, -1))
+        err = (u - ref).abs().max().item()
+        print(f"MQA kernel，scale = {sc_name:18s} 和吸收版的最大误差 {err:.2e}")
+
+##MD
+### 练习 2：把 $W^{UV}$ 吸收进 $W^O$
+
+给定潜空间的加权结果 $\bar o$（`o_lat`），用合并后的每头矩阵 $W^O_iW^{UV}_i$ 一步算出层输出（先合并权重，再做一次 einsum）。
+
+##CODE
+def fused_output(o_lat, W_UV, W_O, n_h, d_h):
+    """o_lat: [B, n_h, Tq, d_c]；W_UV: [n_h*d_h, d_c]；W_O: [d, n_h*d_h]（都是 nn.Linear 的 weight）
+    返回 [B, Tq, d]，等于 W_O · concat_i(W^{UV}_i ō_i)。要求先算出合并矩阵 W_OV [n_h, d, d_c]。"""
+    raise NotImplementedError
+
+print("练习 2：补全 fused_output 后运行下一格")
+
+##CODE
+def _test2():
+    B, H, Tq, dh, dc, dm = 2, 3, 4, 5, 6, 7
+    o_lat, Wuv, Wo = torch.randn(B, H, Tq, dc), torch.randn(H * dh, dc), torch.randn(dm, H * dh)
+    o = torch.einsum("bhtc,hdc->bhtd", o_lat, Wuv.view(H, dh, dc))             # 先还原每头 o，再过 W_O
+    ref = o.transpose(1, 2).reshape(B, Tq, -1) @ Wo.T
+    check("fused_output", fused_output(o_lat, Wuv, Wo, H, dh), ref)
+exercise("W^UV 吸收进 W^O", _test2)
+
+##MD
+---
+## 2.7 小实验
+
+### (a) 不带 RoPE 时，GQA 是 MLA 的特例
+
+取一个 $n_g$ 组的 GQA，令 $d_c = 2n_gd_h$：$W^{DKV}=[W^K;W^V]$（潜向量就是 GQA 要缓存的那几组 K、V 拼起来），$W^{UK}$、$W^{UV}$ 是 0/1 选择矩阵（第 $i$ 个头选出它所在组的那一段），$W^{DQ}=I$、$W^{UQ}=W^Q$。这样构造出的 MLA 和 GQA **输出完全一样、cache 一样大**。反过来，MLA 的 $W^{UK},W^{UV}$ 是可学习的，每个头可以用潜空间的不同组合，所以在同样的 cache 预算下，（不考虑 RoPE 时）MLA 的表达能力至少不比 GQA 差。
+
+##CODE
+class GQA(nn.Module):
+    """对照用的 GQA（n_kv = n_h 是 MHA，n_kv = 1 是 MQA），可选 RoPE。"""
+    def __init__(self, d, n_h, d_h, n_kv, rope=True):
+        super().__init__()
+        self.n_h, self.d_h, self.n_kv, self.rope = n_h, d_h, n_kv, rope
+        self.Wq, self.Wo = nn.Linear(d, n_h * d_h, bias=False), nn.Linear(n_h * d_h, d, bias=False)
+        self.Wk, self.Wv = nn.Linear(d, n_kv * d_h, bias=False), nn.Linear(d, n_kv * d_h, bias=False)
+
+    def forward(self, x):
+        B, T, _ = x.shape
+        q = self.Wq(x).view(B, T, self.n_h, self.d_h).transpose(1, 2)
+        k = self.Wk(x).view(B, T, self.n_kv, self.d_h).transpose(1, 2)
+        v = self.Wv(x).view(B, T, self.n_kv, self.d_h).transpose(1, 2)
+        if self.rope:
+            cos, sin = rope_cos_sin(T, self.d_h); q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
+        o = F.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=True)
+        return self.Wo(o.transpose(1, 2).reshape(B, T, -1))
+
+torch.manual_seed(5)
+d, n_h, d_h, n_g = 64, 4, 16, 2
+gqa = GQA(d, n_h, d_h, n_g, rope=False)
+mla_g = MLA(d, n_h, d_h, d_c=2 * n_g * d_h, d_cq=d, d_hR=0)              # NoPE MLA，d_c = 2 n_g d_h = 64
+with torch.no_grad():
+    mla_g.W_DQ.weight.copy_(torch.eye(d)); mla_g.W_UQ.weight.copy_(gqa.Wq.weight)
+    mla_g.W_DKV.weight.copy_(torch.cat([gqa.Wk.weight, gqa.Wv.weight]))   # 潜向量 = [这 2 组的 K; 这 2 组的 V]
+    SelK, SelV = torch.zeros(n_h * d_h, 2 * n_g * d_h), torch.zeros(n_h * d_h, 2 * n_g * d_h)
+    for i in range(n_h):
+        g = i // (n_h // n_g)                                            # 第 i 个头属于第 g 组（和 repeat_interleave 一致）
+        SelK[i * d_h:(i + 1) * d_h, g * d_h:(g + 1) * d_h] = torch.eye(d_h)
+        SelV[i * d_h:(i + 1) * d_h, (n_g + g) * d_h:(n_g + g + 1) * d_h] = torch.eye(d_h)
+    mla_g.W_UK.weight.copy_(SelK); mla_g.W_UV.weight.copy_(SelV); mla_g.W_O.weight.copy_(gqa.Wo.weight)
+    xg = torch.randn(3, 10, d)
+    check("GQA = 构造出的 NoPE MLA（朴素顺序）", mla_g(xg)[0], gqa(xg))
+    check("GQA = 构造出的 NoPE MLA（吸收顺序）", mla_g(xg, absorb=True)[0], gqa(xg))
+print(f"cache：GQA 每 token 每层 {2 * n_g * d_h} 个数，构造出的 MLA {mla_g.d_c} 个数（一样）")
+
+##MD
+### (b) 同样的 KV cache 预算，谁更能拟合一个 MHA「老师」
+
+在语言建模上公平比较需要大规模训练，这里换一个便宜、结果稳定的代理任务：随机初始化一个 4 头 MHA 当老师（把 $W^Q,W^K$ 放大 2.5 倍让注意力更尖），让 cache 更小的学生（GQA / MQA / MLA）在随机输入上用 MSE 去拟合老师的输出。比较两档 cache 预算（每 token 每层 64 个数和 32 个数），以及两种位置编码设定：
+
+- 老师带 RoPE：GQA/MQA 学生对全部 key 维度做 RoPE；MLA 学生 $d_h^R=8$，$d_c$ = 预算 − 8；
+- 老师不带位置编码（NoPE）：所有学生都不带；MLA 学生 $d_h^R=0$，$d_c$ = 预算（Kimi Linear 的用法）。
+
+指标是相对 MSE = MSE / 老师输出的均方值（0 是完美拟合，1 相当于输出全 0）。每个学生 1000 步 Adam，余弦学习率。
+
+##CODE
+d, n_h, d_h, Tseq = 64, 4, 16, 16
+STEPS, BS = 1000, 32
+results, curves = {}, {}
+t_exp = time.time()
+for rope in [True, False]:
+    torch.manual_seed(0)
+    teacher = GQA(d, n_h, d_h, n_h, rope=rope)                           # n_kv = n_h：MHA 老师
+    with torch.no_grad():
+        teacher.Wq.weight.mul_(2.5); teacher.Wk.weight.mul_(2.5)
+    teacher.requires_grad_(False)
+    hR = 8 if rope else 0
+    students = [("GQA-2 组", 64, lambda: GQA(d, n_h, d_h, 2, rope)), ("MLA", 64, lambda: MLA(d, n_h, d_h, 64 - hR, 48, hR)),
+                ("MQA", 32, lambda: GQA(d, n_h, d_h, 1, rope)), ("MLA", 32, lambda: MLA(d, n_h, d_h, 32 - hR, 48, hR))]
+    Xev = torch.randn(256, Tseq, d, generator=torch.Generator().manual_seed(1))
+    with torch.no_grad():
+        Yev = teacher(Xev); base = Yev.pow(2).mean().item()
+    for name, budget, make in students:
+        torch.manual_seed(0); m = make(); fwd = (lambda z: m(z)[0]) if isinstance(m, MLA) else m
+        opt = torch.optim.Adam(m.parameters(), lr=3e-3); g = torch.Generator().manual_seed(2); cur = []
+        for it in range(STEPS):
+            for pg in opt.param_groups: pg["lr"] = 3e-3 * 0.5 * (1 + math.cos(math.pi * it / STEPS))
+            xb = torch.randn(BS, Tseq, d, generator=g)
+            loss = F.mse_loss(fwd(xb), teacher(xb))
+            opt.zero_grad(); loss.backward(); opt.step()
+            if (it + 1) % 100 == 0:
+                with torch.no_grad(): cur.append(F.mse_loss(fwd(Xev), Yev).item() / base)
+        key = ("RoPE" if rope else "NoPE", f"{name}（cache {budget}）")
+        results[key] = (cur[-1], sum(p.numel() for p in m.parameters())); curves[key] = cur
+print(f"实验用时 {time.time() - t_exp:.0f}s\n")
+print(f"{'设定':6s} {'学生':16s} {'参数量':>7s} {'相对 MSE':>9s}")
+for (pe, nm), (r, npar) in results.items():
+    print(f"{pe:6s} {nm:16s} {npar:7d} {r:9.3f}")
+
+fig, axes = plt.subplots(1, 2, figsize=(11, 3.4), sharey=True)
+for ax, pe in zip(axes, ["RoPE", "NoPE"]):
+    for k, (key, cur) in enumerate([(kk, v) for kk, v in curves.items() if kk[0] == pe]):
+        ax.plot(range(100, STEPS + 1, 100), cur, "o-" if "MLA" in key[1] else "s--", c=f"C{k}", label=key[1])
+    ax.set_title(f"老师带 {pe}" if pe == "RoPE" else "老师不带位置编码（NoPE）"); ax.set_xlabel("训练步数")
+axes[0].set_ylabel("相对 MSE（越低越好）")
+fig.legend(*axes[0].get_legend_handles_labels(), loc="lower center", ncol=4, fontsize=9)
+plt.tight_layout(rect=[0, 0.08, 1, 1]); plt.show()
+
+##MD
+**读结果**（以上面这次运行的输出为准）：
+
+| 设定 | cache 64：GQA-2 组 → MLA | cache 32：MQA → MLA |
+|---|---|---|
+| 老师带 RoPE | 0.313 → **0.174** | 0.514 → **0.428** |
+| 老师 NoPE | 0.257 → **0.131** | 0.470 → **0.356** |
+
+- 四组对比里，**同样的 cache 预算下 MLA 学生的误差都更低**，cache 64 这一档差距最明显（误差约降一半）。
+- 带 RoPE 时 MLA 的优势比 NoPE 时小一些（cache 32：0.514→0.428 vs 0.470→0.356）：MLA 的 RoPE 部分只有 8 维且所有头共享，而 GQA/MQA 学生对全部 16 维 key 都做了 RoPE。这正是解耦 RoPE 的代价。
+- 看曲线：前 300 步左右 GQA 学生下降更快，MLA 的权重是分解成两段的（$W^{UK}W^{DKV}$），训练起来慢一些，之后才反超。步数太少时得出的结论会相反。
+- 但 cache 减半后（MLA cache 32 vs GQA cache 64），MLA 并没有赢过 GQA（0.428 vs 0.313；0.356 vs 0.257）：低秩压缩不是免费的，预算太小照样会损失表达能力。
+
+**这个实验说明不了什么**：老师是随机 MHA，不是语言模型；MLA 学生参数更多（表里的参数量列）；$d=64$ 很小，$d_c$ 相对 $d$ 并不「低秩」（V3 是 512 vs 7168）。它只说明一件事：在 cache 预算相同的前提下，「每个头从共享潜空间里各取所需」比「几个头硬共享同一组 K、V」更灵活。DeepSeek-V2 附录里有大规模的 MHA/GQA/MQA/MLA 对比实验，本章没有核对其中的具体数字。
+
+### (c) KV cache 实测：真的只存了 $c^{KV}$ 和 $k^R$
+
+用 2.6 节的模块和一个同尺寸的 MHA，prefill 不同长度的序列，统计 cache 张量实际占的字节数（float32），和公式对比。
+
+##CODE
+mla_c = MLA(d=64, n_h=4, d_h=16, d_c=24, d_cq=32, d_hR=8)
+lens, meas_mla, meas_mha = [16, 64, 128, 256, 512], [], []
+with torch.no_grad():
+    for Tn in lens:
+        _, (c_kv, k_r) = mla_c(torch.randn(1, Tn, 64))
+        meas_mla.append(c_kv.nbytes + k_r.nbytes)
+        k_mha = torch.randn(1, 4, Tn, 16); v_mha = torch.randn(1, 4, Tn, 16)  # MHA 每层要存的 K、V 形状
+        meas_mha.append(k_mha.nbytes + v_mha.nbytes)
+for Tn, a_, b_ in zip(lens, meas_mla, meas_mha):
+    assert a_ == Tn * (24 + 8) * 4 and b_ == Tn * 2 * 4 * 16 * 4
+print("实测字节数和公式完全一致；MHA / MLA =", meas_mha[-1] / meas_mla[-1])
+fig, ax = plt.subplots(figsize=(6.5, 3))
+ax.plot(lens, [b / 1024 for b in meas_mha], "s-", label="MHA：2·n_h·d_h = 128 个数/token")
+ax.plot(lens, [a / 1024 for a in meas_mla], "o-", label="MLA：d_c + d_h^R = 32 个数/token")
+ax.set_xlabel("序列长度"); ax.set_ylabel("一层 cache（KB, fp32）"); ax.legend(); ax.set_title("玩具模型实测：都线性增长，斜率差 4 倍")
+plt.tight_layout(); plt.show()
+
+##MD
+---
+## 2.8 真实规模：DeepSeek-V2 / V3
+
+已核对的配置：
+
+- **DeepSeek-V3**（V3 §4.2）：61 层，hidden 7168，$n_h=128$，$d_h=128$，$d_c=512$，$d_c'=1536$，$d_h^R=64$；
+- **DeepSeek-V2**（V2 §3.1.2）：60 层，hidden 5120，$n_h=128$，$d_h=128$，$d_c=512$，$d_c'=1536$，$d_h^R=64$；即 $d_c=4d_h$，$d_h^R=d_h/2$，所以每 token 每层 $d_c+d_h^R=\tfrac92 d_h$（V2 表 1）。
+
+##CODE
+c = V3
+mla_e = c["d_c"] + c["d_hR"]                                   # 576
+mha_e = 2 * c["n_h"] * c["d_h"]                                # 32768
+print(f"V3 每 token 每层：MLA {mla_e} 个数，128 头 MHA {mha_e} 个数，相差 {mha_e / mla_e:.1f} 倍")
+print(f"等效 GQA 组数 = {mla_e} / (2·d_h) = {mla_e / (2 * c['d_h'])}（V2 表 1：约 2.25 组）")
+print(f"V2 检查：d_c + d_h^R = 4·d_h + d_h/2 = {4 * 128 + 128 // 2} = 9/2·d_h = {4.5 * 128:.0f}")
+naive_cache = c["n_h"] * (c["d_h"] + c["d_hR"]) + c["n_h"] * c["d_h"]
+print(f"若推理时缓存展开后的 K（含 RoPE 部分）、V：{naive_cache} 个数/token/层（比 MHA 还多）\n")
+
+ctx, bytes_per = 131072, 2                                     # 128K 上下文，BF16
+rows = [("MHA（128 组）", mha_e)] + [(f"GQA {g} 组", 2 * g * c["d_h"]) for g in [16, 8, 4, 2]] + \
+       [("MLA（576）", mla_e), ("MQA（1 组）", 2 * c["d_h"])]
+print(f"{'机制':14s} {'个数/token/层':>14s} {'每 token（61 层）':>16s} {'128K 一条序列':>14s}")
+for nm, e in rows:
+    per_tok = e * c["n_layers"] * bytes_per
+    print(f"{nm:14s} {e:14d} {per_tok / 1024:13.1f} KB {per_tok * ctx / GiB:11.2f} GiB")
+
+##MD
+128K 上下文下，V3 一条序列的 MLA cache 是 **8.58 GiB**，128 头 MHA 则要 488 GiB；GQA 要压到 2 组（7.62 GiB）才比 MLA 小一点，而那时 128 个头只能分成 2 组共享 K、V。V2 论文报告 MLA 相比 DeepSeek 67B 把 KV cache 减少了 93.3%、最大生成吞吐提升到 5.76 倍（V2 摘要；那是和 67B 稠密模型整体比较，不只是注意力的差别）。
+
+下面画 cache 随上下文长度的变化，再算 V3 一层 MLA 的参数量和每个 decode 步的 FLOPs。
+
+##CODE
+Ls = [4096 * 2 ** k for k in range(0, 6)]                     # 4K … 128K
+fig, ax = plt.subplots(figsize=(7, 3.4))
+for nm, e in [("MHA（128 组）", mha_e), ("GQA 8 组", 2 * 8 * 128), ("GQA 2 组", 2 * 2 * 128), ("MLA", mla_e)]:
+    ax.plot([L_ / 1024 for L_ in Ls], [e * c["n_layers"] * 2 * L_ / GiB for L_ in Ls], "o-", label=nm)
+ax.axhline(80, c="gray", ls="--"); ax.text(4, 95, "80 GB", color="gray")
+ax.set_xscale("log", base=2); ax.set_yscale("log"); ax.set_xlabel("上下文长度（K token）"); ax.set_ylabel("一条序列的 KV cache（GiB）")
+ax.set_title("DeepSeek-V3 尺寸（61 层，BF16）"); ax.legend(loc="lower right", fontsize=9); plt.tight_layout(); plt.show()
+
+d_, nh, dh, dc, dcq, dhR = c["d"], c["n_h"], c["d_h"], c["d_c"], c["d_cq"], c["d_hR"]
+params = {"W^DQ": d_ * dcq, "W^UQ": dcq * nh * dh, "W^QR": dcq * nh * dhR, "W^DKV": d_ * dc,
+          "W^KR": d_ * dhR, "W^UK": dc * nh * dh, "W^UV": dc * nh * dh, "W^O": nh * dh * d_}
+print("V3 一层 MLA 的参数（不含 RMSNorm）:", {k: f"{v / 1e6:.2f}M" for k, v in params.items()})
+print(f"合计 {sum(params.values()) / 1e6:.1f}M；同尺寸 MHA（Q、K、V、O 都是 7168↔16384）：{4 * d_ * nh * dh / 1e6:.1f}M")
+for t in [4096, 32768, 131072]:
+    n_, a_ = decode_flops(t, **c)
+    print(f"decode 一个 token，上下文 {t:6d}：吸收版 {a_ * 61 / 1e9:7.1f} GFLOPs（61 层，只算两种顺序不同的部分），朴素版 {n_ * 61 / 1e12:6.1f} TFLOPs")
+
+##MD
+补充两点（**未核对，凭记忆**，读 HuggingFace 上 DeepSeek-V3 的 `modeling_deepseek.py` 时可以对照）：实现里 $W^{DKV}$ 和 $W^{KR}$ 合并成一个 7168→576 的线性层（名字类似 `kv_a_proj_with_mqa`），$W^{UQ}$ 和 $W^{QR}$ 合并成一个 1536→128×192 的线性层；$c^Q$、$c^{KV}$ 后面各有一个 RMSNorm（这一点 V2 §3.1.2 有说明）。
+
+---
+## 2.9 本章要点
+
+1. MLA 只缓存 $c^{KV}$（$d_c$ 维）和共享的 $k^R$（$d_h^R$ 维），V3 每 token 每层 576 个数，是 128 头 MHA 的 1/57。
+2. 每个头的 K、V 仍然不同（不同的 $W^{UK}_i, W^{UV}_i$），这是它和 GQA/MQA 的本质区别；不考虑 RoPE 时 GQA 是 MLA 的特例。
+3. 矩阵吸收：$q^{C\top}W^{UK}_ic = (W^{UK\top}_iq^C)^\top c$，$W^O_iW^{UV}_i$ 合并；精确等价。decode 用吸收顺序（= 大头维的 MQA），prefill 用朴素顺序（= MHA）。
+4. RoPE 的旋转矩阵夹在 $W^{UQ}$ 和 $W^{UK}$ 之间且依赖位置，所以不能吸收；解耦 RoPE 用每头的 $q^R$ 和所有头共享的 $k^R$ 携带位置，分母是 $\sqrt{d_h+d_h^R}$。
+5. 不需要位置编码的 MLA（如 Kimi Linear 的 NoPE MLA 层）可以完全吸收，cache 只有 $c^{KV}$。
+
+## 面试题（附参考答案）
+
+**Q1：MLA 为什么能比 GQA 更省 cache，效果还更好？**
+<details><summary>参考答案</summary>
+
+省：MLA 缓存一个 K、V 共用的低维潜向量，V3 每 token 每层 576 个数，相当于 2.25 组 GQA（V2 表 1）；GQA 想达到同样大小只能把 128 个头分成约 2 组。强：GQA 里同组的头**看到完全相同的 K、V**；MLA 里每个头通过自己的 $W^{UK}_i,W^{UV}_i$ 从潜空间里取出**不同的** K、V，只是限制在同一个 $d_c$ 维子空间。不考虑 RoPE 时，令 $d_c=2n_gd_h$、$W^{UK},W^{UV}$ 取选择矩阵就能还原任意 GQA（2.7(a)），所以同 cache 下 MLA 的表达能力不低于 GQA。V2 表 1 把 MLA 的能力评为 Stronger（强于 MHA），这是实验结论，不是理论保证。
+</details>
+
+**Q2：推导矩阵吸收。吸收之后推理时还需要算出 K、V 吗？**
+<details><summary>参考答案</summary>
+
+打分：$q_{t,i}^{C\top}k_{j,i}^C=q_{t,i}^{C\top}W_i^{UK}c_j=(W_i^{UK\top}q_{t,i}^C)^\top c_j$，所以每步只算一次 $\tilde q_{t,i}\in\mathbb R^{d_c}$，直接和缓存的 $c_j$ 点积。输出：$o_{t,i}=\sum_ja_jW_i^{UV}c_j=W_i^{UV}\sum_ja_jc_j$，再和 $W^O_i$ 合并成 $W^O_iW^{UV}_i$。全程不需要显式算出每头的 K、V（V2 §2.1.2 的原话就是 keys and values 不必算出来）。这是矩阵乘法结合律，结果精确相等（2.3、2.6 节的 check）。
+</details>
+
+**Q3：为什么 RoPE 和低秩 KV 压缩不兼容？解耦 RoPE 是怎么解决的？**
+<details><summary>参考答案</summary>
+
+如果对 $k^C$ 直接做 RoPE，打分变成 $c^{Q\top}W^{UQ\top}_iA_tA_j^\top W^{UK}_ic_j$，位置相关的旋转矩阵夹在两个权重之间，随 key 的位置变化（只依赖 $j-t$，但每个距离都不同），无法预先把 $W^{UK}$ 合并到查询侧；推理时只能每步为全部前缀重算 key，或者缓存旋转后的每头 key（回到 MHA 的 cache 大小）。解耦 RoPE：内容部分不加 RoPE、照常吸收；另加 $q^R=\mathrm{RoPE}(W^{QR}c^Q)$（每头一份）和 $k^R=\mathrm{RoPE}(W^{KR}h)$（所有头共享一份），拼接后点积 $=q^{C\top}k^C+q^{R\top}k^R$，额外只缓存 $d_h^R$ 维的 $k^R$（已经旋转好的）。
+</details>
+
+**Q4：MLA 在 prefill 和 decode 时分别用哪种计算顺序更划算？为什么？**
+<details><summary>参考答案</summary>
+
+decode：用吸收顺序。每步只有 1 个 query，朴素顺序要把全部 $t$ 个历史 $c_j$ 上投影成每头 K、V（每个历史 token 约 $4d_cn_hd_h$ FLOPs，V3 约 3355 万），吸收顺序每个历史 token 只要 $2n_h(2d_c+d_h^R)$（约 28 万），而且 decode 受带宽限制，吸收版只读 576 维的 cache，不物化 K、V。prefill：用朴素顺序。两种顺序和 $T$ 成正比的部分相同，但 $T^2$ 的注意力部分吸收版在 $d_c=512$ 维上算，朴素版在 $192/128$ 维上算，长 prompt 时吸收版约贵 3.4 倍，而 prefill 是计算瓶颈。（按 FLOPs 推算，2.3 节。）
+</details>
+
+**Q5：为什么 $k^R$ 所有头共享，而 $q^R$ 每头一份？**
+<details><summary>参考答案</summary>
+
+$k^R$ 要进 cache，每头一份就要多存 $n_hd_h^R$ 个数（V3 是 8192，远大于 576），压缩就白做了；共享一份只多 64 个数。query 不缓存，每头一份只增加一点计算，却让每个头能用不同的方式利用位置信息。可以理解为：内容部分是「低秩共享」，位置部分是「MQA 式共享」。
+</details>
+
+**Q6：MLA 的 softmax 缩放为什么是 $1/\sqrt{d_h+d_h^R}$？吸收后用 MQA kernel 时要注意什么？**
+<details><summary>参考答案</summary>
+
+打分是拼接向量 $[q^C;q^R]$ 和 $[k^C;k^R]$ 的点积，维度是 $d_h+d_h^R$（V3：192），按 3.2 节（手撕第 3 章）的方差论证应除以它的平方根（V2 式 (18)）。吸收后 query/key 变成 $d_c+d_h^R=576$ 维，但打分的**数值没有变**，所以缩放仍然是 $1/\sqrt{192}$；直接调用 SDPA 的默认缩放会用 $1/\sqrt{576}$，结果是错的（2.6 节的对照实验）。
+</details>
+
+**Q7：查询为什么也要做低秩压缩？它会减少 KV cache 吗？**
+<details><summary>参考答案</summary>
+
+不会，查询不进 cache。V2 §2.1.2 的原话是为了减少训练时的激活显存：$h\to c^Q$（1536 维）比直接 $h\to q$（$n_hd_h=16384$ 维）中间激活小得多，参数也少。推理时 $c^Q$ 也是 $q^R$ 的输入。
+</details>
+
+**Q8：吸收时要不要把 $W^{UQ}$ 和 $W^{UK}$ 也合并成一个矩阵（$h\to c^Q\to\tilde q$ 一步到位）？**
+<details><summary>参考答案</summary>
+
+数学上可以（$W^{UK\top}_iW^{UQ}_i\in\mathbb R^{d_c\times d_c'}$），但按 V3 尺寸算不划算：合并后每头是 $512\times1536\approx78.6$ 万个乘加，分两步算是 $1536\times128+128\times512\approx26.2$ 万，因为中间的 $d_h=128$ 比两边都小。所以一般先算 $q^C$ 再乘 $W^{UK\top}_i$。同理，$W^O_iW^{UV}_i$ 合并后每头是 $7168\times512\approx367$ 万个乘加，而先乘 $W^{UV}_i$（$128\times512$）再乘 $W^O_i$（$7168\times128$）每头只要约 98 万，所以输出侧通常也是分两步。合并的价值在于概念上「不用算出 V」；实际要按尺寸选最省的结合顺序（这是按矩阵尺寸推算的，具体框架怎么做未核对）。
+</details>
+
+**Q9：算一下 DeepSeek-V3 在 128K 上下文下一条序列的 KV cache。**
+<details><summary>参考答案</summary>
+
+$(d_c+d_h^R)\times l\times 2\text{ 字节}\times131072=576\times61\times2\times131072\approx9.21\times10^9$ 字节 $=8.58$ GiB。同尺寸 128 头 MHA 是 $2\times128\times128\times61\times2\times131072\approx488$ GiB，约 57 倍。
+</details>
+
+**Q10：Kimi Linear 的 MLA 层为什么用 NoPE？NoPE 时 MLA 有什么变化？**
+<details><summary>参考答案</summary>
+
+Kimi Linear 是 KDA 线性注意力层和 MLA 全局注意力层 3:1 混合，位置信息由 KDA（带门控的线性递推，天然有顺序）提供，MLA 层就不需要 RoPE（HF 代码里 assert use_nope）。NoPE 时不需要解耦的 $q^R,k^R$，cache 只有 $c^{KV}$，打分和输出都能完全吸收，也就是 2.6 节 `d_hR=0` 的情形。
+</details>
+
+**Q11：张量并行（按头切分）时，MLA 的 cache 会不会也被切开？**
+<details><summary>参考答案</summary>
+
+MHA/GQA 按头切分时每张卡只存自己那几个头的 K、V。MLA 的 $c^{KV}$ 和 $k^R$ 被所有头共享，按头切分后每张卡都要一份完整的潜向量 cache，cache 不会随卡数变小。这是从结构推出来的结论；工业界具体怎么部署（例如注意力部分改用数据并行）本章没有核对。
+</details>
+
+## 延伸阅读
+
+- DeepSeek-AI. *DeepSeek-V2: A Strong, Economical, and Efficient Mixture-of-Experts Language Model*. arXiv:2405.04434（§2.1 MLA，表 1 KV cache 对比，§3.1.2 超参数）
+- DeepSeek-AI. *DeepSeek-V3 Technical Report*. arXiv:2412.19437（§2.1.1 MLA 公式，§4.2 超参数）
+- Kimi Team. *Kimi Linear: An Expressive, Efficient Attention Architecture*. arXiv:2510.26692（MLA 作全局注意力层，NoPE，KDA:MLA = 3:1；本系列的 KDA 专题）
+
+##CODE
+print(f"全书运行用时 {time.time() - T0:.0f}s")

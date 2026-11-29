@@ -1,0 +1,8 @@
+{
+ "title": "归一化动画：BN、LN、RMSNorm 与 Pre/Post-LN",
+ "h1": "归一化：到底在哪个轴上算均值方差",
+ "kicker": "训练基本功动画 · 01 / 归一化",
+ "lede": "一个 [B=4, T=3, D=6] 的小激活张量（固定种子的真实随机数）：BatchNorm 按列统计、LayerNorm 按行统计、γ 和 β、RMSNorm 只除以 RMS、BN 的 running stats 与推理时 batch=1、GroupNorm，最后是 Post-LN 和 Pre-LN 的残差块与梯度路径。每个 μ、σ、RMS 和输出都在网页里真实算出来。",
+ "legend": ["x", ["BatchNorm 输出", "var(--q)"], ["LayerNorm 输出", "var(--v)"], ["RMSNorm 输出 / γβ", "var(--o)"], ["统计量 / 差值", "var(--s)"], ["GroupNorm / Norm 层", "var(--k)"]],
+ "foot": "<p>对应教程：<b>training-craft-tutorial / 01_归一化_BN_LN_RMSNorm.ipynb</b> 的 2.3 节（动画格所在处）；各步分别对应 2 节（统计轴）、3.1–3.2 节（BN 的训练 / 推理与 running stats）、3.4 节（batch=1）、4.1–4.2 节（RMSNorm 与 LN 的差别）、2 节表格（GroupNorm）、5.1–5.3 节（Pre-LN / Post-LN）。代码片段与 notebook 里的实现一致。</p><p>玩具规模：张量 [4, 3, 6]，每个通道有固定的偏移和尺度、每个 token 有一个随机整体偏移；γ、β 是假设训练好的一组值；running stats 用同一分布的 40 个 batch（每个 12 个 token）、momentum 0.1 模拟，running_var 用无偏方差更新（与本机 PyTorch 实测一致）；第 12–13 步的梯度方向用一个 16 维、8 层、FFN(ReLU, 64) 子层的玩具残差网络，在 40 个随机种子上平均，LN 的 Jacobian 按解析式计算。方向键 ← → 翻页，空格播放。</p>"
+}

@@ -1,0 +1,1194 @@
+##MD
+# 第 03 章：激活函数与 FFN（从 sigmoid 到 SwiGLU）
+
+> 「深度学习基础件」第 3 章。前两章讲了归一化和池化，这一章讲 Transformer 每一层里参数最多的那一块：**FFN（前馈网络）和它里面的激活函数**。MiniMind、Llama、Qwen、DeepSeek 的 FFN 都是 SwiGLU，读完这一章你应该能在白板上把它从「为什么要非线性」一路推到「为什么是 3 个矩阵、hidden 为什么是 8/3·d」。
+
+**本章目标**
+
+1. 用一张决策边界图说清楚：**没有激活函数，叠多少层都等于一层线性**；有了 ReLU，网络才能把平面「折」成任意形状。
+2. 亲手画出 sigmoid / tanh / ReLU / GELU / SiLU 的函数和导数，看懂**饱和区梯度消失**、**dead ReLU**、**不以 0 为中心**这三个经典问题各自长什么样、在实验里怎么量出来。
+3. 手写 GELU（精确式、tanh 近似、sigmoid 近似）、SiLU / Swish、SwiGLU FFN，全部和 PyTorch / MiniMind 官方实现逐元素对上。
+4. 算清楚 SwiGLU 的参数账：为什么是 3 个矩阵、为什么 $d_{ff}=\frac83 d$，MiniMind 为什么取 $\approx\pi d$，Llama-7B 的 11008 是怎么来的。
+5. 从统计角度理解激活函数：输入是 $\mathcal N(0,1)$ 时输出的均值、方差是多少，为什么这直接决定初始化的 gain（第 4 章会用到），以及 SwiGLU 的乘积为什么让激活更「重尾」、更难量化。
+
+**前置知识**
+
+- `minimind-tutorial/01_模型结构逐行精读.ipynb` 的 **1.5 节 FFN：SwiGLU**（那里给了公式、一张激活函数对比图和「8/3·d」一句话；本章把每一步展开）。
+- `handwritten-code-tutorial/01_Softmax与交叉熵.ipynb`（sigmoid / softmax 的数值稳定写法，本章不重讲）。
+- `distributed-inference-tutorial/07_量化_INT8_INT4_GPTQ_AWQ_QLoRA.ipynb` 的 **7.3 节离群值**（6.3 节会指过去）。
+- 会写 PyTorch 训练循环、会用 `torch.autograd.grad`。
+
+| 节 | 内容 | 对照 / 验证 | 核心图 |
+|---|---|---|---|
+| 1 | 为什么要非线性 | $W_2W_1$ 合并 = 原网络 | 螺旋数据上 4 种网络的决策边界 |
+| 2 | sigmoid / tanh：饱和与不以 0 为中心 | 导数公式 = autograd | 函数/导数 + 饱和区；10 层网络各层梯度；SGD 之字形轨迹 |
+| 3 | ReLU 家族与 dead ReLU | dead 神经元梯度恰好为 0 | 死亡比例随学习率、偏置初始化的变化 |
+| 4 | GELU 与 SiLU / Swish | 手写 = `F.gelu` / `F.silu` | 近似误差；$f, f', f''$ 平滑性对比 |
+| 5 | GLU 家族与 SwiGLU；**动画** | 手写 = MiniMind `FeedForward` | 参数账；乘法交互实验；同参数量 FFN 语言模型对比 |
+| 6 | 统计视角：均值、方差、gain、重尾 | 数值积分 = 闭式解 / `calculate_gain` | 30 层前向的激活尺度；SwiGLU 乘积的分布 |
+| 7 | 真实模型里的做法、怎么在训练中监控 FFN | 在玩具 MiniMind 上真实跑一遍监控 hook | |
+| 8 | 练习、要点、面试题、延伸阅读 | | |
+
+**符号与形状约定**
+
+```text
+x        [B, T, d]       进入 FFN 的隐藏状态（已经过 RMSNorm）；d = hidden_size
+z        任意形状         激活函数的输入（pre-activation），a = f(z) 是输出
+W_gate   [d, d_ff]       门控分支（代码里是 gate_proj，nn.Linear(d, d_ff) 的权重是它的转置 [d_ff, d]）
+W_up     [d, d_ff]       值分支（up_proj）
+W_down   [d_ff, d]       投影回 d（down_proj）
+g, u, h  [B, T, d_ff]    g = x W_gate，u = x W_up，h = SiLU(g) ⊙ u
+σ(·)     sigmoid；Φ(·) 标准正态 CDF；⊙ 逐元素乘
+```
+
+本章所有实验都在 CPU 单线程上跑，整本约 3 分钟。
+
+##CODE
+import sys, os; sys.path.insert(0, ".")
+import math, time
+import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt
+from tc_utils import setup_plot, check, exercise, show_anim
+setup_plot()
+torch.set_num_threads(1)               # 这台机器上同时跑着好几本 notebook，只用 1 个线程
+torch.manual_seed(0); np.random.seed(0)
+T0 = time.time()                       # 记录整本 notebook 的运行时间
+print("torch", torch.__version__)
+
+##MD
+---
+## 1 为什么要非线性
+
+### 1.1 多层线性 = 一层线性
+
+一个没有激活函数的两层网络：
+
+$$y = W_2(W_1x+b_1)+b_2 = \underbrace{(W_2W_1)}_{W}x+\underbrace{(W_2b_1+b_2)}_{b}$$
+
+不管中间层多宽、叠多少层，矩阵乘的结合律都能把它们合并成**一个**线性层。网络的表达能力和一层逻辑回归一样：在分类问题上，它的决策边界永远是一条直线（高维是超平面）。
+
+激活函数 $f$ 插在中间以后，$W_2 f(W_1x+b_1)+b_2$ 就没法再合并了。下面先用数字验证这两件事。
+
+##CODE
+torch.manual_seed(0)
+d_in, d_h, d_out, n = 5, 16, 3, 200
+W1, b1 = torch.randn(d_h, d_in), torch.randn(d_h)
+W2, b2 = torch.randn(d_out, d_h), torch.randn(d_out)
+x = torch.randn(n, d_in)
+
+# 1) 没有激活：两层 = 一层
+two_layer = (x @ W1.T + b1) @ W2.T + b2
+W_merged, b_merged = W2 @ W1, W2 @ b1 + b2              # [3, 5] 和 [3]
+check("两层线性网络 = 合并后的一层 (W2W1, W2b1+b2)", x @ W_merged.T + b_merged, two_layer, atol=1e-4)
+
+# 2) 中间加 ReLU：用最小二乘找「最好的」一层线性去拟合它，看还剩多少误差
+y_relu = F.relu(x @ W1.T + b1) @ W2.T + b2
+X1 = torch.cat([x, torch.ones(n, 1)], 1)                # 多一列 1 表示偏置
+sol = torch.linalg.lstsq(X1, y_relu).solution
+res = ((X1 @ sol - y_relu).norm() / y_relu.norm()).item()
+print(f"带 ReLU 的两层网络：最优单层线性拟合的相对残差 = {res:.3f}（没有激活时这个数是 0）")
+
+##MD
+**怎么读：** 第一行说明合并后的单层和原来的两层网络在 200 个样本上逐元素相等（误差只是浮点舍入）。第二行说明加了 ReLU 以后，世界上**不存在**一个线性层能复现它：即使用最小二乘挑出最好的那个，相对误差也还有上面打印的那么大。
+
+### 1.2 一张图看懂：激活函数让网络能「折」平面
+
+下面在一个经典的**双螺旋**二分类数据上训练 4 个网络，参数量、优化器、步数完全一样：
+
+| 网络 | 结构 |
+|---|---|
+| 逻辑回归 | `Linear(2, 2)` |
+| 3 层线性 | `Linear(2,64) → Linear(64,64) → Linear(64,2)`，**中间没有激活** |
+| 3 层 + tanh | 同上，每个隐藏层后加 `tanh` |
+| 3 层 + ReLU | 同上，每个隐藏层后加 `ReLU` |
+
+画出它们在整个平面上的决策区域。
+
+##CODE
+def make_spiral(n_per=300, noise=0.25, turns=1.75, seed=0):
+    """两条交错的螺旋臂，标签 0 / 1。"""
+    g = torch.Generator().manual_seed(seed)
+    r = torch.linspace(0.3, 1, n_per) * 4                       # 半径从 1.2 到 4
+    th = torch.linspace(0, turns * 2 * math.pi, n_per)
+    pts, lab = [], []
+    for c in range(2):
+        a = th + c * math.pi                                    # 第二条臂转 180°
+        p = torch.stack([r * torch.cos(a), r * torch.sin(a)], 1) + noise * torch.randn(n_per, 2, generator=g)
+        pts.append(p); lab.append(torch.full((n_per,), c))
+    return torch.cat(pts), torch.cat(lab)
+
+Xs, ys = make_spiral()
+
+def mlp(act=None, width=64):
+    """act=None 时就是 3 个 Linear 直接相连（没有非线性）。"""
+    layers = [nn.Linear(2, width)]
+    if act: layers.append(act())
+    layers.append(nn.Linear(width, width))
+    if act: layers.append(act())
+    layers.append(nn.Linear(width, 2))
+    return nn.Sequential(*layers)
+
+def train_clf(model, X, y, steps=1500, lr=1e-2):
+    opt = torch.optim.Adam(model.parameters(), lr=lr)
+    for _ in range(steps):                                      # 600 个点，全 batch
+        loss = F.cross_entropy(model(X), y)
+        opt.zero_grad(); loss.backward(); opt.step()
+    with torch.no_grad():
+        acc = (model(X).argmax(1) == y).float().mean().item()
+    return model, loss.item(), acc
+
+t = time.time()
+nets = {}
+for name, make in [("逻辑回归（1 层线性）", lambda: nn.Linear(2, 2)),
+                   ("3 层线性（无激活）", lambda: mlp(None)),
+                   ("3 层 + tanh", lambda: mlp(nn.Tanh)),
+                   ("3 层 + ReLU", lambda: mlp(nn.ReLU))]:
+    torch.manual_seed(0)
+    nets[name] = train_clf(make(), Xs, ys)
+    print(f"{name:14s}  训练 loss {nets[name][1]:.3f}   训练准确率 {nets[name][2]:.1%}")
+print(f"（4 个网络共用时 {time.time() - t:.1f}s）")
+
+##CODE
+gx, gy = torch.meshgrid(torch.linspace(-5, 5, 220), torch.linspace(-5, 5, 220), indexing="xy")
+grid = torch.stack([gx.flatten(), gy.flatten()], 1)
+fig, axes = plt.subplots(1, 4, figsize=(15, 4))
+notes = ["边界只能是一条直线", "叠 3 层仍是一条直线\n（等价于 1 层）", "边界平滑弯曲", "边界由很多段直线拼成\n（分段线性）"]
+for ax, (name, (m, loss, acc)), note in zip(axes, nets.items(), notes):
+    with torch.no_grad():
+        p1 = m(grid).softmax(1)[:, 1].view(220, 220)
+    ax.contourf(gx, gy, p1, levels=np.linspace(0, 1, 11), cmap="RdBu_r", alpha=.75)
+    ax.contour(gx, gy, p1, levels=[0.5], colors="k", linewidths=1.2)
+    ax.scatter(Xs[:, 0], Xs[:, 1], c=ys, cmap="bwr", s=6, edgecolors="none")
+    ax.set_title(f"{name}\n准确率 {acc:.1%}", fontsize=11)
+    ax.text(0.02, 0.02, note, transform=ax.transAxes, fontsize=9.5, va="bottom",
+            bbox=dict(boxstyle="round", fc="white", alpha=.85))
+    ax.set_xticks([]); ax.set_yticks([]); ax.set_aspect("equal")
+fig.suptitle("同样的螺旋数据、同样的 Adam 和步数：区别只在有没有激活函数（黑线 = p=0.5 的决策边界）", y=1.02)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读这张图（本章最重要的直觉之一）：**
+
+- 左边两张**几乎一模一样**：3 层线性网络有 4000 多个参数，学出来的边界仍然是一条直线，准确率和逻辑回归一样停在 50% 多一点。这就是 1.1 节合并公式的几何含义。
+- 第 3 张（tanh）的边界是平滑的曲线；第 4 张（ReLU）的边界放大看是**一段一段的直线**：每个 ReLU 神经元 $\max(0, w^\top x+b)$ 在平面上有一条「折痕」$w^\top x+b=0$，网络的输出在每个由折痕切出来的小区域里都是线性的。神经元越多、层越深，折痕越多，就能拼出越复杂的形状。（「ReLU 网络是分段线性函数，线性区域数随深度指数增长」是 Montúfar et al. 2014 的结论，见延伸阅读。）
+- 两个非线性网络都把训练集分得几乎全对。
+
+**面试时怎么说：** 「激活函数给网络提供非线性。没有它，多层线性网络通过矩阵结合律等价于一层，表达能力等于线性模型。有了 ReLU 这类激活，网络是分段线性（或光滑的非线性）函数，配合足够宽度就有万能逼近能力。」
+
+---
+## 2 sigmoid 与 tanh：饱和区和「不以 0 为中心」
+
+### 2.1 函数与导数
+
+$$\sigma(z)=\frac{1}{1+e^{-z}},\quad \sigma'(z)=\sigma(z)\big(1-\sigma(z)\big)\le\tfrac14;\qquad
+\tanh(z)=2\sigma(2z)-1,\quad \tanh'(z)=1-\tanh^2(z)\le 1$$
+
+两个导数的最大值都在 $z=0$：sigmoid 是 **0.25**，tanh 是 **1**。$|z|$ 一大，输出贴着上下界（**饱和**），导数指数级地趋近 0。
+
+##CODE
+z = torch.linspace(-7, 7, 1401, requires_grad=True)
+acts = {"sigmoid": torch.sigmoid, "tanh": torch.tanh}
+manual_d = {"sigmoid": lambda v: torch.sigmoid(v) * (1 - torch.sigmoid(v)), "tanh": lambda v: 1 - torch.tanh(v) ** 2}
+fig, axes = plt.subplots(1, 2, figsize=(13, 4.2))
+for ax, (name, f), col in zip(axes, acts.items(), ["#1d2bd8", "#0b8a64"]):
+    y = f(z); dy, = torch.autograd.grad(y.sum(), z)                 # autograd 求导数
+    check(f"{name} 导数公式 = autograd", manual_d[name](z.detach()), dy)
+    zd, yd, dyd = z.detach(), y.detach(), dy
+    sat = dyd < 0.05 * dyd.max()                                    # 导数不到最大值 5% 的地方
+    ax.fill_between(zd, -1.15, 1.15, where=sat, color="#d9480f", alpha=.10, label="饱和区：导数 < 最大值的 5%")
+    ax.plot(zd, yd, color=col, lw=2.4, label=f"{name}(z)")
+    ax.plot(zd, dyd, color=col, lw=2, ls="--", label=f"{name}'(z)")
+    zb = zd[~sat].abs().max().item()
+    ax.annotate(f"导数最大值 {dyd.max():.2f}（z=0）", xy=(0, dyd.max()), xytext=(1.4, dyd.max() * 0.55 + 0.2),
+                arrowprops=dict(arrowstyle="->"), fontsize=10)
+    ax.annotate(f"|z| > {zb:.2f} 就进入饱和区", xy=(zb, 0.02), xytext=(2.6, -0.65), arrowprops=dict(arrowstyle="->"), fontsize=10, color="#d9480f")
+    ax.axhline(0, c="gray", lw=.6); ax.axvline(0, c="gray", lw=.6)
+    ax.set_ylim(-1.15, 1.15); ax.set_xlabel("输入 z"); ax.set_ylabel("输出 / 导数"); ax.set_title(f"{name}：函数（实线）与导数（虚线）")
+    ax.legend(loc="upper left", fontsize=9)
+plt.tight_layout(); plt.show()
+for v in [0, 2, 4, 6]:
+    print(f"z={v}:  sigmoid'={manual_d['sigmoid'](torch.tensor(float(v))):.5f}   tanh'={manual_d['tanh'](torch.tensor(float(v))):.6f}")
+
+##MD
+**怎么读：** 红色区域里导数不到峰值的 5%。按这个标准，sigmoid 的饱和区从 $|z|\approx 4.4$ 开始，tanh 从 $|z|\approx 2.2$ 开始（tanh 是 sigmoid 横向压缩 2 倍，所以饱和得更早）。但 sigmoid 的峰值本身只有 0.25：$z=2$ 时导数 0.105，$z=4$ 时 0.018，$z=6$ 时 0.0025；tanh 在 $z=6$ 时只有 0.000025。
+
+反向传播时，每过一层都要乘一次 $f'(z)$。sigmoid 即使在最好的位置也要乘 0.25。下面直接量一个 10 层网络里每一层拿到的梯度有多大。
+
+### 2.2 实验：10 层网络里的梯度消失
+
+10 个隐藏层、宽 64，用 PyTorch `nn.Linear` 的**默认初始化**（`kaiming_uniform_(a=√5)`，等价于 $U(-1/\sqrt{\text{fan\_in}}, 1/\sqrt{\text{fan\_in}})$，本机源码确认），随机输入、随机回归目标，做一次反向传播，看每一层权重梯度的范数。5 个随机种子取平均。
+
+##CODE
+def deep_mlp(act, depth=10, width=64):
+    layers = []
+    for _ in range(depth):
+        layers += [nn.Linear(width, width), act()]
+    layers.append(nn.Linear(width, 1))
+    return nn.Sequential(*layers)
+
+def layer_grad_norms(act, seeds=5, depth=10, width=64):
+    out = []
+    for s in range(seeds):
+        torch.manual_seed(s)
+        m = deep_mlp(act, depth, width)
+        xb, yb = torch.randn(256, width), torch.randn(256, 1)
+        F.mse_loss(m(xb), yb).backward()
+        lins = [l for l in m if isinstance(l, nn.Linear)][:depth]       # 只看 10 个隐藏层
+        out.append([l.weight.grad.norm().item() for l in lins])
+    return np.mean(out, 0)
+
+gn = {name: layer_grad_norms(a) for name, a in [("sigmoid", nn.Sigmoid), ("tanh", nn.Tanh), ("ReLU", nn.ReLU)]}
+fig, ax = plt.subplots(figsize=(8, 4))
+for (name, v), c in zip(gn.items(), ["#1d2bd8", "#0b8a64", "#d9480f"]):
+    ax.semilogy(range(1, 11), v, "o-", c=c, lw=2, label=f"{name}：第 1 层 / 第 10 层 = {v[0] / v[-1]:.1e}")
+ax.set_xlabel("隐藏层编号（1 = 最靠近输入，10 = 最靠近输出）"); ax.set_ylabel("该层权重梯度的范数（对数轴）")
+ax.set_title("10 层 MLP，PyTorch 默认初始化：越靠近输入，sigmoid 的梯度越小")
+ax.annotate("每往前一层，梯度乘一次 σ'(z)≤0.25\n再乘一次权重矩阵", xy=(2, gn["sigmoid"][1]), xytext=(3.5, gn["sigmoid"][1] * 1e-2),
+            arrowprops=dict(arrowstyle="->"), fontsize=10)
+ax.legend(fontsize=9); ax.grid(alpha=.3, which="both")
+plt.tight_layout(); plt.show()
+for name, v in gn.items():
+    print(f"{name:8s} 各层梯度范数: " + "  ".join(f"{x:.1e}" for x in v))
+
+##MD
+**怎么读（数字见上面打印）：** sigmoid 网络里，第 1 层拿到的梯度只有第 10 层的约 $10^{-8}$：前面的层完全学不动，每往前一层大约缩小 7～8 倍（$\sigma'\le0.25$ 再乘一个偏小的权重矩阵）。tanh 第 1 层 / 第 10 层约 0.09，ReLU 约 0.014，都在两个数量级以内。
+
+ReLU 在这里反而不如 tanh 平稳，这是**初始化**在起作用：PyTorch 默认初始化的权重方差是 $\frac{1}{3\,\text{fan\_in}}$，而 ReLU 要 $\frac{2}{\text{fan\_in}}$（He 初始化）才能保持信号尺度，默认值小了 6 倍，所以前向信号和反向梯度每层都在缩小。tanh 在 0 附近近似线性、导数接近 1，受影响小一些。**第 4 章（初始化 / 残差缩放）**会把「激活函数 × 初始化方差」放在一起讲清楚，本章 6.2 节先从激活函数这一侧给出 gain 的来历。
+
+### 2.3 sigmoid 的另一个问题：输出不以 0 为中心
+
+考虑下一层的一个神经元 $s=\sum_i w_i a_i$，它的输入 $a_i=\sigma(\cdot)$ **全是正数**。对单个样本：
+
+$$\frac{\partial L}{\partial w_i}=\underbrace{\frac{\partial L}{\partial s}}_{\delta\ (\text{一个标量})}\cdot a_i$$
+
+所有 $w_i$ 的梯度都等于同一个 $\delta$ 乘一个正数，**符号全都一样**：这个神经元的权重只能「一起变大」或「一起变小」。如果最优解要求 $w_1$ 变大、$w_2$ 变小，单样本 SGD 只能走之字形。下面画出来：左图是 200 个样本各自的梯度方向，右图是从 $(0,0)$ 走向目标 $w^*=(2,-2)$ 的 SGD 轨迹。
+
+##CODE
+torch.manual_seed(0)
+zin = torch.randn(200, 2) * 1.5
+inputs = {"sigmoid 输出（全为正）": torch.sigmoid(zin), "tanh 输出（以 0 为中心）": torch.tanh(zin)}
+w_star = torch.tensor([2.0, -2.0])
+fig, axes = plt.subplots(1, 2, figsize=(12, 4.8))
+for (name, A), c in zip(inputs.items(), ["#1d2bd8", "#0b8a64"]):
+    w = torch.zeros(2)
+    delta = (A @ w - A @ w_star)                                 # dL/ds，L = ½(s - s*)²
+    G = delta[:, None] * A                                       # 每个样本的梯度 δ·a
+    Gn = G / G.norm(dim=1, keepdim=True)
+    same = ((G[:, 0] > 0) == (G[:, 1] > 0)).float().mean().item()
+    axes[0].quiver(np.zeros(200), np.zeros(200), Gn[:, 0], Gn[:, 1], angles="xy", scale_units="xy", scale=1,
+                   color=c, alpha=.35, width=.004, label=f"{name}：两个分量同号的样本占 {same:.0%}")
+    # 单样本 SGD 轨迹
+    path, w = [w.clone()], torch.zeros(2)
+    lr = 1.2 if "sigmoid" in name else 0.5
+    for i in range(60):
+        a = A[i]; w = w - lr * (a @ w - a @ w_star) * a; path.append(w.clone())
+    path = torch.stack(path)
+    axes[1].plot(path[:, 0], path[:, 1], "o-", ms=3, lw=1.3, color=c, label=f"{name}（60 步后到目标距离 {(w - w_star).norm():.2f}）")
+axes[0].set_xlim(-1.1, 1.1); axes[0].set_ylim(-1.1, 1.1); axes[0].set_aspect("equal"); axes[0].axhline(0, c="gray", lw=.6); axes[0].axvline(0, c="gray", lw=.6)
+axes[0].set_title("每个样本对 (w₁, w₂) 的梯度方向（单位向量）"); axes[0].set_xlabel("∂L/∂w₁"); axes[0].set_ylabel("∂L/∂w₂")
+axes[0].legend(fontsize=9, loc="upper center", bbox_to_anchor=(0.5, -0.13))
+axes[0].text(0.55, 0.92, "第一象限", fontsize=10); axes[0].text(0.55, -0.98, "第四象限", fontsize=10, color="gray")
+axes[1].plot(*w_star, "k*", ms=16); axes[1].annotate("目标 w* = (2, −2)", xy=w_star.tolist(), xytext=(0.9, -2.35), fontsize=10)
+axes[1].set_ylim(-2.5, 0.4)
+axes[1].set_title("单样本 SGD 从 (0,0) 出发"); axes[1].set_xlabel("w₁"); axes[1].set_ylabel("w₂"); axes[1].legend(fontsize=9, loc="upper right"); axes[1].grid(alpha=.3)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 左图蓝色箭头（输入来自 sigmoid）**100% 落在第一、第三象限**：每一步要么同时增大 $w_1, w_2$，要么同时减小。而目标在第四象限（$w_1$ 要增大、$w_2$ 要减小），所以右图蓝色轨迹只能沿着「右上—左下」方向一折一返地挪过去。绿色（tanh 输入，正负都有）只有约一半样本的梯度两分量同号，方向更多样，轨迹更直接（它也有折返，因为单样本 SGD 本来就有噪声）。两条轨迹 60 步后都到了目标附近：这个二维玩具里之字形只是绕路，没有卡住。
+
+两点实事求是的补充：
+- 这是**单样本、单个神经元**的论证。mini-batch 的梯度是很多个 $\delta_n a_n$ 的和，不同样本的 $\delta_n$ 符号不同，总梯度不受这个限制；Adam 的逐坐标缩放也会冲淡它。所以「不以 0 为中心」在实践中是次要问题，主要问题还是 2.2 节的饱和。
+- LeCun et al.《Efficient BackProp》（1998）建议把输入和激活做成均值 0，就是出于这个理由（凭记忆引用）。这也是 tanh 在 ReLU 之前比 sigmoid 更受欢迎的原因之一。
+
+### 2.4 sigmoid / tanh 现在还在哪用？
+
+它们几乎不再用作**隐藏层激活**，但作为「门」（把一个数压到 (0,1) 表示「放行多少」）仍然无处不在：
+
+| 用途 | 写法 | 说明 |
+|---|---|---|
+| LSTM / GRU 的门 | $i,f,o=\sigma(\cdot)$，候选状态用 $\tanh$ | 门要在 (0,1) 里才有「开关」的语义 |
+| GLU（本章第 5 节） | $\sigma(xW)\odot xV$ | SwiGLU 把 σ 换成 SiLU，但「一路当门、一路当值」的结构就来自这里 |
+| SiLU / GELU 本身 | $z\,\sigma(z)$、$z\,\Phi(z)$ | 可以看成「用 sigmoid 型函数给自己开门」 |
+| MoE 路由打分 | DeepSeek-V3 用 sigmoid 亲和度 | 见 `advanced-topics/01_MoE混合专家.ipynb` 第 6 节 |
+| 二分类输出、奖励模型打分 | $\sigma(\text{logit})$ | 和 BCE 一起用；DPO 的损失里也有 $\log\sigma(\cdot)$ |
+| 线性注意力 / KDA 的衰减门 | $\sigma(\cdot)$ 控制遗忘 | 见 `advanced-topics/05_线性注意力_DeltaNet_KDA.ipynb` |
+
+**面试时怎么说：** 「sigmoid 做隐藏层激活有三个问题：导数最大 0.25 而且两端饱和，深层网络梯度消失；输出全为正，导致同一个神经元的权重梯度同号、更新走之字形；要算 exp，略贵。tanh 解决了以 0 为中心，但仍然饱和。现在 sigmoid 主要当门用：LSTM、GLU、MoE 路由、二分类输出。」
+
+---
+## 3 ReLU 家族与 dead ReLU
+
+### 3.1 ReLU、Leaky ReLU、ELU
+
+$$\mathrm{ReLU}(z)=\max(0,z),\qquad \mathrm{LeakyReLU}(z)=\begin{cases}z&z>0\\ \alpha z&z\le0\end{cases},\qquad \mathrm{ELU}(z)=\begin{cases}z&z>0\\ \alpha(e^{z}-1)&z\le0\end{cases}$$
+
+- **ReLU**：正半轴导数恒为 1，**没有饱和**，梯度能一路传下去；计算只是一次比较。代价：负半轴导数恒为 0。
+- **Leaky ReLU**：负半轴留一个小斜率 $\alpha$（PyTorch 默认 `negative_slope=0.01`，本机 `inspect.signature` 确认）。PReLU 把 $\alpha$ 当成可学习参数。
+- **ELU**（Clevert et al. 2015）：负半轴用 $\alpha(e^z-1)$ 平滑地趋向 $-\alpha$（PyTorch 默认 $\alpha=1$），输出均值更接近 0，但要算 exp。
+
+（ReLU 在 $z=0$ 处不可导，PyTorch 取导数为 0，下面的 autograd 会显示这一点。）
+
+##CODE
+z = torch.linspace(-4, 3, 1401, requires_grad=True)
+fams = {"ReLU": F.relu, "Leaky ReLU (α=0.1，为了看得清)": lambda v: F.leaky_relu(v, 0.1), "ELU (α=1)": F.elu}
+fig, axes = plt.subplots(1, 2, figsize=(13, 4))
+for (name, f), c in zip(fams.items(), ["#d9480f", "#1d2bd8", "#0b8a64"]):
+    y = f(z); dy, = torch.autograd.grad(y.sum(), z)
+    axes[0].plot(z.detach(), y.detach(), c=c, lw=2.2, label=name)
+    axes[1].plot(z.detach(), dy, c=c, lw=2.2, label=name)
+z0 = torch.zeros(1, requires_grad=True); F.relu(z0).backward()
+axes[0].set_title("函数"); axes[1].set_title(f"导数（PyTorch 在 z=0 处给 ReLU 的导数 = {z0.grad.item():.0f}）")
+axes[1].annotate("ReLU 负半轴导数恒为 0：\n这里的输入收不到任何梯度", xy=(-2, 0), xytext=(-3.9, 0.45), arrowprops=dict(arrowstyle="->"), fontsize=10, color="#d9480f")
+for ax in axes: ax.axhline(0, c="gray", lw=.6); ax.axvline(0, c="gray", lw=.6); ax.legend(fontsize=9); ax.set_xlabel("输入 z"); ax.grid(alpha=.3)
+plt.tight_layout(); plt.show()
+
+##MD
+### 3.2 实验：dead ReLU 是怎么出现的
+
+一个 ReLU 神经元 $a=\max(0, w^\top x+b)$，如果对**训练集里所有输入**都有 $w^\top x+b\le 0$，它的输出恒为 0，**它的 $w$ 和 $b$ 也永远收不到梯度**（梯度 = 上游梯度 × ReLU 导数 = 0）。这就是「死掉的 ReLU」。两个最常见的成因：
+
+1. **学习率太大**：某一步更新把偏置推得很负（或把权重推到一个所有输入都在负侧的方向），之后再也回不来。
+2. **偏置初始化成负数**：一开始就有大量神经元在所有输入上都不激活。
+
+实验设置：输入 16 维高斯、目标是一个固定的非线性函数（2000 个样本），网络 `16 → 256 → 256 → 1`，batch 64，Adam 训练 300 步。「死亡比例」= 在全部 2000 个样本上 pre-activation 都 ≤ 0 的神经元占比。
+
+##CODE
+torch.manual_seed(0)
+N_d, D_d, H_d = 2000, 16, 256
+Xd = torch.randn(N_d, D_d)
+yd = torch.sin(Xd @ torch.randn(D_d, 1)) + 0.1 * Xd[:, :1] ** 2
+
+def dead_fractions(m, X):
+    """返回 (第 1 隐藏层, 第 2 隐藏层) 中「对所有样本都不激活」的神经元比例。"""
+    with torch.no_grad():
+        z1 = m[0](X); z2 = m[2](m[1](z1))
+    return (z1 <= 0).all(0).float().mean().item(), (z2 <= 0).all(0).float().mean().item()
+
+def train_dead(lr, act=nn.ReLU, b0=0.0, steps=300, log_every=10):
+    torch.manual_seed(1)
+    m = nn.Sequential(nn.Linear(D_d, H_d), act(), nn.Linear(H_d, H_d), act(), nn.Linear(H_d, 1))
+    nn.init.constant_(m[0].bias, b0)
+    opt = torch.optim.Adam(m.parameters(), lr=lr)
+    g = torch.Generator().manual_seed(0)
+    hist = [dead_fractions(m, Xd)]
+    for s in range(steps):
+        i = torch.randint(0, N_d, (64,), generator=g)
+        loss = F.mse_loss(m(Xd[i]), yd[i]); opt.zero_grad(); loss.backward(); opt.step()
+        if (s + 1) % log_every == 0: hist.append(dead_fractions(m, Xd))
+    with torch.no_grad(): full = F.mse_loss(m(Xd), yd).item()
+    return m, np.array(hist), full
+
+t = time.time()
+LRS = [1e-3, 3e-3, 1e-2, 3e-2]
+dead_runs = {(lr, an): train_dead(lr, act) for lr in LRS
+             for an, act in [("ReLU", nn.ReLU), ("LeakyReLU", lambda: nn.LeakyReLU(0.01)), ("GELU", nn.GELU)]}
+print(f"12 次训练用时 {time.time() - t:.1f}s")
+for lr in LRS:
+    print(f"lr={lr:<6}  " + "   ".join(f"{an}: 第2层「全负」{dead_runs[(lr, an)][1][-1, 1]:5.1%}  loss {dead_runs[(lr, an)][2]:.3f}" for an in ["ReLU", "LeakyReLU", "GELU"]))
+
+# 验证：死掉的 ReLU 神经元，它的入边权重和偏置的梯度恰好是 0
+m, _, _ = dead_runs[(1e-2, "ReLU")]
+m.zero_grad(); F.mse_loss(m(Xd), yd).backward()
+with torch.no_grad(): dead2 = (m[2](m[1](m[0](Xd))) <= 0).all(0)
+print(f"lr=1e-2 的 ReLU 网络：第 2 层死神经元 {int(dead2.sum())} 个，它们的权重梯度最大绝对值 = {m[2].weight.grad[dead2].abs().max().item():.1e}，"
+      f"偏置梯度最大绝对值 = {m[2].bias.grad[dead2].abs().max().item():.1e}")
+
+##CODE
+# 偏置初始化扫描：第 1 层偏置设成 b0，统计初始化时就死掉的比例
+B0S = np.linspace(0, -3, 13)
+init_dead = []
+for b0 in B0S:
+    torch.manual_seed(1)
+    lin = nn.Linear(D_d, H_d); nn.init.constant_(lin.bias, float(b0))
+    with torch.no_grad(): init_dead.append((lin(Xd) <= 0).all(0).float().mean().item())
+with torch.no_grad(): pre_std = nn.Linear(D_d, H_d)(Xd).std().item()
+
+fig, axes = plt.subplots(1, 3, figsize=(16, 4.3))
+steps_axis = np.arange(0, 301, 10)
+for lr, c in zip(LRS, ["#9aa3b5", "#1d2bd8", "#d9480f", "#b5257f"]):
+    axes[0].plot(steps_axis, dead_runs[(lr, "ReLU")][1][:, 1] * 100, "-", c=c, lw=2.2, label=f"Adam lr = {lr:g}")
+axes[0].set_xlabel("训练步数"); axes[0].set_ylabel("第 2 层死亡神经元比例 (%)"); axes[0].set_ylim(-3, 103)
+axes[0].set_title("① 学习率越大，越多 ReLU 在前几十步就死掉"); axes[0].legend(fontsize=9, loc="center right"); axes[0].grid(alpha=.3)
+axes[0].annotate("前 10 步就死了一大片，\n之后基本不再变化", xy=(10, dead_runs[(1e-2, "ReLU")][1][1, 1] * 100), xytext=(110, 72), arrowprops=dict(arrowstyle="->"), fontsize=10)
+
+axes[1].plot(B0S, np.array(init_dead) * 100, "o-", c="#d9480f", lw=2.2)
+axes[1].text(-0.1, 75, f"默认初始化下 w·x 的标准差 ≈ {pre_std:.2f}\n偏置比它负 3 倍左右，\n2000 个样本里就很少有人能把它推正", fontsize=9, color="gray")
+axes[1].set_xlabel("第 1 层偏置初始化 b₀"); axes[1].set_ylabel("初始化时就死掉的比例 (%)")
+axes[1].set_title("② 偏置初始化太负：一开始就死"); axes[1].invert_xaxis(); axes[1].grid(alpha=.3)
+
+xb = np.arange(len(LRS)); wbar = 0.27
+for k, (an, c) in enumerate(zip(["ReLU", "LeakyReLU", "GELU"], ["#d9480f", "#1d2bd8", "#0b8a64"])):
+    axes[2].bar(xb + (k - 1) * wbar, [dead_runs[(lr, an)][2] for lr in LRS], wbar, color=c, label=an)
+axes[2].set_xticks(xb); axes[2].set_xticklabels([f"{lr:g}" for lr in LRS]); axes[2].set_xlabel("Adam 学习率")
+axes[2].set_ylabel("训练 300 步后全数据 MSE"); axes[2].set_title("③ 同样的学习率，三种激活的最终 loss"); axes[2].legend(fontsize=9, ncol=3, loc="upper center"); axes[2].grid(alpha=.3, axis="y")
+axes[2].set_ylim(0, max(v[2] for v in dead_runs.values()) * 1.22)
+plt.tight_layout(); plt.show()
+print("偏置初始化扫描：", "  ".join(f"b0={b:.2f}:{d:.0%}" for b, d in zip(B0S, init_dead)))
+
+##MD
+**怎么读（数字以上面两格的打印为准）：**
+
+- **图①**：lr = 1e-3 时第 2 层几乎没有死神经元；lr 每放大约 3 倍，死亡比例就跳一大截，lr ≥ 1e-2 时绝大多数第 2 层神经元在**最初几十步**就死掉了，之后曲线基本是平的：死了就回不来。打印的验证行说明死神经元入边权重和偏置的梯度**恰好是 0**，优化器（无论 SGD 还是 Adam）都推不动它们。
+- 一个细节：第 2 层的输入是第 1 层的输出，第 1 层还在训练，所以第 2 层的「死神经元」理论上有可能因为输入分布变化而复活（曲线后段的小幅波动就是这个）；第 1 层的输入是固定数据，死了就是永久死亡。
+- **图②**：$w^\top x$ 的标准差约为打印值（PyTorch 默认初始化、16 维高斯输入），偏置推到 −2 左右时就有一大半神经元在 2000 个样本上都不激活，推到 −3 附近几乎全死，网络从第一步就只剩很少的有效宽度。
+- **图③与第一格的打印**：Leaky ReLU 的「全负」比例和 ReLU 差不多（lr = 1e-2 时 85% vs 95%），因为负半轴 0.01 的斜率太小，几百步里推不回来；但这些神经元**还有梯度**，不会永久卡死，loss 也略好一点。GELU 的「全负」比例低得多（lr = 1e-2 时只有 2%），在 lr = 1e-2 时 loss 是三者中最好的；但在小学习率（1e-3、3e-3）下 GELU 反而最差：300 步对它来说不够，平滑激活在这个回归任务上收敛更慢。所以**不要从这个玩具得出「GELU 一定更好」**，它说明的是：学习率才是 dead ReLU 的主因，lr = 3e-2 时三种激活都明显变差。
+
+### 3.3 遇到 dead ReLU 怎么办（调参 / debug 清单）
+
+| 做法 | 为什么有用 |
+|---|---|
+| 降学习率、加 warmup | 成因 1 的根本解法：避免开头的大步把神经元推死（第 5 章讲 warmup） |
+| 正确初始化（He / Kaiming），偏置初始化为 0 | 让 pre-activation 一开始就以 0 为中心、方差合适（第 4 章） |
+| 前面加归一化（LayerNorm / RMSNorm） | 每层输入被拉回零均值 / 单位尺度，很难整体跑到负侧（第 1 章） |
+| 换成负半轴有梯度的激活：Leaky ReLU / ELU / GELU / SiLU | 神经元即使「暂时全负」也还有梯度，可以复活 |
+| 梯度裁剪 | 防止个别 batch 产生的超大更新（第 9 章） |
+| **监控**：每层统计「整批数据上从不激活的比例」 | 7.2 节给一个 hook，训练中定期打印 |
+
+**面试时怎么说：** 「dead ReLU 是指 pre-activation 对所有输入都 ≤ 0，输出恒 0、梯度恒 0，参数再也不更新。常见原因是学习率过大或偏置初始化偏负。解决：降 lr / warmup、He 初始化、加 Norm、换 Leaky ReLU / GELU / SiLU 这类负半轴有梯度的激活。现代 Transformer 的 FFN 基本都用 GELU 或 SwiGLU，再加上 Pre-Norm，dead neuron 问题不突出。」
+
+---
+## 4 GELU 与 SiLU / Swish：平滑的 ReLU
+
+### 4.1 GELU
+
+Hendrycks & Gimpel（arXiv 1606.08415，§2）把 GELU 定义为「输入乘以它在标准正态下的累积概率」：
+
+$$\mathrm{GELU}(z)=z\,\Phi(z)=z\cdot\tfrac12\Big[1+\mathrm{erf}\big(z/\sqrt2\big)\Big]$$
+
+直觉：ReLU 是「$z>0$ 就全放行，否则全关」的**硬门**；GELU 是按 $\Phi(z)$ 的概率放行的**软门**：$z$ 越大越接近全放行，$z$ 越负越接近全关，中间平滑过渡。论文 §2 给了两个近似：
+
+$$\mathrm{GELU}(z)\approx 0.5\,z\Big(1+\tanh\big[\sqrt{2/\pi}\,(z+0.044715\,z^3)\big]\Big)\qquad\text{和}\qquad \mathrm{GELU}(z)\approx z\,\sigma(1.702\,z)$$
+
+tanh 近似就是 PyTorch 的 `F.gelu(x, approximate='tanh')`，也是 GPT-2 用的版本（HF 上 GPT-2 的 config 里 `activation_function` 是 `gelu_new`，即 tanh 近似）；BERT-base 的 config 写的是精确的 `gelu`。PyTorch `F.gelu` 默认 `approximate='none'`（精确式，本机文档确认）。
+
+##CODE
+def gelu_exact(z):
+    return z * 0.5 * (1.0 + torch.erf(z / math.sqrt(2.0)))           # z·Φ(z)
+
+def gelu_tanh(z):
+    return 0.5 * z * (1.0 + torch.tanh(math.sqrt(2.0 / math.pi) * (z + 0.044715 * z ** 3)))
+
+def gelu_sigmoid(z):
+    return z * torch.sigmoid(1.702 * z)
+
+zz = torch.linspace(-6, 6, 4001, dtype=torch.float64)
+check("gelu_exact  vs F.gelu", gelu_exact(zz), F.gelu(zz), atol=1e-12)
+check("gelu_tanh   vs F.gelu(approximate='tanh')", gelu_tanh(zz), F.gelu(zz, approximate="tanh"), atol=1e-12)
+e_tanh = (gelu_tanh(zz) - gelu_exact(zz)).abs(); e_sig = (gelu_sigmoid(zz) - gelu_exact(zz)).abs()
+print(f"tanh 近似    最大误差 {e_tanh.max():.2e}（在 z={zz[e_tanh.argmax()]:.2f}）")
+print(f"sigmoid 近似 最大误差 {e_sig.max():.2e}（在 z={zz[e_sig.argmax()]:.2f}）")
+
+fig, axes = plt.subplots(1, 2, figsize=(13, 4))
+axes[0].plot(zz, F.relu(zz), c="#9aa3b5", lw=2, label="ReLU（硬门：z>0 全放行）")
+axes[0].plot(zz, gelu_exact(zz), c="#1d2bd8", lw=2.6, label="GELU = z·Φ(z)（软门）")
+axes[0].plot(zz, torch.distributions.Normal(0., 1.).cdf(zz.float()), c="#b5257f", lw=1.4, ls=":", label="门的开度 Φ(z)")
+zmin = zz[gelu_exact(zz).argmin()].item(); fmin = gelu_exact(zz).min().item()
+axes[0].annotate(f"最小值 {fmin:.3f}（z = {zmin:.2f}）\n负半轴有一个小「凹坑」", xy=(zmin, fmin), xytext=(-5.8, 1.6), arrowprops=dict(arrowstyle="->"), fontsize=10)
+axes[0].set_xlim(-6, 4); axes[0].set_ylim(-0.6, 4); axes[0].set_title("GELU：用正态 CDF 当门"); axes[0].legend(fontsize=9, loc="upper left"); axes[0].grid(alpha=.3)
+axes[1].semilogy(zz, e_tanh + 1e-12, c="#0b8a64", lw=2, label="|tanh 近似 − 精确|")
+axes[1].semilogy(zz, e_sig + 1e-12, c="#d9480f", lw=2, label="|z·σ(1.702z) − 精确|")
+axes[1].set_title("两种近似的误差（对数轴）"); axes[1].set_xlabel("z"); axes[1].legend(fontsize=9); axes[1].grid(alpha=.3, which="both")
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 两个 `check` 说明手写版和 PyTorch 两种模式在 float64 下逐元素一致。tanh 近似的最大误差约 $5\times10^{-4}$（打印值，出现在 $z\approx2.7$），在 bf16 训练里完全可以忽略；sigmoid 近似（$z\sigma(1.702z)$）误差大约大一个数量级（$10^{-2}$ 量级），所以论文说它「更快但不那么准」。GELU 负半轴有一个最小值约 −0.17 的小凹坑：它**不单调**（论文 §4 明确说 GELU 是 non-convex、non-monotonic），这一点和 ReLU、ELU 都不同。
+
+### 4.2 SiLU / Swish
+
+把 GELU 里的 $\Phi$ 换成 sigmoid，就是 **SiLU**：
+
+$$\mathrm{SiLU}(z)=z\,\sigma(z),\qquad \mathrm{SiLU}'(z)=\sigma(z)\big(1+z\,(1-\sigma(z))\big)$$
+
+这个函数有三个名字、三篇来源：
+- GELU 论文（1606.08415，§2）里顺带提出了它，叫 **SiLU**（Sigmoid Linear Unit），并说它比 GELU 差、但通常比 ReLU / ELU 好（§4）；
+- Elfwing, Uchibe & Doya（arXiv 1702.03118）在强化学习里用它，叫 **sigmoid-weighted linear unit（SiLU）**；
+- Ramachandran, Zoph & Le（arXiv 1710.05941，"Searching for Activation Functions"）用自动搜索找到 $z\cdot\sigma(\beta z)$，取名 **Swish**，$\beta$ 可以是常数或可学习参数；$\beta=1$ 时与 Elfwing 等人的 SiLU 等价（§4）。论文强调它「像 ReLU 一样上无界、下有界，但不像 ReLU：它光滑、非单调」（§4）。
+
+PyTorch 里叫 `nn.SiLU` / `F.silu`，MiniMind 的 `hidden_act='silu'`。下面验证导数公式，再看 $\beta$ 怎么在「线性」和「ReLU」之间插值。
+
+##CODE
+def silu(z):
+    return z * torch.sigmoid(z)
+
+def silu_grad(z):
+    s = torch.sigmoid(z)
+    return s * (1 + z * (1 - s))
+
+def swish(z, beta):
+    return z * torch.sigmoid(beta * z)
+
+zg = torch.linspace(-6, 6, 2001, dtype=torch.float64, requires_grad=True)
+check("silu vs F.silu", silu(zg), F.silu(zg), atol=1e-12)
+dz, = torch.autograd.grad(silu(zg).sum(), zg)
+check("silu 导数公式 vs autograd", silu_grad(zg.detach()), dz, atol=1e-12)
+zs = zg.detach()
+smin = silu(zs).min().item(); szmin = zs[silu(zs).argmin()].item()
+print(f"SiLU 最小值 {smin:.4f}（z = {szmin:.3f}）；导数最大值 {silu_grad(zs).max():.4f}（z = {zs[silu_grad(zs).argmax()]:.2f}，超过 1！）")
+
+fig, ax = plt.subplots(figsize=(8, 4.2))
+for beta, c in zip([0.0, 0.5, 1.0, 2.0, 5.0, 20.0], ["#9aa3b5", "#7aa7d9", "#1d2bd8", "#0b8a64", "#b7791f", "#d9480f"]):
+    ax.plot(zs, swish(zs, beta), c=c, lw=2.4 if beta == 1 else 1.6, label=f"β = {beta:g}" + ("（SiLU）" if beta == 1 else "（= z/2）" if beta == 0 else ""))
+ax.plot(zs, F.relu(zs), "k:", lw=1.2, label="ReLU")
+ax.set_xlim(-5, 4); ax.set_ylim(-1, 4); ax.grid(alpha=.3); ax.legend(fontsize=9, ncol=2)
+ax.set_title("Swish：z·σ(βz)。β → 0 是线性函数 z/2，β → ∞ 逼近 ReLU"); ax.set_xlabel("z")
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** SiLU 的最小值约 −0.278（在 $z\approx-1.28$），比 GELU 的凹坑更深；它的导数最大值**超过 1**（约 1.1），这是它和 sigmoid、tanh 最大的不同：正半轴附近梯度不但不衰减，还略有放大。$\beta$ 越大，$\sigma(\beta z)$ 越接近阶跃函数，Swish 越接近 ReLU；$\beta=0$ 时门恒为 0.5，退化成线性函数。所以 Swish 家族是「线性 ↔ ReLU」之间的一条光滑插值。
+
+### 4.3 平滑性对比：函数、一阶导、二阶导
+
+ReLU 在 0 点导数跳变、二阶导是一个 δ 函数（几乎处处为 0），GELU 和 SiLU 处处光滑。光滑意味着优化曲面更平滑、梯度随输入连续变化。下面用 autograd 的二阶求导把三层都画出来。
+
+##CODE
+zq = torch.linspace(-5, 4, 1801, requires_grad=True)
+fns = {"ReLU": F.relu, "ELU": F.elu, "GELU": F.gelu, "SiLU": F.silu}
+cols = {"ReLU": "#9aa3b5", "ELU": "#0b8a64", "GELU": "#1d2bd8", "SiLU": "#d9480f"}
+fig, axes = plt.subplots(1, 3, figsize=(16, 4))
+for name, f in fns.items():
+    y = f(zq)
+    d1, = torch.autograd.grad(y.sum(), zq, create_graph=True)      # 一阶导，保留图以便再求导
+    d2, = torch.autograd.grad(d1.sum(), zq)                        # 二阶导
+    for ax, v in zip(axes, [y, d1, d2]):
+        ax.plot(zq.detach(), v.detach(), c=cols[name], lw=2.2, label=name)
+axes[0].set_ylim(-1.2, 4); axes[1].set_ylim(-0.2, 1.25); axes[2].set_ylim(-0.3, 1.0)
+axes[0].set_title("f(z)"); axes[1].set_title("f′(z)：ReLU 在 0 点跳变"); axes[2].set_title("f″(z)：ReLU 几乎处处为 0（0 点是 δ 函数）")
+axes[1].annotate("SiLU 导数可以 > 1", xy=(2.4, 1.1), xytext=(-4.6, 1.12), arrowprops=dict(arrowstyle="->"), fontsize=10, color="#d9480f")
+axes[1].annotate("GELU / SiLU 负半轴导数\n可以为负（非单调）", xy=(-1.8, -0.09), xytext=(-4.8, 0.45), arrowprops=dict(arrowstyle="->"), fontsize=10)
+for ax in axes: ax.axhline(0, c="gray", lw=.6); ax.axvline(0, c="gray", lw=.6); ax.grid(alpha=.3); ax.legend(fontsize=9); ax.set_xlabel("z")
+plt.tight_layout(); plt.show()
+
+##MD
+**一个容易忽略的观察：小 $z$ 附近 GELU 和 SiLU 都含有 $z^2$ 项。** 泰勒展开：
+
+$$\mathrm{GELU}(z)=\tfrac12 z+\tfrac{1}{\sqrt{2\pi}}z^2+O(z^4),\qquad \mathrm{SiLU}(z)=\tfrac12 z+\tfrac14 z^2+O(z^4)$$
+
+（由 $\Phi(z)=\frac12+\frac{z}{\sqrt{2\pi}}+O(z^3)$、$\sigma(z)=\frac12+\frac z4+O(z^3)$ 直接得到。）也就是说，平滑激活天然能表示**二次项（乘法交互）**，而 ReLU 只能用很多段直线去拼。5.5 节的实验会看到这一点的后果。
+
+**面试时怎么说（ReLU vs GELU）：** 「GELU = $z\Phi(z)$，可以理解为按正态 CDF 概率放行的软 ReLU。相比 ReLU：处处光滑、负半轴有非零梯度（不容易死），小输入附近有二次项；代价是要算 erf 或 tanh，稍慢。BERT、GPT-2 用 GELU（GPT-2 用 tanh 近似）。SiLU = $z\sigma(z)$ 和 GELU 形状很像，Llama 系的 SwiGLU 用的就是它。」
+
+---
+## 5 GLU 家族与 SwiGLU
+
+### 5.1 从 FFN 到 GLU 变体
+
+Transformer 原版 FFN 是两个矩阵夹一个激活（Shazeer 2020，arXiv 2002.05202，式 (2)，按 T5 的写法去掉了 bias）：
+
+$$\mathrm{FFN}_{\mathrm{ReLU}}(x,W_1,W_2)=\max(xW_1,0)\,W_2,\qquad W_1\in\mathbb R^{d\times d_{ff}},\ W_2\in\mathbb R^{d_{ff}\times d},\ d_{ff}=4d$$
+
+**GLU**（Gated Linear Unit，Dauphin et al. 2016）的想法是：让输入走两条线性路，一条过激活当**门**，一条不过激活当**值**，两者逐元素相乘。Shazeer 2020 的式 (6) 列出了一族变体：
+
+$$\begin{aligned}
+\mathrm{FFN}_{\mathrm{GLU}}&=(\sigma(xW)\odot xV)\,W_2\\
+\mathrm{FFN}_{\mathrm{ReGLU}}&=(\max(0,xW)\odot xV)\,W_2\\
+\mathrm{FFN}_{\mathrm{GEGLU}}&=(\mathrm{GELU}(xW)\odot xV)\,W_2\\
+\mathrm{FFN}_{\mathrm{SwiGLU}}&=(\mathrm{Swish}_1(xW)\odot xV)\,W_2
+\end{aligned}$$
+
+在 MiniMind / Llama 的代码里，$W$ 叫 `gate_proj`，$V$ 叫 `up_proj`，$W_2$ 叫 `down_proj`：
+
+```python
+return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))   # mm_lite.py FeedForward.forward
+```
+
+论文 §3 的结果（T5 设置，$d_{model}=768$，基线 $d_{ff}=3072$，GLU 变体 $d_{ff}=2048$；表 1，heldout log-perplexity，越低越好）：
+
+| FFN | 65,536 步 | 524,288 步 |
+|---|---|---|
+| ReLU（基线） | 1.997 | 1.677 |
+| GELU | 1.983 | 1.679 |
+| Swish | 1.994 | 1.683 |
+| GEGLU | **1.942** | **1.633** |
+| SwiGLU | 1.944 | 1.636 |
+
+差距不大（0.04～0.05），但在同样参数和算力下稳定。论文对「为什么有效」的解释只有一句著名的「we attribute their success, as all else, to divine benevolence」（§4）：它是一个**经验结论**，没有理论证明。
+
+### 5.2 手写 SwiGLU，和 MiniMind 逐元素对上
+
+##CODE
+class SwiGLUFFN(nn.Module):
+    """FFN_SwiGLU(x) = (SiLU(x W_gate) ⊙ x W_up) W_down，三个矩阵都不带 bias（和 MiniMind / Llama 一样）。"""
+    def __init__(self, d, d_ff):
+        super().__init__()
+        self.gate_proj = nn.Linear(d, d_ff, bias=False)    # W_gate：权重形状 [d_ff, d]
+        self.up_proj = nn.Linear(d, d_ff, bias=False)      # W_up
+        self.down_proj = nn.Linear(d_ff, d, bias=False)    # W_down：权重形状 [d, d_ff]
+
+    def forward(self, x):                                  # x: [B, T, d]
+        g = self.gate_proj(x)                              # [B, T, d_ff]  门控分支的 pre-activation
+        u = self.up_proj(x)                                # [B, T, d_ff]  值分支（不过激活）
+        h = F.silu(g) * u                                  # [B, T, d_ff]  门 ⊙ 值
+        return self.down_proj(h)                           # [B, T, d]
+
+from mm_lite import FeedForward, toy_config, MiniMindConfig
+cfg_toy = toy_config()
+mm_ffn = FeedForward(cfg_toy)                              # MiniMind 官方 FFN（act_fn = SiLU）
+my_ffn = SwiGLUFFN(cfg_toy.hidden_size, cfg_toy.intermediate_size)
+my_ffn.load_state_dict(mm_ffn.state_dict())                # 参数名完全一样，直接拷
+xt = torch.randn(2, 7, cfg_toy.hidden_size)
+check("手写 SwiGLUFFN vs MiniMind FeedForward", my_ffn(xt), mm_ffn(xt))
+
+# 工程上常见的写法：把 gate 和 up 拼成一个 [2·d_ff, d] 的大矩阵，一次 matmul 再切开（少一次 kernel 启动）
+W_gu = torch.cat([my_ffn.gate_proj.weight, my_ffn.up_proj.weight], 0)       # [2·d_ff, d]
+g_, u_ = (xt @ W_gu.T).chunk(2, dim=-1)
+check("融合 gate_up 一次 matmul 再 chunk", my_ffn.down_proj(F.silu(g_) * u_), my_ffn(xt))
+print(f"toy_config: d = {cfg_toy.hidden_size}, d_ff = {cfg_toy.intermediate_size}, act = {cfg_toy.hidden_act}")
+
+##MD
+第二个 `check` 演示的是推理框架里常见的 `gate_up_proj` 融合：数学上完全等价，只是把两次 `[d → d_ff]` 的矩阵乘合并成一次 `[d → 2d_ff]`。读 vLLM 之类框架的模型代码时会经常看到这种写法（框架里具体的类名以源码为准）。
+
+### 5.3 动画：从激活函数到 SwiGLU FFN
+
+下面的分步动画把第 2～5 节串起来：前 6 步在同一条坐标轴上依次画出 sigmoid → tanh → ReLU → GELU → SiLU 的**函数和导数**，一个输入点沿横轴移动，实时显示 $f(z)$、$f'(z)$，导数不到峰值 5% 的饱和区标红；第 7 步让一行 8 个 token 的 pre-activation 同时过 ReLU 和 SiLU，看负值怎么被「杀死」；第 8～13 步拆开一个真实的 SwiGLU FFN（4 个 token、$d=3$、$d_{ff}=8$，固定种子随机权重，**每个格子都是 JS 里真实算出来的数**）：两路矩阵乘、SiLU 门、逐元素相乘（哪些通道被门关掉）、乘 $W_{down}$ 回到 $d$；最后一步是参数量柱状图。
+
+操作：点 ▶ 自动播放；← → 方向键或「上一步 / 下一步」翻页；拖动进度条跳到任意一步；鼠标悬停在格子上能看到精确数值。
+
+##CODE tags=anim:act
+show_anim("act")
+
+##MD
+### 5.4 参数账：为什么是 8/3·d，MiniMind 为什么是 π·d
+
+原版 FFN 两个矩阵，$d_{ff}=4d$：参数 $2\cdot d\cdot 4d=8d^2$。SwiGLU 有三个矩阵，如果还用 $d_{ff}=4d$ 就是 $12d^2$，多了 50%。为了**参数量和计算量都不变**，Shazeer 2020（§2）把 hidden 缩小到 $\frac23$：
+
+$$3\cdot d\cdot d_{ff}=8d^2\ \Longrightarrow\ d_{ff}=\tfrac{8}{3}d=\tfrac23\cdot 4d$$
+
+Llama（arXiv 2302.13971，§2「SwiGLU activation function」）原话就是「We use a dimension of $\frac23 4d$ instead of $4d$ as in PaLM」。（FLOPs 也一样：每个 token 三个矩阵乘 $2\cdot 3\cdot d\cdot d_{ff}=16d^2$，等于原版 $2\cdot 2\cdot d\cdot 4d$；逐元素乘和 SiLU 的开销是 $O(d_{ff})$，可以忽略。）
+
+实际模型通常还会把 $d_{ff}$ 对齐到 64 / 128 / 256 的倍数（矩阵乘在 GPU 上对齐时更快），有的干脆取更大的倍数。下面把几个**核对过 config** 的真实模型算一遍：
+
+##CODE
+real = [  # (名字, d, d_ff, FFN 类型, 出处)
+    ("T5 基线（Shazeer 表 1）", 768, 3072, "ReLU", "arXiv 2002.05202 §3.1"),
+    ("T5 + SwiGLU（Shazeer 表 1）", 768, 2048, "SwiGLU", "arXiv 2002.05202 §3.1"),
+    ("BERT-base", 768, 3072, "GELU", "HF config"),
+    ("MiniMind toy_config", cfg_toy.hidden_size, cfg_toy.intermediate_size, "SwiGLU", "mm_lite.py"),
+    ("MiniMind 官方 768", 768, MiniMindConfig().intermediate_size, "SwiGLU", "mm_lite.py / 官方 config"),
+    ("Llama-7B", 4096, 11008, "SwiGLU", "HF config (huggyllama/llama-7b)"),
+    ("Qwen2.5-7B", 3584, 18944, "SwiGLU", "HF config (Qwen/Qwen2.5-7B)"),
+]
+print(f"{'模型':26s} {'d':>5s} {'d_ff':>6s} {'d_ff/d':>7s} {'FFN 参数/层':>13s} {'相对 8d²':>9s}")
+rows_r = []
+for name, d, dff, kind, src in real:
+    p = (3 if kind == "SwiGLU" else 2) * d * dff
+    rows_r.append((name, d, dff, kind, dff / d, p / (8 * d * d)))
+    print(f"{name:26s} {d:5d} {dff:6d} {dff / d:7.3f} {p:13,d} {p / (8 * d * d):9.3f}   [{kind}，{src}]")
+
+print("\nMiniMind 的规则：intermediate_size = ceil(hidden·π / 64)·64")
+for d in [128, 512, 768]:
+    print(f"  d={d:4d}: {d}·π = {d * math.pi:8.2f} → /64 = {d * math.pi / 64:6.3f} → 向上取整 ×64 = {math.ceil(d * math.pi / 64) * 64}")
+print(f"\nLlama-7B：(2/3)·4·4096 = {2 / 3 * 4 * 4096:.2f}；不小于它的最小的 256 的倍数 = {math.ceil(2 / 3 * 4 * 4096 / 256) * 256}")
+
+fig, ax = plt.subplots(figsize=(10, 3.8))
+names = [r[0] for r in rows_r]; ratios = [r[5] for r in rows_r]
+colors = ["#9aa3b5" if r[3] != "SwiGLU" else "#1d2bd8" for r in rows_r]
+bars = ax.barh(names, ratios, color=colors)
+ax.axvline(1, c="#d9480f", ls="--", lw=1.5, label="1.0 = 原版 4d FFN 的参数量 8d²"); ax.legend(loc="center right", fontsize=9)
+for b, r in zip(bars, rows_r): ax.text(b.get_width() + 0.02, b.get_y() + b.get_height() / 2, f"d_ff/d = {r[4]:.2f}", va="center", fontsize=9)
+ax.invert_yaxis(); ax.set_xlabel("每层 FFN 参数 / 8d²"); ax.set_xlim(0, 2.3)
+ax.set_title("真实模型每层 FFN 的参数量（蓝 = SwiGLU，灰 = 两矩阵 FFN）")
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：**
+
+- T5 上的 SwiGLU（$d_{ff}=2048$）恰好等于 8d²，这就是论文「同参数量对比」的设置。
+- **Llama-7B 的 11008**：$\frac23\cdot4\cdot4096=10922.67$，向上对齐到 256 的倍数正好是 $43\times256=11008$，参数量是 8d² 的 1.008 倍。Llama 官方代码里用 `multiple_of=256` 做这个对齐（这条代码细节未核对源码，凭记忆；数字本身和 HF config 一致）。
+- **MiniMind 不用 8/3**：它取 $\lceil d\pi/64\rceil\cdot 64$，768 维时是 2432（≈3.17d），每层 FFN 比「等参数」多约 19%；toy_config 的 128 维是 448（3.5d，多 31%，因为小维度下向上取整的影响更大）。
+- **Qwen2.5-7B 的 $d_{ff}/d\approx5.29$**，FFN 参数接近 8d² 的 2 倍。也就是说，「8/3」只是 Llama 那一代的约定，后来的模型常常把更多参数放进 FFN。面试时说「8/3 是为了和 4d 的两矩阵 FFN 参数量对齐」就够了，不要说「SwiGLU 必须是 8/3」。
+
+### 5.5 门控 = 乘法交互：一个 3 秒钟的实验
+
+为什么「两路相乘」有用？$h_j=\mathrm{SiLU}(g_j)\cdot u_j$ 是两个线性函数的乘积（再加点非线性），一个神经元就能表示 $x_a x_b$ 这样的**二次交互**；两矩阵 FFN 的每个神经元只是「一个线性函数过一次激活」，要靠很多神经元拼。
+
+实验：输入 $x\in\mathbb R^6$，目标 $y_k=\frac16 x^\top A_k x$（6 个随机二次型，纯乘法交互），三种 FFN **参数量完全一样（288）**：ReLU / GELU 用 $d_{ff}=24$，SwiGLU 用 $d_{ff}=16$（= 8/3·6）。Adam 全批训练 600 步，看测试集 MSE。
+
+##CODE
+class FFN2(nn.Module):
+    """原版两矩阵 FFN：act(x W1) W2，无 bias。"""
+    def __init__(self, d, d_ff, act, d_out=None):
+        super().__init__()
+        self.up = nn.Linear(d, d_ff, bias=False); self.down = nn.Linear(d_ff, d_out or d, bias=False); self.act = act
+    def forward(self, x): return self.down(self.act(self.up(x)))
+
+torch.manual_seed(0)
+dq = 6
+Aq = torch.randn(dq, dq, dq); Aq = (Aq + Aq.transpose(1, 2)) / 2                 # 6 个对称矩阵 A_k
+quad = lambda x: torch.einsum("ni,kij,nj->nk", x, Aq, x) / dq
+Xq_tr, Xq_te = torch.randn(2000, dq), torch.randn(2000, dq)
+yq_tr, yq_te = quad(Xq_tr), quad(Xq_te)
+
+def fit_quad(make, seeds=(0, 1), steps=600):
+    curves, finals = [], []
+    for s in seeds:
+        torch.manual_seed(s); m = make(); opt = torch.optim.Adam(m.parameters(), lr=1e-2); cur = []
+        for it in range(steps):
+            loss = F.mse_loss(m(Xq_tr), yq_tr); opt.zero_grad(); loss.backward(); opt.step()
+            if it % 10 == 9:
+                with torch.no_grad(): cur.append(F.mse_loss(m(Xq_te), yq_te).item())
+        curves.append(cur); finals.append(cur[-1])
+    return np.mean(curves, 0), finals, sum(p.numel() for p in m.parameters())
+
+t = time.time()
+quad_res = {"ReLU-FFN (d_ff=24)": fit_quad(lambda: FFN2(dq, 24, F.relu)),
+            "GELU-FFN (d_ff=24)": fit_quad(lambda: FFN2(dq, 24, F.gelu)),
+            "SwiGLU (d_ff=16)": fit_quad(lambda: SwiGLUFFN(dq, 16))}
+print(f"用时 {time.time() - t:.1f}s；目标 y 的方差 = {yq_te.var():.3f}")
+fig, ax = plt.subplots(figsize=(8, 4))
+for (name, (cur, fin, npar)), c in zip(quad_res.items(), ["#d9480f", "#0b8a64", "#1d2bd8"]):
+    ax.semilogy(np.arange(10, 601, 10), cur, c=c, lw=2.2, label=f"{name}，{npar} 参数，最终测试 MSE {np.mean(fin):.4f}")
+    print(f"{name:20s} 参数 {npar}  两个种子的测试 MSE: {', '.join(f'{v:.4f}' for v in fin)}")
+ax.set_xlabel("训练步数"); ax.set_ylabel("测试 MSE（对数轴）"); ax.set_title("拟合纯二次交互 y = xᵀA x：同参数量下门控结构的优势")
+ax.legend(fontsize=9); ax.grid(alpha=.3, which="both")
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读：** 三条曲线参数量一样，结局差了一到两个数量级：ReLU-FFN 只能用分段线性去拼曲面，误差最大；GELU 自带 $z^2$ 项（4.3 节的泰勒展开），好很多；SwiGLU 的「门 × 值」直接就是乘法，误差最小。
+
+这个任务是专门挑来**放大**门控优势的（目标是纯二次型），不代表语言模型上也有这么大的差距。真实 LLM 里的收益要温和得多（5.1 节表格里只有 0.04 左右的 log-ppl），下面就在一个小语言模型上实测。
+
+### 5.6 实验：同参数量的 ReLU / GELU / SwiGLU FFN，放进 MiniMind 训练语言模型
+
+用 `mm_lite` 的 MiniMind 结构（RMSNorm、RoPE、GQA 都不变），只把每层的 `mlp` 换成三种 FFN，**FFN 参数量完全相同**：$d=96$，ReLU / GELU 的 $d_{ff}=384=4d$，SwiGLU 的 $d_{ff}=256=\frac83 d$。
+
+数据用 `toy_data/pretrain_toy.jsonl`（一位数加法世界的预训练文本），为了让 CPU 上算得快，改成**字符级**词表（33 个字符 + 1 个分隔符），这样 lm_head 很小，算力主要花在注意力和 FFN 上。2 层、序列长 64、batch 32、AdamW lr 3e-3（30 步 warmup + 余弦衰减到 10%），训练 240 步，每 20 步在留出的 10% 数据上算一次验证 loss。每种 FFN 跑 2 个随机种子。
+
+##CODE
+from mm_lite import MiniMindForCausalLM, read_jsonl
+texts = [r["text"] for r in read_jsonl("toy_data/pretrain_toy.jsonl")]
+chars = sorted(set("".join(texts))); stoi = {c: i + 1 for i, c in enumerate(chars)}   # 0 号留给「文档分隔符」
+ids = []
+for t_ in texts: ids += [stoi[c] for c in t_] + [0]
+ids = torch.tensor(ids)
+SEQ = 64
+blocks = ids[: len(ids) // SEQ * SEQ].view(-1, SEQ)
+n_tr = int(len(blocks) * 0.9); lm_tr, lm_va = blocks[:n_tr], blocks[n_tr:]
+print(f"字符表 {len(chars)} 个，总字符数 {len(ids)}，训练块 {tuple(lm_tr.shape)}，验证块 {tuple(lm_va.shape)}")
+
+D_LM = 96
+FFN_MAKERS = {"ReLU-FFN (d_ff=4d=384)": lambda: FFN2(D_LM, 4 * D_LM, F.relu),
+              "GELU-FFN (d_ff=4d=384)": lambda: FFN2(D_LM, 4 * D_LM, F.gelu),
+              "SwiGLU (d_ff=8/3·d=256)": lambda: SwiGLUFFN(D_LM, 8 * D_LM // 3)}
+
+def make_lm(kind, seed):
+    torch.manual_seed(seed)
+    cfg = toy_config(vocab_size=len(chars) + 1, hidden_size=D_LM, num_hidden_layers=2,
+                     num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=SEQ)
+    m = MiniMindForCausalLM(cfg)
+    for layer in m.model.layers:
+        layer.mlp = FFN_MAKERS[kind]()                      # 只换 FFN，其余结构不动
+        for mod in layer.mlp.modules():
+            if isinstance(mod, nn.Linear): nn.init.normal_(mod.weight, std=0.02)   # 和 MiniMind 的初始化一致
+    return m
+
+def train_lm(kind, seed, steps=240, bs=32, lr=3e-3, warm=30):
+    m = make_lm(kind, seed)
+    opt = torch.optim.AdamW(m.parameters(), lr=lr, weight_decay=0.0)
+    g = torch.Generator().manual_seed(seed); hist = []
+    for s in range(steps):
+        cur_lr = lr * min(1.0, (s + 1) / warm) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * s / steps)))
+        for pg in opt.param_groups: pg["lr"] = cur_lr
+        b = lm_tr[torch.randint(0, len(lm_tr), (bs,), generator=g)]
+        loss = m(b, labels=b).loss
+        opt.zero_grad(); loss.backward(); opt.step()
+        if (s + 1) % 20 == 0:
+            with torch.no_grad(): hist.append(m(lm_va, labels=lm_va).loss.item())
+    n_ffn = sum(p.numel() for layer in m.model.layers for p in layer.mlp.parameters())
+    return np.array(hist), n_ffn, m
+
+t = time.time()
+lm_res = {}
+for kind in FFN_MAKERS:
+    runs = [train_lm(kind, s) for s in (0, 1)]
+    lm_res[kind] = (np.stack([r[0] for r in runs]), runs[0][1])
+    if kind.startswith("SwiGLU"): lm_swiglu = runs[0][2]          # 留着第 7.2 节做监控演示
+    print(f"{kind:24s} FFN 参数 {runs[0][1]:,}   验证 loss（种子 0 / 1）: {runs[0][0][-1]:.4f} / {runs[1][0][-1]:.4f}   均值 {np.mean([r[0][-1] for r in runs]):.4f}")
+print(f"6 次训练共用时 {time.time() - t:.0f}s")
+
+##CODE
+fig, axes = plt.subplots(1, 2, figsize=(14, 4.2))
+xs_lm = np.arange(20, 241, 20)
+for (kind, (H, npar)), c in zip(lm_res.items(), ["#d9480f", "#0b8a64", "#1d2bd8"]):
+    axes[0].plot(xs_lm, H.mean(0), c=c, lw=2.2, label=kind)
+    axes[0].fill_between(xs_lm, H.min(0), H.max(0), color=c, alpha=.15)
+    axes[1].plot(xs_lm[4:], H.mean(0)[4:], "o-", c=c, lw=2, ms=4, label=kind)
+    axes[1].fill_between(xs_lm[4:], H.min(0)[4:], H.max(0)[4:], color=c, alpha=.15)
+axes[0].set_title("验证 loss（2 个种子的均值，阴影 = 两个种子的范围）"); axes[0].set_xlabel("训练步数"); axes[0].set_ylabel("验证 loss（字符级交叉熵）")
+axes[1].set_title("放大后半段"); axes[1].set_xlabel("训练步数")
+for ax in axes: ax.legend(fontsize=9); ax.grid(alpha=.3)
+plt.tight_layout(); plt.show()
+
+##MD
+**怎么读（本次实际运行的数字）：**
+
+- 三种 FFN 的参数量完全一样（每个模型的 FFN 共 147,456 个参数），240 步后验证 loss 的均值分别是 ReLU 0.719、GELU 0.735、SwiGLU 0.734。**这个玩具上看不出 SwiGLU 的优势**，甚至 ReLU 的均值最低。
+- 但这个差距**不可信**：ReLU 两个种子之间就差了 0.05（0.744 vs 0.695，右图里 ReLU 的阴影很宽），比三种 FFN 均值之间的差距（0.016）大三倍。用 2 个种子、240 步，结论只能是「分不出来」。
+- 为什么复现不出论文的差距：Shazeer 2020 的差距本来就只有约 0.04 log-ppl（5.1 节表格），而且是在 T5-base 规模、65k 步以上、几个 run 方差约 0.005 的条件下测出来的；这里模型只有 2 层 96 维、数据是规律性很强的加法模板文本，训练远没收敛，种子噪声比这个量级大得多。真实结论以论文表 1 为准。
+- **调参 / 做实验时的教训**（第 6 章还会细讲）：比较两个结构，先测同一配置不同种子的方差；差距小于种子间波动就不要下结论；尽量用同样的 token 数、同样的学习率调度，并且对每个结构都扫一下学习率（这里三者共用 lr = 3e-3，对谁都不一定是最优）。
+
+---
+## 6 统计视角：激活函数改变了信号的均值和方差
+
+### 6.1 输入是 $\mathcal N(0,1)$ 时，各激活的输出统计量
+
+深度网络里每一层的 pre-activation 大致是很多项之和，近似高斯。所以「$z\sim\mathcal N(0,1)$ 时 $f(z)$ 的均值和二阶矩」决定了信号一层层传下去会变大还是变小。闭式解的例子：
+
+$$\mathbb E[\mathrm{ReLU}(z)]=\frac{1}{\sqrt{2\pi}}\approx0.399,\qquad \mathbb E[\mathrm{ReLU}(z)^2]=\frac12,\qquad \mathrm{Var}=\frac12-\frac1{2\pi}\approx0.341$$
+
+下面对所有激活用数值积分（在 $[-12,12]$ 上 20 万个点的梯形积分，float64）算出来，再和闭式解、PyTorch 的 `nn.init.calculate_gain` 对比。
+
+##CODE
+zi = torch.linspace(-12, 12, 200001, dtype=torch.float64)
+pdf = torch.exp(-zi ** 2 / 2) / math.sqrt(2 * math.pi)
+E = lambda v: torch.trapezoid(v * pdf, zi).item()
+stat_fns = {"sigmoid": torch.sigmoid, "tanh": torch.tanh, "ReLU": F.relu, "LeakyReLU(0.01)": lambda v: F.leaky_relu(v, 0.01),
+            "ELU": F.elu, "GELU": F.gelu, "SiLU": F.silu}
+stats = {}
+print(f"{'激活':16s} {'E[f]':>8s} {'E[f²]':>8s} {'Var[f]':>8s} {'E[f′]':>7s}  {'1/√E[f²]':>9s}  calculate_gain")
+gains = {"sigmoid": "sigmoid", "tanh": "tanh", "ReLU": "relu", "LeakyReLU(0.01)": "leaky_relu"}
+for name, f in stat_fns.items():
+    zr = zi.clone().requires_grad_(True); d1, = torch.autograd.grad(f(zr).sum(), zr)
+    fv = f(zi); m1, m2 = E(fv), E(fv ** 2)
+    stats[name] = (m1, m2, m2 - m1 ** 2, E(d1))
+    g_pt = nn.init.calculate_gain(gains[name], 0.01) if name.startswith("Leaky") else (nn.init.calculate_gain(gains[name]) if name in gains else None)
+    print(f"{name:16s} {m1:8.4f} {m2:8.4f} {m2 - m1 ** 2:8.4f} {E(d1):7.4f}  {1 / math.sqrt(m2):9.4f}  " + (f"{g_pt:.4f}" if g_pt else "（PyTorch 没有内置）"))
+check("数值积分 E[ReLU] = 1/√(2π)", torch.tensor(stats["ReLU"][0]), torch.tensor(1 / math.sqrt(2 * math.pi)), atol=1e-8)
+check("数值积分 E[ReLU²] = 1/2", torch.tensor(stats["ReLU"][1]), torch.tensor(0.5), atol=1e-8)
+
+##MD
+**怎么读这张表：**
+
+- **均值**：只有 tanh 均值为 0；sigmoid 均值 0.5（2.3 节的「不以 0 为中心」）；ReLU / GELU / SiLU 的均值都是正的（0.2～0.4）。下一层的输入因此带着一个正的偏移，这也是 Transformer 里每个子层前都要做 Norm 的原因之一。
+- **二阶矩 $\mathbb E[f^2]$ 和 gain**：如果权重方差是 $g^2/\text{fan\_in}$，下一层 pre-activation 的方差 ≈ $g^2\,\mathbb E[f(z)^2]$。要让它保持 1，就要 $g=1/\sqrt{\mathbb E[f^2]}$。ReLU 的 $\mathbb E[f^2]=\tfrac12$，所以 $g=\sqrt2$，这就是 **He / Kaiming 初始化**里那个 $\sqrt2$，和 `calculate_gain('relu')` 完全一致。
+- tanh 的表格值（约 1.59）和 PyTorch 的 5/3≈1.667 接近但不相等：PyTorch 的 5/3 是一个经验取值（文档里没有给推导），而我们算的是「输入方差恰好为 1」这一个点上的值。sigmoid 的 gain 表里写的 1 也不来自这个公式（sigmoid 均值不为 0，方差分析要另算）。GELU、SiLU 的 $\mathbb E[f^2]$ 比 ReLU 还小，PyTorch 没有内置它们的 gain。
+- **第 4 章（初始化）**会从这里接着讲：方差守恒推导、fan_in vs fan_out、残差缩放。
+
+### 6.2 30 层前向：激活函数 × 初始化决定信号是爆炸、消失还是稳定
+
+一个 30 层、宽 256、**没有 Norm、没有残差**的 MLP，权重 $\mathcal N(0, g^2/\text{fan\_in})$。左图 $g=1$（LeCun 初始化），右图用上表算出的 $g=1/\sqrt{\mathbb E[f^2]}$。画每一层 pre-activation 的 RMS。
+
+##CODE
+def forward_scales(f, gain, depth=30, width=256, n=512, seed=0):
+    torch.manual_seed(seed)
+    h = torch.randn(n, width); rms = []
+    for _ in range(depth):
+        W = torch.randn(width, width) * gain / math.sqrt(width)
+        z = h @ W.T; rms.append(z.pow(2).mean().sqrt().item())
+        h = f(z)
+    return rms
+
+fig, axes = plt.subplots(1, 2, figsize=(14, 4.2), sharey=True)
+cmap = {"sigmoid": "#9aa3b5", "tanh": "#0b8a64", "ReLU": "#d9480f", "GELU": "#1d2bd8", "SiLU": "#b5257f"}
+scale_tab = {}
+for name in cmap:
+    f = stat_fns[name]
+    r1 = forward_scales(f, 1.0); r2 = forward_scales(f, 1 / math.sqrt(stats[name][1]))
+    scale_tab[name] = (r1[-1], r2[-1])
+    axes[0].semilogy(range(1, 31), r1, c=cmap[name], lw=2.2, label=name)
+    axes[1].semilogy(range(1, 31), r2, c=cmap[name], lw=2.2, label=f"{name}（g = {1 / math.sqrt(stats[name][1]):.2f}）")
+axes[0].set_title("g = 1（LeCun 初始化）：ReLU 每层缩小 √2 倍"); axes[1].set_title("g = 1/√E[f²]：按激活函数修正 gain 之后")
+for ax in axes: ax.set_xlabel("层编号"); ax.grid(alpha=.3, which="both"); ax.legend(fontsize=9); ax.axhline(1, c="k", lw=.8, ls=":")
+axes[0].set_ylabel("该层 pre-activation 的 RMS（对数轴）")
+plt.tight_layout(); plt.show()
+for name, (a, b) in scale_tab.items(): print(f"{name:8s} 第 30 层 RMS：g=1 → {a:.2e}    修正 gain → {b:.3f}")
+
+##MD
+**怎么读（数字见上面打印）：**
+
+- **左图（g = 1）**：ReLU 网络每过一层 RMS 乘约 $\sqrt{1/2}$，30 层后是 $2.6\times10^{-5}$（理论值 $2^{-14.5}\approx4\times10^{-5}$ 量级）。GELU、SiLU 缩得更快，30 层后约 $3\times10^{-9}$：输入变小以后它们近似 $z/2$（4.3 节的泰勒展开），每层乘约 1/2。tanh 缩到 0.13 后越来越慢（小输入时 $\tanh z\approx z$）。sigmoid 的 RMS 不会消失：它的输出均值 0.5，信号里一直有一个「常数」成分。
+- **右图（g = 1/√E[f²]）**：sigmoid、tanh、ReLU 修正后都稳在 1 附近（30 层后 1.00、1.01、0.84；ReLU 的 0.84 是有限宽度 256 带来的随机漂移）。**但 GELU 和 SiLU 修正后反而一路变大**（30 层后约 6.6 和 91）。原因：gain 是在「输入方差恰好为 1」这一点上算的，而 GELU / SiLU 不是齐次函数，输入大时它们像 ReLU（需要 gain $\sqrt2\approx1.41$），输入小时像 $z/2$（需要 gain 2）。按 1.53 / 1.68 设定后，方差为 1 这个「不动点」是**不稳定**的：稍微大一点，下一层就更大。这正是 GELU / SiLU 网络离不开 Norm 的原因之一。
+
+结论：**换激活函数，就要换初始化的 gain**；对 ReLU 这类齐次激活，一个 gain 就能让信号在任意深度保持尺度，对 GELU / SiLU 只能保证「开头几层」，深层要靠归一化和残差。现代 LLM 因为有 Pre-Norm 和残差，对这一点没那么敏感，但从零写网络、或者去掉 Norm 做实验时，这是第一个要检查的地方（第 4 章细讲）。
+
+### 6.3 SwiGLU 的乘积让激活更「重尾」：和量化有关
+
+SwiGLU 的 $h=\mathrm{SiLU}(g)\odot u$ 是两个（近似高斯的）量的**乘积**。两个独立标准正态的乘积，峰度（kurtosis）是 9，而高斯是 3：乘积的分布中心更尖、尾巴更长，偶尔出现很大的值。下面用随机输入和随机权重直接量一下 ReLU-FFN 的隐藏层和 SwiGLU 隐藏层的分布。
+
+##CODE
+torch.manual_seed(0)
+dk, nk = 256, 4096
+xk = torch.randn(nk, dk)
+W_g, W_u = torch.randn(dk, 683) / math.sqrt(dk), torch.randn(dk, 683) / math.sqrt(dk)      # d_ff ≈ 8/3·256
+W_1 = torch.randn(dk, 1024) / math.sqrt(dk)
+h_relu = F.relu(xk @ W_1).flatten()
+h_swi = (F.silu(xk @ W_g) * (xk @ W_u)).flatten()
+def kurt(v): v = v - v.mean(); return (v ** 4).mean().item() / (v ** 2).mean().item() ** 2
+def tail(v): return (v.abs().max() / v.abs().median()).item() if (v.abs().median() > 0) else float("inf")
+fig, axes = plt.subplots(1, 2, figsize=(13, 3.8))
+for ax, (name, v), c in zip(axes, [("ReLU-FFN 隐藏层 relu(xW₁)", h_relu), ("SwiGLU 隐藏层 SiLU(xW_g) ⊙ xW_u", h_swi)], ["#d9480f", "#1d2bd8"]):
+    vs = v / v.std()
+    ax.hist(vs.numpy(), bins=200, range=(-8, 12), color=c, alpha=.8, log=True)
+    ax.set_title(f"{name}\n峰度 {kurt(v):.1f}，max|h| / std = {(v.abs().max() / v.std()).item():.1f}")
+    ax.set_xlabel("h / std(h)"); ax.set_ylabel("计数（对数轴）"); ax.grid(alpha=.3)
+plt.tight_layout(); plt.show()
+print(f"高斯的峰度是 3；ReLU 隐藏层 {kurt(h_relu):.2f}，SwiGLU 隐藏层 {kurt(h_swi):.2f}")
+
+##MD
+**怎么读：** 即使输入和权重都是干净的高斯，SwiGLU 隐藏层（也就是 `down_proj` 的输入）的峰度也明显高于 ReLU-FFN，归一化后的最大值离中心更远。量化时，scale 由最大值决定，尾巴越长，大部分「普通」值能分到的格子就越少。
+
+真实 LLM 里还会出现更极端的**系统性离群特征**（少数固定通道的幅度远大于其它通道），那是规模涌现的现象，不是激活函数单独造成的。这部分（LLM.int8()、SmoothQuant 怎么处理，以及玩具 MiniMind 上 `down_proj` 输入的 max/median 实测）见 `distributed-inference-tutorial/07_量化_INT8_INT4_GPTQ_AWQ_QLoRA.ipynb` 的 **7.3 节**，那里已经量过：玩具模型 attention 输入没有离群通道，但 SwiGLU 乘积（down_proj 输入）的动态范围大得多。
+
+---
+## 7 真实规模 / 真实训练里怎么做
+
+### 7.1 真实模型用什么激活和 FFN
+
+| 模型 | FFN | 激活 | $d$ / $d_{ff}$ | 出处（已核对） |
+|---|---|---|---|---|
+| Transformer / T5 基线 | 两矩阵 | ReLU | 768 / 3072 | Shazeer 2020 §3.1 |
+| BERT-base | 两矩阵 | GELU（精确） | 768 / 3072 | HF config |
+| GPT-2 | 两矩阵 | GELU（tanh 近似，`gelu_new`） | 768 / — | HF config |
+| PaLM | SwiGLU | SiLU | — | Llama 论文 §2 引用 |
+| Llama-7B | SwiGLU | SiLU | 4096 / 11008 | Llama 论文 §2；HF config |
+| Qwen2.5-7B | SwiGLU | SiLU | 3584 / 18944 | HF config |
+| MiniMind（官方 768） | SwiGLU | SiLU | 768 / 2432 | `mm_lite.py`（与官方 commit 一致） |
+
+一个总结：**2020 年以前的 encoder / GPT 系多用 GELU 两矩阵 FFN，2022 年以后的主流开源 decoder LLM 基本都是 SwiGLU**（DeepSeek、Mistral 等也是，本章未逐一核对 config）。MoE 模型的每个专家同样是一个 SwiGLU（见 `advanced-topics/01_MoE混合专家.ipynb`）。
+
+### 7.2 训练时怎么监控 FFN：一个可以直接用的 hook
+
+调参和 debug 时，FFN 里最值得盯的三个数：
+1. **门关闭比例**：$|\mathrm{SiLU}(g)|<0.01$ 的比例（对 ReLU 就是「输出为 0 的比例」，再加一项「整批都为 0」的 dead 比例）。
+2. **down_proj 输入的最大值** $\max|h|$ 和 RMS：最大值持续上涨是 loss spike / 溢出的前兆（fp16 的上限是 65504，见第 9 章）。
+3. **每层 FFN 输出的 RMS**：和残差流的 RMS 对比，看 FFN 在这一层「说话的音量」。
+
+下面这个 hook 在 5.6 节训练好的 SwiGLU 字符级 MiniMind 上**真实跑一遍**（训练前、训练后各一次，同一个验证 batch）；同样的代码可以直接挂到 MiniMind 官方模型（`FeedForward` 有同名的 `gate_proj / up_proj / act_fn`）和 8 卡训练脚本里，每 N 步在 rank 0 上打印一次。
+
+##CODE
+def attach_ffn_monitor(model):
+    """给每层 SwiGLU FFN 挂 forward hook，记录门关闭比例、down_proj 输入的 max / rms、FFN 输出 rms。
+    同时兼容 MiniMind 的 FeedForward（有 act_fn）和本章的 SwiGLUFFN（固定 SiLU）。"""
+    records, handles = {}, []
+    for li, layer in enumerate(model.model.layers):
+        def hook(mod, inp, out, li=li):
+            act = getattr(mod, "act_fn", F.silu)
+            x = inp[0].detach().float()
+            a = act(mod.gate_proj(x)); h = a * mod.up_proj(x)          # 重算一遍中间量（监控时可以接受）
+            flat = a.reshape(-1, a.shape[-1])
+            records[li] = dict(gate_off=(flat.abs() < 0.01).float().mean().item(),
+                               never_open=(flat.abs() < 0.01).all(0).float().mean().item(),
+                               h_max=h.abs().max().item(), h_rms=h.pow(2).mean().sqrt().item(),
+                               out_rms=out.detach().float().pow(2).mean().sqrt().item(),
+                               in_rms=x.pow(2).mean().sqrt().item())
+        handles.append(layer.mlp.register_forward_hook(hook))
+    return records, handles
+
+def report(model, batch, title):
+    rec, hs = attach_ffn_monitor(model)
+    with torch.no_grad(): model(batch)
+    for h_ in hs: h_.remove()
+    print(title)
+    print(f"  {'层':>2s} {'门关闭比例':>10s} {'从不打开':>8s} {'max|h|':>9s} {'rms(h)':>9s} {'max/rms':>8s} {'FFN输入rms':>10s} {'FFN输出rms':>10s}")
+    for li, r in rec.items():
+        print(f"  {li:2d} {r['gate_off']:10.1%} {r['never_open']:8.1%} {r['h_max']:9.4f} {r['h_rms']:9.4f} {r['h_max'] / r['h_rms']:8.1f} {r['in_rms']:10.3f} {r['out_rms']:10.4f}")
+    return rec
+
+mon_batch = lm_va[:32]                                         # 固定一个小 batch 做监控
+rec_init = report(make_lm("SwiGLU (d_ff=8/3·d=256)", 0), mon_batch, "【初始化时】5.6 节的 SwiGLU 字符级 MiniMind（种子 0，未训练）")
+rec_tr = report(lm_swiglu, mon_batch, "【训练 240 步后】同一个模型")
+
+##MD
+**怎么读（本次实际运行的数字）：**
+
+- **门关闭比例**（$|\mathrm{SiLU}(g)|<0.01$）：初始化时约 8%，训练 240 步后降到 3～4%；「从不打开」的通道是 0%。SiLU 门不会像 ReLU 那样成片死掉，这一列在 SwiGLU 模型里通常很低，如果它突然变高，要怀疑学习率或数据。
+- **`max|h|`**（down_proj 输入的最大值）：从初始化时的 0.3 涨到 5.7 / 7.9，max/rms 从 14～17 变成 18～32。训练让 FFN 的中间激活变大、变得更重尾，这是正常的；要警惕的是某一层的 `max|h|` 比其它层**突然**高一个数量级并持续上涨。
+- **FFN 输出 RMS / 输入 RMS**：输入经过 RMSNorm，所以 RMS 稳定在 1 附近；FFN 输出 RMS 从 0.006 涨到 0.17～0.58，说明 FFN 在训练中开始「发声」，对残差流的贡献从几乎为 0 变成了可观的量级（第 4 章讲残差缩放时会再看这个数）。
+
+### 7.3 在 8 卡 H20 上跑 MiniMind 官方脚本时：激活 / FFN 相关的具体做法
+
+【需要 GPU，本次未运行】下面是思路和代码片段，具体参数名以 MiniMind 官方仓库当前版本为准。
+
+**（1）想对比激活函数 / FFN 宽度时，只改 config，不改别的。**
+
+```python
+# 【需要 GPU，本次未运行】在训练脚本构造 MiniMindConfig 的地方
+lm_config = MiniMindConfig(hidden_size=768, num_hidden_layers=8,
+                           hidden_act="silu",          # 'silu' | 'gelu' | 'relu'（mm_lite / 官方 ACT2FN 里有的才能用）
+                           intermediate_size=2048)     # 不传就是 ceil(768π/64)·64 = 2432；传 2048 就是严格的 8/3·d
+```
+
+注意 MiniMind 的 `FeedForward` **永远是门控结构**：`hidden_act='relu'` 得到的是 ReGLU、`'gelu'` 是 GEGLU，不是两矩阵 FFN。要做「同参数量」对比，记得按 5.4 节重新算 `intermediate_size`。对比时固定数据顺序和随机种子、只比较**同样 token 数**下的验证 loss，差距小于种子间波动（本章 5.6 节的做法：至少 2 个种子）就不要下结论。
+
+**（2）训练中每隔几百步打印 7.2 节的监控表**（只在 rank 0、只用一个固定的小 batch，开销可以忽略）。重点看：
+- `max|h|` 某几层突然比别的层大一个数量级，并且持续上涨 → 结合 loss 曲线看是否是 spike 前兆（第 8、9 章）；bf16 的动态范围和 fp32 一样大，一般不会溢出，fp16 训练则要特别小心（上限 65504）。
+- 「从不打开」比例很高（对 SiLU 门来说很少见，对 ReLU / ReGLU 是 dead neuron）→ 检查学习率和 warmup（第 5 章）。
+
+**（3）显存：SwiGLU 的激活比两矩阵 FFN 多存一份。** 反向传播需要 $g$、$u$（以及 $\mathrm{SiLU}(g)$ 或可以重算）都留着，每个 token 至少 $2d_{ff}$ 个数；两矩阵 FFN 只要 $xW_1$ 一份 $d_{ff}$。长序列、大 batch 时 FFN 激活是显存大户，解决办法是激活检查点（见 `distributed-inference-tutorial/01_显存估算_混合精度_梯度累积与检查点.ipynb`）或者融合 kernel（把 SiLU 和乘法融进一个 kernel，前向不存中间量、反向重算；社区有现成实现，未核对具体库名就不写了）。
+
+**（4）不要在微调阶段换激活函数。** 预训练权重是和某个激活函数一起学出来的，SFT / LoRA 阶段把 SiLU 换成 GELU 等于换了一个模型。
+
+---
+## 8 练习
+
+### 练习 1：Llama 风格的 hidden 尺寸
+
+写 `swiglu_hidden(d, multiple_of)`：先算 $\lfloor\frac23\cdot4d\rfloor$，再**向上**对齐到 `multiple_of` 的倍数。测试会检查 Llama-7B（4096, 256 → 11008）等几个例子。
+
+##CODE
+def swiglu_hidden(d, multiple_of):
+    # TODO: int(2 * 4 * d / 3)，再向上取整到 multiple_of 的倍数
+    raise NotImplementedError
+
+def _test_hidden():
+    assert swiglu_hidden(4096, 256) == 11008, f"Llama-7B 应该是 11008，得到 {swiglu_hidden(4096, 256)}"
+    assert swiglu_hidden(768, 1) == 2048
+    assert swiglu_hidden(768, 256) == 2048
+    assert swiglu_hidden(5120, 256) == 13824
+    assert swiglu_hidden(100, 64) == 320
+exercise("Llama 风格 SwiGLU hidden 尺寸", _test_hidden)
+
+##MD
+### 练习 2：GEGLU FFN，并让它和 4d 的 GELU-FFN 参数量相同
+
+写一个 `GEGLUFFN(d)`：结构和 `SwiGLUFFN` 一样，但门用 **GELU**（精确式），`d_ff` 取 $\frac83 d$（$d$ 是 3 的倍数）。测试会检查：(a) 输出和用同样权重手算的 $(\mathrm{GELU}(xW)\odot xV)W_2$ 一致；(b) 参数量等于 `FFN2(d, 4d, F.gelu)`；(c) 三个子模块的名字是 `gate_proj / up_proj / down_proj`。
+
+##CODE
+class GEGLUFFN(nn.Module):
+    def __init__(self, d):
+        super().__init__()
+        # TODO: 三个无 bias 的 nn.Linear，d_ff = 8 * d // 3
+        raise NotImplementedError
+    def forward(self, x):
+        # TODO
+        raise NotImplementedError
+
+def _test_geglu():
+    torch.manual_seed(0)
+    d = 24; m = GEGLUFFN(d)
+    x = torch.randn(3, 5, d)
+    ref = (F.gelu(x @ m.gate_proj.weight.T) * (x @ m.up_proj.weight.T)) @ m.down_proj.weight.T
+    assert torch.allclose(m(x), ref, atol=1e-5), "输出和 (GELU(xW) ⊙ xV) W2 不一致"
+    n_geglu = sum(p.numel() for p in m.parameters()); n_ffn = sum(p.numel() for p in FFN2(d, 4 * d, F.gelu).parameters())
+    assert n_geglu == n_ffn, f"参数量 {n_geglu} ≠ 4d GELU-FFN 的 {n_ffn}"
+    assert all(b is None for b in [m.gate_proj.bias, m.up_proj.bias, m.down_proj.bias]), "不要 bias"
+exercise("GEGLU FFN（同参数量）", _test_geglu)
+
+##MD
+### 练习 3：dead 神经元计数器
+
+写 `dead_fraction(pre_acts)`：输入是一层的 pre-activation，形状 `[N, H]`（N 个样本、H 个神经元），返回「在全部 N 个样本上都 ≤ 0」的神经元比例（Python float）。再写 `relu_grad_is_zero(pre_acts)`：返回一个 `[H]` 的 bool 张量，标出哪些神经元经过 ReLU 后、对全部样本的导数都是 0。
+
+##CODE
+def dead_fraction(pre_acts):
+    # TODO
+    raise NotImplementedError
+
+def relu_grad_is_zero(pre_acts):
+    # TODO
+    raise NotImplementedError
+
+def _test_dead():
+    z = torch.tensor([[-1.0, 2.0, 0.0, -3.0], [-0.5, -1.0, 0.0, 1.0], [-2.0, 0.5, -1.0, -1.0]])
+    assert abs(dead_fraction(z) - 0.5) < 1e-9, f"应该是 0.5（第 0、2 列全 ≤ 0），得到 {dead_fraction(z)}"
+    assert relu_grad_is_zero(z).tolist() == [True, False, True, False]
+    zz = z.clone().requires_grad_(True); F.relu(zz).sum().backward()
+    assert torch.equal((zz.grad == 0).all(0), relu_grad_is_zero(z)), "和 autograd 的结果不一致（提示：PyTorch 在 0 点的 ReLU 导数是 0）"
+    m, _, _ = dead_runs[(1e-2, "ReLU")]
+    with torch.no_grad(): z2 = m[2](m[1](m[0](Xd)))
+    assert abs(dead_fraction(z2) - dead_fractions(m, Xd)[1]) < 1e-9, "和 3.2 节的统计不一致"
+exercise("dead 神经元计数器", _test_dead)
+
+##MD
+---
+## 本章要点
+
+1. **没有激活函数，多层线性 = 一层线性**（$W_2W_1$ 合并）；ReLU 网络是分段线性函数，每个神经元贡献一条「折痕」，平滑激活给出光滑边界。
+2. **sigmoid**：导数最大 0.25、两端饱和 → 深层梯度消失；输出全为正 → 同一神经元的权重梯度同号、走之字形。**tanh** 以 0 为中心但仍然饱和。它们今天主要当**门**用（LSTM、GLU、MoE 路由、二分类）。
+3. **ReLU** 正半轴不饱和、计算便宜，但负半轴梯度为 0：**大学习率或负偏置**会让神经元对所有输入都不激活、永久死亡（本章实验里 lr 从 1e-3 加到 1e-2，第 2 层死亡比例从约 1% 跳到 90% 以上）。解法：降 lr / warmup、He 初始化、Norm、换 Leaky / GELU / SiLU。
+4. **GELU = $z\Phi(z)$**，tanh 近似误差 ~$10^{-4}$；**SiLU = Swish₁ = $z\sigma(z)$**，最小值 −0.278、导数可以超过 1。两者都光滑、非单调，小输入附近含 $z^2$ 项。
+5. **SwiGLU FFN = $(\mathrm{SiLU}(xW_g)\odot xW_u)W_d$**：一路当门、一路当值，三个矩阵；**$d_{ff}=\frac83d$ 让参数量等于 $4d$ 的两矩阵 FFN（$8d^2$）**。Llama-7B 的 11008 是 $\frac23\cdot4\cdot4096$ 向上对齐到 256；MiniMind 取 $\lceil\pi d/64\rceil\cdot64$（768→2432）；Qwen2.5-7B 的 $d_{ff}/d\approx5.3$。
+6. 门控本质上是**乘法交互**：在纯二次型目标上，同参数量的 SwiGLU 比 ReLU-FFN 误差低一到两个数量级；但在语言模型上收益温和（Shazeer 表 1 约 0.04 log-ppl），小规模实验要多跑种子再下结论。
+7. **激活函数决定初始化 gain**：$g=1/\sqrt{\mathbb E[f(z)^2]}$，ReLU 给出 $\sqrt2$（He 初始化）。不修正 gain 的 30 层 ReLU 网络，信号缩小到 $10^{-5}$ 量级；GELU / SiLU 不是齐次函数，按这个公式修正后深层仍会漂移（本章 30 层实验里一路变大），所以离不开 Norm。
+8. SwiGLU 的乘积让 `down_proj` 输入更重尾（峰度明显高于 ReLU-FFN），这是量化时要特别关照的地方；训练中监控每层 FFN 的 `max|h|` 和门关闭比例。
+
+---
+## 面试题（附参考答案）
+
+**Q1：为什么神经网络需要激活函数？**
+<details><summary>参考答案</summary>
+
+没有激活函数时，多层线性变换可以用矩阵结合律合并成一层：$W_2(W_1x+b_1)+b_2=(W_2W_1)x+(W_2b_1+b_2)$，表达能力等于线性模型，分类边界只能是超平面。加入非线性激活后网络才具有万能逼近能力；ReLU 网络是分段线性函数，层数越深可以切出的线性区域越多。
+</details>
+
+**Q2：sigmoid 作为隐藏层激活有哪些问题？tanh 解决了哪些？**
+<details><summary>参考答案</summary>
+
+(1) 饱和：导数 $\sigma(1-\sigma)\le0.25$，$|z|$ 大时趋近 0，反向传播每层乘一次，深层网络梯度消失；(2) 输出恒正、不以 0 为中心：下一层同一神经元的权重梯度都等于同一个 $\delta$ 乘正数，符号相同，单样本更新只能走之字形；(3) 需要算 exp。tanh 输出以 0 为中心、导数峰值为 1，解决了 (2)、缓解了 (1)，但仍然饱和。
+</details>
+
+**Q3：什么是 dead ReLU？怎么发现、怎么解决？**
+<details><summary>参考答案</summary>
+
+某个 ReLU 神经元的 pre-activation 对所有输入都 ≤ 0，输出恒 0，导数恒 0，入边权重和偏置再也收不到梯度。成因：学习率过大（一次更新把偏置推得很负）、偏置初始化偏负、输入分布偏移。发现：hook 统计每层「整批数据上从不激活」的神经元比例。解决：降 lr、加 warmup、He 初始化且偏置为 0、加 Norm、梯度裁剪、换 Leaky ReLU / ELU / GELU / SiLU。
+</details>
+
+**Q4：ReLU 和 GELU 有什么区别？为什么 Transformer 喜欢 GELU / SiLU？**
+<details><summary>参考答案</summary>
+
+ReLU 是硬门（$z>0$ 全放行），在 0 点不可导、负半轴梯度为 0；GELU $=z\Phi(z)$ 是按正态 CDF 概率放行的软门，处处光滑、非单调（最小值约 −0.17），负半轴有小的非零梯度，小输入附近有 $z^2/\sqrt{2\pi}$ 的二次项。光滑性让优化更稳定、不易出现 dead neuron，经验上在 Transformer 上效果更好（Shazeer 2020 表 1 中 GELU-FFN 也略好于 ReLU-FFN）。代价是计算稍贵，可用 tanh 近似（GPT-2）。
+</details>
+
+**Q5：写出 GELU 的 tanh 近似。SiLU 和 Swish 是什么关系？**
+<details><summary>参考答案</summary>
+
+$\mathrm{GELU}(z)\approx0.5z(1+\tanh[\sqrt{2/\pi}(z+0.044715z^3)])$，另一个更粗的近似是 $z\sigma(1.702z)$。Swish $=z\sigma(\beta z)$（Ramachandran et al. 2017），$\beta=1$ 时就是 SiLU $=z\sigma(z)$（GELU 论文和 Elfwing et al. 2017 都提出过）。$\beta\to\infty$ 逼近 ReLU，$\beta=0$ 退化为 $z/2$。
+</details>
+
+**Q6：写出 SwiGLU FFN。为什么它有 3 个矩阵？**
+<details><summary>参考答案</summary>
+
+$\mathrm{FFN}(x)=W_{down}\big(\mathrm{SiLU}(W_{gate}x)\odot W_{up}x\big)$，代码 `down_proj(silu(gate_proj(x)) * up_proj(x))`。GLU 结构需要两条独立的线性分支：一条过激活当「门」，一条不过激活当「值」，逐元素相乘后再用第三个矩阵投影回 $d$。门控引入了乘法交互（两个线性函数的乘积），单个神经元就能表示二次项。
+</details>
+
+**Q7：SwiGLU 的 hidden 为什么取 $\frac83 d$？Llama-7B 的 11008 怎么来的？**
+<details><summary>参考答案</summary>
+
+原版 FFN 两个矩阵、$d_{ff}=4d$，参数 $8d^2$；SwiGLU 三个矩阵，为了参数量和 FLOPs 相同，$3d\,d_{ff}=8d^2\Rightarrow d_{ff}=\frac83 d=\frac23\cdot4d$（Shazeer 2020 §2；Llama 论文 §2）。Llama-7B：$\frac23\cdot4\cdot4096=10922.67$，向上对齐到 256 的倍数得 $43\times256=11008$。注意这只是一种约定：MiniMind 取 $\approx\pi d$（768→2432），Qwen2.5-7B 是 3584→18944（约 5.3 倍）。
+</details>
+
+**Q8：GLU 变体里 GEGLU 和 SwiGLU 哪个好？差距有多大？**
+<details><summary>参考答案</summary>
+
+Shazeer 2020 表 1（T5，同参数量）：65k 步 log-ppl GEGLU 1.942、SwiGLU 1.944、ReLU 基线 1.997；524k 步 GEGLU 1.633、SwiGLU 1.636、基线 1.677。两者几乎一样，都比基线好约 0.04。作者自己说解释不了为什么有效（「divine benevolence」）。工业界选 SwiGLU 更多是沿用 PaLM / Llama 的选择，SiLU 比精确 GELU 便宜一点。
+</details>
+
+**Q9：激活函数和初始化有什么关系？He 初始化的 $\sqrt2$ 从哪来？**
+<details><summary>参考答案</summary>
+
+权重方差 $g^2/\text{fan\_in}$ 时，下一层 pre-activation 方差 ≈ $g^2\,\mathbb E[f(z)^2]$。要逐层保持方差，需要 $g=1/\sqrt{\mathbb E[f(z)^2]}$。对 ReLU，$z\sim\mathcal N(0,1)$ 时 $\mathbb E[\mathrm{ReLU}(z)^2]=\frac12$，所以 $g=\sqrt2$。换激活函数要换 gain，否则深层网络信号指数级消失或爆炸（30 层 ReLU + LeCun 初始化，RMS 缩小到 $2^{-15}$ 量级）。
+</details>
+
+**Q10：SwiGLU 相比两矩阵 FFN，训练时显存和量化上有什么代价？**
+<details><summary>参考答案</summary>
+
+显存：反向需要保存 $g$ 和 $u$ 两份 $d_{ff}$ 维中间量（两矩阵 FFN 只需一份），长序列时 FFN 激活是显存大户，常用激活检查点或融合 kernel（前向不存中间量、反向重算）。量化：$\mathrm{SiLU}(g)\odot u$ 是乘积，分布更重尾（峰度高），`down_proj` 的输入激活动态范围大，per-tensor 激活量化误差大，需要 per-token、SmoothQuant 之类的方法。
+</details>
+
+**Q11：MiniMind 里把 `hidden_act` 改成 `'relu'`，得到的是两矩阵 ReLU-FFN 吗？**
+<details><summary>参考答案</summary>
+
+不是。MiniMind 的 `FeedForward` 固定是 `down_proj(act_fn(gate_proj(x)) * up_proj(x))`，改 `hidden_act` 只改门的激活函数：`'relu'` 得到 ReGLU、`'gelu'` 得到 GEGLU，仍然是 3 个矩阵。要做两矩阵 FFN 的对比必须替换模块本身（本章 5.6 节的做法），并按参数量重新算 `intermediate_size`。
+</details>
+
+**Q12：SiLU 的导数最大值是多少？这意味着什么？**
+<details><summary>参考答案</summary>
+
+$\mathrm{SiLU}'(z)=\sigma(z)(1+z(1-\sigma(z)))$，最大值约 1.1（在 $z\approx2.4$），大于 1；负半轴还有一段导数为负（非单调）。所以 SiLU 不像 sigmoid / tanh 那样只会衰减梯度，在正半轴附近甚至略微放大；配合 Norm 和残差，深层 Transformer 里不会因此爆炸，但也说明「激活函数导数 ≤ 1」不是必要条件。
+</details>
+
+---
+## 延伸阅读
+
+- Hendrycks & Gimpel, *Gaussian Error Linear Units (GELUs)*, arXiv [1606.08415](https://arxiv.org/abs/1606.08415)：GELU 定义、tanh 和 sigmoid 近似（§2），SiLU 的提出与比较（§2、§4）。
+- Elfwing, Uchibe & Doya, *Sigmoid-Weighted Linear Units for Neural Network Function Approximation in Reinforcement Learning*, arXiv [1702.03118](https://arxiv.org/abs/1702.03118)。
+- Ramachandran, Zoph & Le, *Searching for Activation Functions*, arXiv [1710.05941](https://arxiv.org/abs/1710.05941)：Swish $z\sigma(\beta z)$，$\beta=1$ 等价于 SiLU（§4）。
+- Shazeer, *GLU Variants Improve Transformer*, arXiv [2002.05202](https://arxiv.org/abs/2002.05202)：式 (6) 的 GLU 变体、$d_{ff}$ 缩小到 2/3（§2）、表 1 结果。
+- Touvron et al., *LLaMA: Open and Efficient Foundation Language Models*, arXiv [2302.13971](https://arxiv.org/abs/2302.13971)：§2 Pre-norm、SwiGLU（$\frac23 4d$）、RoPE。
+- Dauphin et al., *Language Modeling with Gated Convolutional Networks*（GLU 的出处）, arXiv [1612.08083](https://arxiv.org/abs/1612.08083)（未逐节核对，只引用它提出了 GLU）。
+- Clevert, Unterthiner & Hochreiter, *Fast and Accurate Deep Network Learning by Exponential Linear Units (ELUs)*, arXiv [1511.07289](https://arxiv.org/abs/1511.07289)（未逐节核对）。
+- Montúfar et al., *On the Number of Linear Regions of Deep Neural Networks*, NeurIPS 2014, arXiv [1402.1869](https://arxiv.org/abs/1402.1869)（未逐节核对，只引用其「线性区域数随深度指数增长」的主结论）。
+- LeCun, Bottou, Orr & Müller, *Efficient BackProp*（1998，Neural Networks: Tricks of the Trade）：输入 / 激活零均值的论证（凭记忆引用）。
+- 本套教程第 4 章（初始化 / 残差缩放 / Dropout）、第 9 章（NaN / 梯度爆炸 / 混合精度）；`distributed-inference-tutorial` 第 7 章 7.3 节（离群值）。
+
+##CODE
+print(f"整本 notebook 运行时间：{time.time() - T0:.0f} 秒")

@@ -1,0 +1,1121 @@
+##MD
+# 第 07 章：微调与 RL 调参：SFT、LoRA、DPO、GRPO 的每个旋钮
+
+> 「基础件、调参与 Debug」教程的第二段第 2 章，放在 MiniMind 训练流程（预训练 → SFT → LoRA → DPO → GRPO）之后。算法本身在 minimind-tutorial 第 3～6 章讲过，这里**不再推导**，只回答三个问题：**每个旋钮管什么、怎么调、调坏了长什么样**。
+
+**本章目标**
+
+1. 说清楚 SFT 的几个关键设置：学习率量级（全参 vs LoRA）、epoch 数与过拟合、灾难性遗忘、loss mask、padding vs packing、`max_seq_len` 截断、chat template 一致性，以及每一项「坏了」时你会看到什么。
+2. 理解 LoRA 的 $r$、$\alpha$ 和缩放 $\alpha/r$ vs $\alpha/\sqrt r$（rsLoRA）到底在缩放什么；用一张 **r × 缩放规则热力图** 看清楚它们在玩具任务上怎么相互作用。
+3. 学会读 DPO 训练日志：β 的含义、chosen/rejected 隐式奖励、margin、reward accuracy，以及「chosen 的 log 概率也在掉」这个现象。
+4. 弄懂 GRPO 的旋钮：组大小 G、温度、KL 系数、学习率；会用「零方差组比例」诊断「为什么 RL 不涨」，并在真实 SFT 模型上测出温度和零方差比例之间的 U 形关系。
+5. 拿到一张「症状 → 原因 → 先调哪个旋钮」的速查表，以及在 8 卡 H20 上第一次跑 MiniMind 官方后训练脚本时的起手设置。
+
+**前置知识**：minimind-tutorial 第 3 章 SFT（`SFTDataset`、只对 assistant 算 loss）、第 4 章 LoRA、第 5 章 DPO（β 的推导、隐式奖励）、第 6 章 PPO/GRPO（组内归一化、k3 KL、CISPO）；agent-posttraining-tutorial 第 3 章（真实的 GRPO 调参记录）和第 5 章（常见坑清单）。本套教程第 05 章（优化器与学习率调度）、第 06 章（调参方法论）。
+
+| 节 | 内容 | 主要的图 / 实验 |
+|---|---|---|
+| 0 | 准备：模型、分词器、几个加速小工具 | 和 minimind-tutorial 的正确率逐位对上 |
+| 1 | SFT 的旋钮 | epoch 曲线（过拟合 + 遗忘）、padding/packing、截断、模板错配 |
+| 2 | LoRA 的旋钮；**动画：旋钮面板** | 第一步更新量 vs r；**r × 缩放规则热力图**；target modules |
+| 3 | DPO 的旋钮 | β = 0.05 / 0.1 / 0.5 的 margin、chosen/rejected logp 曲线 |
+| 4 | GRPO / PPO 的旋钮 | 零方差组比例 vs G、p；**温度的 U 形**；G 与学习率的小规模真实 GRPO |
+| 5 | 速查表：症状 → 原因 → 旋钮 | |
+| 6 | 在 8 卡 H20 上跑 MiniMind 官方脚本【需要 GPU，本次未运行】 | |
+| 7 | 练习 | 3 个 `exercise()` |
+| 8 | 本章要点、面试题、延伸阅读 | |
+
+**符号约定**
+
+```text
+B          每步 prompt 数（DPO 里是偏好对数）       G          GRPO 每个 prompt 采样的回答数（组大小）
+r, α       LoRA 的秩和 lora_alpha                   s          LoRA 缩放系数：α/r（LoRA 原文）或 α/√r（rsLoRA）
+β          DPO：sigmoid 的「温度」/ KL 强度；GRPO：loss 里 KL 项的系数
+π_θ, π_ref 当前策略 / 冻结的参考模型（通常是 SFT 模型）
+logπ(y|x)  整条回答的 log 概率 = 回答部分每个 token 的 log 概率之和
+p          某道题上单次采样答对的概率（RL 里决定这道题有没有梯度）
+```
+
+##CODE
+import sys, os; sys.path.insert(0, ".")
+import math, time, random, re, json, types, copy
+import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
+import matplotlib.pyplot as plt
+from tc_utils import setup_plot, check, exercise, show_anim
+setup_plot()
+torch.set_num_threads(1)                  # 这台机器 4 核，同时有 9 个作者在跑：只用 1 个线程
+torch.manual_seed(0); np.random.seed(0); random.seed(0)
+T0 = time.time()                          # 记录整本 notebook 的运行时间
+print("torch", torch.__version__)
+
+##MD
+---
+## 0 准备：模型、分词器和几个加速小工具
+
+### 0.1 分词器：本机没有 `tokenizers` 库时的纯 Python 替身
+
+`mm_lite.MiniTokenizer` 内部用 HuggingFace `tokenizers` 读 `tokenizer.json`。这台机器没有装这个库（也不允许装），所以下面用 60 行纯 Python 实现**同一个** ByteLevel BPE：先按特殊 token 切开，再用 GPT-2 的预分词正则切词，每个词的 UTF-8 字节映射成可见字符后按 `merges` 的优先级反复合并。装了 `tokenizers` 的环境会直接用官方库，这段代码不生效。
+
+怎么确认它和官方分词器一致？两个检查：
+1. `<|im_start|>assistant\n` 和 `<|im_end|>\n` 的 id 必须和 minimind-tutorial 第 3 章打印的 `[1, 1388, 570, 811, 234]`、`[2, 234]` 一样；
+2. 用它评测玩具 checkpoint，SFT / DPO / GRPO 模型的严格正确率必须和第 3、5、6 章打印的 **66% / 84% / 92%** 一样。分错一个 token，这几个数就对不上。
+
+##CODE
+class PyBPE:
+    """纯 Python 的 ByteLevel BPE，只实现 mm_lite.MiniTokenizer 用到的 5 个方法（接口模仿 tokenizers.Tokenizer）。"""
+    class _Enc:
+        def __init__(s, ids): s.ids = ids
+    def __init__(self, path):
+        t = json.load(open(path, encoding="utf-8"))
+        self.vocab = t["model"]["vocab"]; self.inv = {v: k for k, v in self.vocab.items()}
+        self.ranks = {tuple(m if isinstance(m, list) else m.split(" ")): i for i, m in enumerate(t["model"]["merges"])}
+        self.special = {a["content"]: a["id"] for a in t["added_tokens"]}          # <|im_start|>、<think> 等 36 个
+        for k, v in self.special.items(): self.inv[v] = k
+        self.sp_re = re.compile("(" + "|".join(re.escape(s) for s in sorted(self.special, key=len, reverse=True)) + ")")
+        # GPT-2 预分词正则；\p{L} 用 [^\W\d_] 近似，\p{N} 用 \d 近似（标准库 re 不支持 \p）
+        self.pat = re.compile(r"""'s|'t|'re|'ve|'m|'ll|'d| ?[^\W\d_]+| ?\d+| ?[^\s\w]+|\s+(?!\S)|\s+|_+""")
+        bs = list(range(ord("!"), ord("~") + 1)) + list(range(ord("¡"), ord("¬") + 1)) + list(range(ord("®"), ord("ÿ") + 1))
+        cs, n = bs[:], 0
+        for b in range(256):                                                     # 字节 → 可见字符（GPT-2 的 bytes_to_unicode）
+            if b not in bs: bs.append(b); cs.append(256 + n); n += 1
+        self.b2u = {b: chr(c) for b, c in zip(bs, cs)}; self.u2b = {v: k for k, v in self.b2u.items()}
+        self.cache = {}
+    def _bpe(self, word):
+        if word in self.cache: return self.cache[word]
+        parts = list(word)
+        while len(parts) > 1:                                                    # 每轮合并优先级最高（rank 最小）的相邻对
+            rank, i = min((self.ranks.get((parts[i], parts[i + 1]), 1e18), i) for i in range(len(parts) - 1))
+            if rank == 1e18: break
+            parts = parts[:i] + [parts[i] + parts[i + 1]] + parts[i + 2:]
+        self.cache[word] = ids = [self.vocab[p] for p in parts]
+        return ids
+    def encode(self, text, add_special_tokens=False):
+        ids = []
+        for chunk in self.sp_re.split(text):
+            if not chunk: continue
+            if chunk in self.special: ids.append(self.special[chunk]); continue
+            for w in self.pat.findall(chunk):
+                ids += self._bpe("".join(self.b2u[b] for b in w.encode("utf-8")))
+        return self._Enc(ids)
+    def decode(self, ids, skip_special_tokens=False):
+        out, buf, sp = [], [], set(self.special.values())
+        for i in map(int, ids):
+            if i in sp:
+                if buf: out.append(bytes(buf).decode("utf-8", "replace")); buf = []
+                if not skip_special_tokens: out.append(self.inv[i])
+            else: buf += [self.u2b[c] for c in self.inv[i]]
+        if buf: out.append(bytes(buf).decode("utf-8", "replace"))
+        return "".join(out)
+    def token_to_id(self, s): return self.special.get(s, self.vocab.get(s))
+    def id_to_token(self, i): return self.inv[int(i)]
+    def get_vocab_size(self): return len(self.inv)
+
+try:
+    import tokenizers                                                            # 装了官方库就用官方库
+except ImportError:
+    sys.modules["tokenizers"] = types.SimpleNamespace(Tokenizer=types.SimpleNamespace(from_file=PyBPE))
+import mm_lite as M
+from mm_lite import MiniTokenizer, load_toy, read_jsonl, get_lr
+import io, contextlib
+def load(stage):
+    """load_toy 的静音版：不打印「已加载 ...」（后面要加载几十次）。"""
+    with contextlib.redirect_stdout(io.StringIO()): return load_toy(stage)
+tok = MiniTokenizer()
+BOS = tok(f"{tok.bos_token}assistant\n").input_ids; EOS = tok(f"{tok.eos_token}\n").input_ids
+print("bos_id =", BOS, " eos_id =", EOS)
+check("<|im_start|>assistant\\n 的 id", torch.tensor(BOS), torch.tensor([1, 1388, 570, 811, 234]))
+check("<|im_end|>\\n 的 id", torch.tensor(EOS), torch.tensor([2, 234]))
+DATA = os.path.join(M.HERE, "toy_data")
+SFT_ROWS = read_jsonl(os.path.join(DATA, "sft_toy.jsonl")); SUB_ROWS = read_jsonl(os.path.join(DATA, "lora_sub_toy.jsonl"))
+DPO_ROWS = read_jsonl(os.path.join(DATA, "dpo_toy.jsonl")); PRE_ROWS = read_jsonl(os.path.join(DATA, "pretrain_toy.jsonl"))
+print(f"SFT {len(SFT_ROWS)} 条，减法 {len(SUB_ROWS)} 条，DPO {len(DPO_ROWS)} 对，预训练文本 {len(PRE_ROWS)} 条")
+
+##MD
+### 0.2 三个加速小工具（都和官方实现逐位对上）
+
+CPU 上要跑十几组训练，必须省算力。三个改动都**不改变数值**：
+
+1. **`lm_loss`：只在要算 loss 的位置算 logits。** 玩具模型 hidden 128、词表 6400，`lm_head` 的计算量和 4 层 Transformer 主干差不多。SFT 里只有 assistant 那几个 token 参与 loss，先取出这些位置的隐藏向量再过 `lm_head`，结果和 `model(x, labels=y).loss` 完全一样。（真实框架里 Liger Kernel 的 fused linear cross-entropy、MiniMind 的 `logits_to_keep` 都是同一类省法。）
+2. **`fast_acc`：批量贪心评测。** `mm_lite.eval_acc` 一题一题地生成；玩具题的 prompt 等长，可以 100 题一个 batch 一起生成，结果必须和 `eval_acc` 一样。
+3. **`seq_logp`：DPO / GRPO 用的整条回答 log 概率**，同样只在 mask 位置算 `lm_head`。
+
+数据处理照抄 minimind-tutorial 第 3 章的 `SFTDataset.generate_labels`（只对 assistant 段落算 loss），以及官方的增强：80% 的样本去掉空思考块 `<think>\n\n</think>\n\n`。（官方还以 20% 的概率随机加 system prompt，这里为了省 token 去掉了。）
+
+##CODE
+def gen_labels(ids, max_len):
+    """与官方 SFTDataset.generate_labels 相同：assistant 段（含 <|im_end|>\\n）的 label = token，其余 -100。"""
+    labels = [-100] * len(ids); i = 0
+    while i < len(ids):
+        if ids[i:i + len(BOS)] == BOS:
+            s = e = i + len(BOS)
+            while e < len(ids) and ids[e:e + len(EOS)] != EOS: e += 1
+            for j in range(s, min(e + len(EOS), max_len)): labels[j] = ids[j]
+            i = e + len(EOS) if e < len(ids) else len(ids)
+        else: i += 1
+    return labels
+
+def encode_conv(conv, max_len, rng):
+    p = tok.apply_chat_template(conv)
+    if rng.random() > 0.2: p = p.replace("<think>\n\n</think>\n\n", "")       # 官方 post_processing_chat：80% 去掉空思考块
+    ids = tok(p).input_ids[:max_len]; ids = ids + [tok.pad_token_id] * (max_len - len(ids))   # 右侧 padding 到 max_len
+    return ids, gen_labels(ids, max_len)
+
+def batches(rows, bs, max_len, rng):
+    """一个 epoch：打乱后按 bs 切，drop_last。"""
+    idx = list(range(len(rows))); rng.shuffle(idx)
+    for k in range(0, len(idx) - bs + 1, bs):
+        enc = [encode_conv(rows[i]["conversations"], max_len, rng) for i in idx[k:k + bs]]
+        yield torch.tensor([e[0] for e in enc]), torch.tensor([e[1] for e in enc])
+
+def lm_loss(model, x, y):
+    """= model(x, labels=y).loss，但只在 label != -100 的位置过 lm_head。"""
+    h = model.model(x)[0][:, :-1]; ys = y[:, 1:]; m = ys != -100            # 位置 t 的隐藏向量预测 t+1
+    return F.cross_entropy(model.lm_head(h[m]), ys[m])
+
+def seq_logp(model, x, y, mask):
+    """每条序列在 mask=1 位置的 log π(y_t) 之和（x、y 已错开一位）。DPO / GRPO 用。"""
+    h = model.model(x)[0]; sel = mask.bool()
+    lp = F.log_softmax(model.lm_head(h[sel]).float(), -1).gather(1, y[sel].unsqueeze(1)).squeeze(1)
+    return torch.zeros(x.shape[0]).index_add(0, sel.nonzero()[:, 0], lp)
+
+@torch.no_grad()
+def fast_acc(model, op="+", template="{a}{op}{b}等于多少？", pairs=None, gen_prompt=None):
+    """批量贪心解码的严格正确率（输出必须恰好是 "a+b=c"）。gen_prompt 可以换成别的 prompt 渲染方式（1.6 节用）。"""
+    pairs = pairs if pairs is not None else [(a, b) for a in range(10) for b in range(10) if op == "+" or b <= a]
+    render = gen_prompt or (lambda q: tok.apply_chat_template([{"role": "user", "content": q}], add_generation_prompt=True))
+    ids = torch.tensor([tok(render(template.format(a=a, b=b, op=op))).input_ids for a, b in pairs])
+    was = model.training; model.eval()
+    out = model.generate(ids, attention_mask=torch.ones_like(ids), max_new_tokens=10, do_sample=False)[:, ids.shape[1]:]
+    if was: model.train()
+    ok = 0
+    for (a, b), o in zip(pairs, out.tolist()):
+        o = o[:o.index(tok.eos_token_id)] if tok.eos_token_id in o else o
+        ok += tok.decode(o, skip_special_tokens=True).strip() == f"{a}{op}{b}={a + b if op == '+' else a - b}"
+    return ok / len(pairs)
+
+sft_model = load("full_sft")
+x, y = next(batches(SFT_ROWS, 8, 40, random.Random(0)))
+check("lm_loss = model(x, labels=y).loss", lm_loss(sft_model, x, y), sft_model(x, labels=y).loss)
+lab_mask = (torch.cat([y[:, 1:], torch.full((8, 1), -100)], 1) != -100).long()   # seq_logp 的 x/y 约定：y[t] = x[t+1]
+ref_lp = (F.log_softmax(sft_model(x).logits, -1)[:, :-1].gather(2, x[:, 1:].unsqueeze(2)).squeeze(2) * lab_mask[:, :-1]).sum(1)
+check("seq_logp = 逐 token log_softmax 求和", seq_logp(sft_model, x[:, :-1], x[:, 1:], lab_mask[:, :-1]), ref_lp)
+t = time.time(); a_fast = fast_acc(sft_model); t_fast = time.time() - t
+t = time.time(); a_slow = M.eval_acc(sft_model, tok, "+"); t_slow = time.time() - t
+check("fast_acc = mm_lite.eval_acc", torch.tensor(a_fast), torch.tensor(a_slow))
+print(f"批量评测 {t_fast:.2f}s vs 逐题评测 {t_slow:.2f}s")
+for stage, ch in [("full_sft", "第3章"), ("dpo", "第5章"), ("grpo", "第6章")]:
+    print(f"   {stage:9s} 加法严格正确率 {fast_acc(load(stage)):.0%}   （minimind-tutorial {ch}的数）")
+
+##MD
+三个数和 minimind-tutorial 打印的 66% / 84% / 92% 一致，说明分词器、模型和评测都对上了。后面所有实验都从这些玩具 checkpoint 出发。
+
+---
+## 1 SFT 的旋钮
+
+### 1.1 学习率：先定量级，再谈细调
+
+后训练的学习率是**按阶段、按是否 LoRA** 分档的，比预训练小得多。下表是 MiniMind 官方脚本的默认值（数字取自 minimind-tutorial 第 3～6 章，它们是照官方仓库 commit 96de8920 的 argparse 抄的）：
+
+| 阶段 | 官方脚本 | 默认学习率 | 其它关键默认值 |
+|---|---|---|---|
+| 预训练 | `train_pretrain.py` | 5e-4 | batch 32 × 累积 8，`max_seq_len` 340 |
+| 全参 SFT | `train_full_sft.py` | **1e-5** | batch 16，`max_seq_len` 768 |
+| LoRA | `train_lora.py` | **1e-4** | rank 16，10 个 epoch |
+| DPO | `train_dpo.py` | **4e-8** | β = 0.15，batch 4，`max_seq_len` 1024 |
+| GRPO | `train_grpo.py` | **3e-7** | G = 6，β = 0.1，cispo，`max_gen_len` 1024 |
+
+两条规律：
+
+- **越往后越小**：SFT 比预训练小 50 倍，DPO / RL 再小 2～3 个数量级。后训练是在一个已经很好的点附近微调，步子大了就把预训练学到的东西冲掉（1.2 节会看到冲得有多快）。
+- **LoRA 比全参大约一个量级**：MiniMind 的 1e-4 vs 1e-5 正好差 10 倍。Thinking Machines 的博客《LoRA Without Regret》（Schulman 等，2025-09-29）在 SFT 和 RL 上系统扫过学习率，原话是「the optimal LR for LoRA is consistently 10x the one used for FullFT」。直觉：LoRA 的 $B$ 从 0 开始、$\Delta W=sBA$ 只在一个低维子空间里动，同样的学习率下对输出的影响比全参小得多。
+
+本章的玩具模型只有 1.7M 参数、从头训练，学习率要比真实模型大得多（SFT 用 1e-3），**数字不能照搬，只看相对关系**。
+
+**面试时怎么说**：「后训练学习率我先按阶段定量级：全参 SFT 1e-5 左右，LoRA 再乘 10，DPO 1e-7～1e-6，RL 1e-7～1e-6；然后在这个量级附近做 3 个点的小扫描，用验证集 loss 和下游评测一起选。」
+
+### 1.2 epoch 数：train loss 还在降，不代表模型还在变好
+
+**动机**：SFT 数据通常不大（几千到几十万条），一个 epoch 不够、多跑几个 epoch 是常态。但多跑会带来两个问题：
+- **过拟合**：训练集上的 loss 一直降，没见过的题上的 loss 先降后升；
+- **灾难性遗忘**：新任务学得越久，旧能力（预训练的语言能力、之前 SFT 学会的任务）丢得越多。
+
+**实验设计**：从 SFT 模型（会加法、不会减法）出发，在**减法**数据上做全参微调，把 55 道减法题分成 40 道训练、15 道留出（每题有两种问法，共 80 / 30 条）。一次跑 15 个 epoch（cosine 调度覆盖全部 15 个 epoch），每个 epoch 结束测：
+
+| 监控量 | 衡量什么 |
+|---|---|
+| 训练题 / 留出题的答案 loss | 过拟合（两条线张开） |
+| 训练题 / 留出题的严格正确率 | 记住了 vs 学会了 |
+| 加法正确率 | 旧任务遗忘 |
+| 预训练文本的 loss | 通用语言能力遗忘（真实训练里常用一小份预训练语料或通用 benchmark 来盯） |
+
+> 本来打算按提纲从预训练模型出发、在加法 SFT 数据上扫 1/3/10 个 epoch。先试过：玩具模型在 70 道题上训 10 个 epoch（130 步）严格正确率只到 26%，还在欠拟合，看不到过拟合；要看到过拟合得训几百步，CPU 预算不允许。所以改成「已经 SFT 过的模型学一个新任务」，它几十步就能学会格式，几百步就能记住训练题，过拟合和遗忘都能在 20 秒内看到。
+
+##CODE
+def ab_of(row):
+    a, b = re.findall(r"\d", row["conversations"][1]["content"])[:2]; return int(a), int(b)
+
+sub_pairs = sorted({ab_of(r) for r in SUB_ROWS}); random.Random(0).shuffle(sub_pairs)
+TR_P, HO_P = sorted(sub_pairs[:40]), sorted(sub_pairs[40:])
+tr_rows = [r for r in SUB_ROWS if ab_of(r) in TR_P]; ho_rows = [r for r in SUB_ROWS if ab_of(r) in HO_P]
+
+def encode_fixed(rows, seed=1, max_len=36):
+    rng = random.Random(seed); xs, ys = zip(*[encode_conv(r["conversations"], max_len, rng) for r in rows])
+    return torch.tensor(xs), torch.tensor(ys)
+TRX, TRY = encode_fixed(tr_rows); HOX, HOY = encode_fixed(ho_rows)
+pre_ids = [tok(r["text"]).input_ids[:48] for r in PRE_ROWS[:96]]                   # 96 条预训练文本衡量「语言能力」遗忘
+Lp = max(map(len, pre_ids)); PX = torch.tensor([p + [0] * (Lp - len(p)) for p in pre_ids]); PY = PX.clone(); PY[PX == 0] = -100
+
+@torch.no_grad()
+def eval_loss(m, x, y): return lm_loss(m, x, y).item()
+
+def sft_epochs(epochs=15, lr=1e-3, bs=4, seed=0):
+    torch.manual_seed(seed); rng = random.Random(seed)
+    m = load("full_sft"); opt = torch.optim.AdamW(m.parameters(), lr=lr)
+    tot = epochs * (len(tr_rows) // bs); st = 0; ev = []
+    def evaluate(ep):
+        ev.append(dict(ep=ep, trl=eval_loss(m, TRX, TRY), hol=eval_loss(m, HOX, HOY), tr=fast_acc(m, "-", pairs=TR_P),
+                       ho=fast_acc(m, "-", pairs=HO_P), add=fast_acc(m, "+"), pre=eval_loss(m, PX, PY)))
+    evaluate(0)
+    for ep in range(1, epochs + 1):
+        for x, y in batches(tr_rows, bs, 36, rng):
+            st += 1
+            for g in opt.param_groups: g["lr"] = get_lr(st, tot, lr)                  # 官方 get_lr：cosine，从 lr 降到 0.1·lr
+            loss = lm_loss(m, x, y); loss.backward()
+            torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0); opt.step(); opt.zero_grad(set_to_none=True)
+        evaluate(ep)
+    return m, ev
+
+t = time.time()
+_, EV = sft_epochs()
+print(f"15 个 epoch × {len(tr_rows) // 4} 步/epoch，用时 {time.time() - t:.0f}s")
+print(" ep | 训练loss 留出loss | 训练题 留出题 | 加法  | 预训练文本loss")
+for e in EV:
+    print(f" {e['ep']:2d} |  {e['trl']:.3f}   {e['hol']:.3f}  |  {e['tr']:4.0%}  {e['ho']:4.0%}  | {e['add']:4.0%} | {e['pre']:.2f}")
+
+##CODE
+ep = [e["ep"] for e in EV]; best = min(EV[1:], key=lambda e: e["hol"])
+fig, ax = plt.subplots(1, 3, figsize=(15, 3.9))
+ax[0].plot(ep, [e["trl"] for e in EV], "o-", label="训练题（40 道）"); ax[0].plot(ep, [e["hol"] for e in EV], "s-", label="留出题（15 道）")
+ax[0].set_yscale("log"); ax[0].axvline(best["ep"], c="gray", ls="--", lw=1)
+ax[0].annotate(f"留出 loss 最低：第 {best['ep']} 个 epoch\n（{best['hol']:.3f}）", (best["ep"], best["hol"]), xytext=(best["ep"] - 8, best["hol"] * 3),
+               arrowprops=dict(arrowstyle="->", color="gray"), fontsize=9)
+ax[0].set_title("答案 token 的平均 loss（对数坐标）"); ax[0].set_xlabel("epoch"); ax[0].legend()
+ax[1].plot(ep, [e["tr"] for e in EV], "o-", label="训练题"); ax[1].plot(ep, [e["ho"] for e in EV], "s-", label="留出题")
+gap = EV[-1]["tr"] - EV[-1]["ho"]
+ax[1].annotate("", (ep[-1], EV[-1]["ho"]), (ep[-1], EV[-1]["tr"]), arrowprops=dict(arrowstyle="<->", color="C3"))
+ax[1].text(ep[-1] - 0.4, (EV[-1]["tr"] + EV[-1]["ho"]) / 2, f"泛化差距\n{gap:.0%}", ha="right", color="C3", fontsize=9)
+ax[1].set_ylim(-0.03, 1.05); ax[1].set_title("减法严格正确率：记住了 vs 学会了"); ax[1].set_xlabel("epoch"); ax[1].legend(loc="upper left")
+ax[2].plot(ep, [e["add"] for e in EV], "o-", c="C2", label="加法正确率（旧任务）"); ax[2].set_ylim(-0.03, 1.05); ax[2].set_xlabel("epoch")
+ax2 = ax[2].twinx(); ax2.plot(ep, [e["pre"] for e in EV], "^--", c="C4", label="预训练文本 loss（右轴）")
+ax[2].set_title("灾难性遗忘：旧任务和通用语言能力"); ax[2].legend(loc="center right", fontsize=8); ax2.legend(loc="lower right", fontsize=8)
+ax[2].annotate(f"第 1 个 epoch 后就从 {EV[0]['add']:.0%} 掉到 {EV[1]['add']:.0%}", (1, EV[1]["add"]), xytext=(3, 0.55), arrowprops=dict(arrowstyle="->"), fontsize=9)
+plt.tight_layout(); plt.show()
+
+##MD
+**读结果**：
+- 训练 loss 15 个 epoch 一路从 5.49 降到 0.175；留出 loss 在第 13 个 epoch 见底（0.272），之后回到 0.285。这就是「train loss 还在降，模型已经不再变好」。
+- 正确率更直观：最后训练题 98%、留出题 60%，差 38 个百分点；留出题最好的一次是第 13 个 epoch 的 73%。小数据上正确率抖得很厉害（训练题第 6、7 个 epoch 是 45% → 12%），所以挑 checkpoint 要看留出集的趋势，别只看某一次的数。
+- 遗忘来得比过拟合早得多：第 1 个 epoch 结束（20 步），加法就从 66% 掉到 0%，预训练文本 loss 从 4.47 升到 7.15，最后到 9.74，翻了一倍还多。玩具模型参数少，lr=1e-3 偏大，训练数据里又完全没有加法，所以遗忘被放大了；真实模型上会温和得多，但方向一样。
+- **怎么定 epoch**：留出集 loss 或指标见底就停，或者保存那一步的 checkpoint；想压住遗忘，就在新任务数据里混一部分旧任务和通用数据（replay），同时盯一条通用能力的曲线。
+
+##MD
+### 1.3 loss mask：SFT 出问题时的第一嫌疑
+
+SFT 只对 assistant 的回答算 loss（minimind-tutorial 第 3 章 3.2 节、3.4 节做过对照：整条序列都算 loss，同样 160 步正确率从 66% 掉到 0%）。mask 错了不会报错，loss 照样下降，只是模型学到了错的东西。所以**每次换数据、换模板、换框架，第一件事就是把 mask 打印出来看**：
+
+```python
+ids, labels = dataset[0]
+print(tok.decode([t for t, l in zip(ids, labels) if l != -100]))   # 只应该是回答 + <|im_end|>
+print("参与 loss 的 token 占比", (labels != -100).float().mean())
+```
+
+下面对本章用的减法数据做这个检查，顺带统计一下「参与 loss 的 token 占比」：这个数在真实数据里通常是 20%～60%，**接近 100%（mask 没生效）或接近 0（模板对不上、找不到 assistant 起始标记）都是 bug**。排查清单见第 10 章。
+
+##CODE
+ids, labels = encode_conv(SUB_ROWS[5]["conversations"], 36, random.Random(3))
+print("整条序列：", repr(tok.decode([t for t in ids if t != 0])))
+print("参与 loss：", repr(tok.decode([t for t, l in zip(ids, labels) if l != -100])))
+frac = [(torch.tensor(encode_conv(r["conversations"], 36, random.Random(i))[1]) != -100).sum().item() /
+        sum(t != 0 for t in encode_conv(r["conversations"], 36, random.Random(i))[0]) for i, r in enumerate(SUB_ROWS)]
+print(f"参与 loss 的 token 占非 pad token 的比例：平均 {np.mean(frac):.0%}（最小 {min(frac):.0%}，最大 {max(frac):.0%}）")
+
+##MD
+### 1.4 padding vs packing：省下来的算力和带进来的串扰
+
+把长短不一的样本凑成一个 batch，有三种做法：
+
+| 做法 | 怎么做 | 代价 |
+|---|---|---|
+| pad 到 `max_seq_len` | 每条右侧补 pad 到固定长度（MiniMind 官方 `SFTDataset` 就是这样） | 最简单，pad 浪费最多 |
+| pad 到 batch 内最长 | 动态 padding（HF `DataCollatorWithPadding`） | 浪费取决于 batch 内长度差 |
+| **packing** | 把多条样本首尾拼成一条 `max_seq_len` 的长序列 | 几乎没有 pad；但**必须**重置注意力（每条只看自己）和位置编码，否则样本之间串扰 |
+
+先算一下在 `sft_toy` 上三种做法的「有效 token 比例」，再用 SFT 模型直接看串扰有多大：同一条样本 B，单独算 vs 拼在样本 A 后面（不加文档级 mask），答案 token 的 loss 差多少。
+
+##CODE
+lens = np.array([len(tok(tok.apply_chat_template(r["conversations"]).replace("<think>\n\n</think>\n\n", "")).input_ids) for r in SFT_ROWS])
+def eff_pad_max(L, max_len): return L.sum() / (len(L) * max_len)
+def eff_pad_batch(L, bs, seed=0):
+    idx = np.random.default_rng(seed).permutation(len(L)); tot = 0
+    for k in range(0, len(L) - bs + 1, bs): tot += bs * L[idx[k:k + bs]].max()
+    return L[idx[:len(L) // bs * bs]].sum() / tot
+def eff_pack(L, max_len):                                      # 贪心装箱：一条装不下就开新箱
+    bins, cur = 0, max_len
+    for l in L:
+        if cur + l > max_len: bins += 1; cur = 0
+        cur += l
+    return L.sum() / (bins * max_len)
+# sft_toy 的长度太整齐（全是算术题），再造一个「像真实 SFT 数据」的长尾长度分布：对数正态，中位数 300 token
+SIM = np.clip(np.random.default_rng(0).lognormal(np.log(300), 0.9, 3000).astype(int), 8, 4096)
+print(f"sft_toy 长度 {lens.min()}～{lens.max()} token；模拟长尾数据 中位数 {np.median(SIM):.0f}、P95 {np.percentile(SIM, 95):.0f}、最长 {SIM.max()}")
+effs = {"pad 到 max_seq_len": (eff_pad_max(lens, 64), eff_pad_max(np.minimum(SIM, 2048), 2048)),
+        "pad 到 batch 内最长（bs=16）": (eff_pad_batch(lens, 16), eff_pad_batch(np.minimum(SIM, 2048), 16)),
+        "packing": (eff_pack(lens, 256), eff_pack(np.minimum(SIM, 2048), 2048))}
+print(f"{'':28s} sft_toy(max_len 64)  长尾(max_len 2048)")
+for k, (a, b) in effs.items(): print(f"{k:28s}      {a:5.0%}             {b:5.0%}")
+
+# 串扰：把样本 A 和 B 直接拼起来，B 的答案 loss 会不会变？
+def conv_ids(r): return tok(tok.apply_chat_template(r["conversations"]).replace("<think>\n\n</think>\n\n", "")).input_ids
+A_ids, B_ids = conv_ids(SFT_ROWS[0]), conv_ids(SFT_ROWS[1])
+B_lab = gen_labels(B_ids, len(B_ids))
+@torch.no_grad()
+def answer_nll(model, ids, lab):                               # 每个答案 token 的 −log p
+    lg = model(torch.tensor([ids])).logits[0, :-1]; y = torch.tensor(lab[1:]); m = y != -100
+    return F.cross_entropy(lg[m], y[m], reduction="none")
+alone = answer_nll(sft_model, B_ids, B_lab)
+packed = answer_nll(sft_model, A_ids + B_ids, [-100] * len(A_ids) + B_lab)
+print(f"\n样本 A：{tok.decode(A_ids)!r}\n样本 B：{tok.decode(B_ids)!r}")
+print("B 的答案 token：", [tok.decode([t]) for t, l in zip(B_ids, B_lab) if l != -100])
+print("单独算  −log p：", alone.numpy().round(3)); print("拼在 A 后：     ", packed.numpy().round(3))
+print(f"不重置注意力时，B 的答案 loss 从 {alone.mean():.3f} 变成 {packed.mean():.3f}：B 的答案被 A 的内容影响了")
+
+##CODE
+fig, ax = plt.subplots(1, 2, figsize=(13, 3.4))
+ax[0].hist(SIM, bins=np.geomspace(8, 4096, 50), color="#3b4a6b"); ax[0].set_xscale("log")
+for L_, c, fy in [(512, "C3", 0.88), (1024, "C1", 0.66), (2048, "C2", 0.44)]:
+    cut = (SIM > L_).mean(); ax[0].axvline(L_, c=c, ls="--"); ax[0].text(L_ * 1.06, ax[0].get_ylim()[1] * fy, f"{L_}\n截断 {cut:.0%}", color=c, fontsize=9)
+ax[0].set_xlabel("一条样本的 token 数（模拟长尾分布，对数轴）"); ax[0].set_ylabel("样本数"); ax[0].set_title("长度分布 vs max_seq_len：右边被截断的样本丢掉答案末尾")
+ks = list(effs); yy = np.arange(len(ks))
+ax[1].barh(yy + 0.2, [effs[k][0] for k in ks], 0.38, color="#8f877d", label="sft_toy（长度整齐）")
+ax[1].barh(yy - 0.2, [effs[k][1] for k in ks], 0.38, color="#0b8a64", label="模拟长尾数据")
+for i, k in enumerate(ks):
+    for d, v in [(0.2, effs[k][0]), (-0.2, effs[k][1])]: ax[1].text(v + 0.01, i + d, f"{v:.0%}", va="center", fontsize=9)
+ax[1].set_yticks(yy); ax[1].set_yticklabels(ks); ax[1].legend(loc="lower right", fontsize=8)
+ax[1].set_xlim(0, 1.15); ax[1].set_xlabel("有效（非 pad）token 占算力的比例"); ax[1].set_title("三种组 batch 方式的算力利用率")
+plt.tight_layout(); plt.show()
+
+##MD
+**读结果**：
+- sft_toy 的样本长度几乎一样（都是一道算术题），所以「pad 到 batch 内最长」已经有 97%，packing 反而略低（94%），因为最后一个箱子装不满。只有 pad 到固定 64 时浪费明显（36%）。
+- 换成长尾分布（中位数 284、P95 约 1282，截到 2048），差距就出来了：pad 到 2048 只有 21%，动态 padding 也只有 30%（一个 batch 里只要有一条长样本，其余 15 条都得陪着补 pad），packing 是 83%。长上下文 SFT 普遍用 packing，原因就在这里。这里的 packing 是按原顺序贪心装箱，先按长度排序或用 first-fit 还能更高。
+- 代价是串扰：B 的答案 loss 从 0.372 变成 1.548。变化最大的是第一个 token「0」（−log p 从 1.01 到 4.66）和结果「3」（0.76 到 3.45），模型把 A 的「2+7=9」当成了上下文。packing 必须配文档级注意力 mask（如 FlashAttention 的 varlen 接口，用 `cu_seqlens` 标出每条样本的边界），并让每条的位置编码从 0 重新开始；否则训练出来的就是「看着别人的题答自己的题」。
+
+### 1.5 `max_seq_len` 截断：丢的恰好是答案
+
+SFT 样本是「prompt 在前、答案在后」，截断永远从尾巴砍，**砍掉的是答案和 `<|im_end|>`**。后果有两层：
+
+1. 模型学不到「答完要停」：被截断的样本没有 `<|im_end|>`，训练久了会出现**不停地往下写、复读**。
+2. MiniMind 官方 `generate_labels` 在找不到 `<|im_end|>` 时会一路扫到末尾，**把后面的 pad 也标成训练目标**（minimind-tutorial 第 3 章 3.2 节演示过：截断后 8 个 pad 被当成要学的 token）。
+
+1.4 节左图的竖线就是这件事：在长尾分布上，`max_seq_len=512` 会截掉一大块样本，2048 只截掉最长的一小撮。真实数据要**先画长度分布再定 `max_seq_len`**（取 P95～P99），超长样本宁可丢掉或拆开，也别截断进训练。
+
+### 1.6 chat template：训练和推理必须一字不差
+
+模型学的是「看到 `<|im_start|>assistant\n<think>\n\n</think>\n\n` 之后开始回答」。推理时只要 prompt 的渲染方式和训练时不一样，模型就在分布外。用 SFT 模型测 5 种常见的错配：
+
+##CODE
+def r_official(q):   return tok.apply_chat_template([{"role": "user", "content": q}], add_generation_prompt=True)
+def r_nothink(q):    return r_official(q).replace("<think>\n\n</think>\n\n", "")           # 训练时 80% 样本就是这样
+def r_open_think(q): return tok.apply_chat_template([{"role": "user", "content": q}], add_generation_prompt=True, open_thinking=True)
+def r_no_gen(q):     return tok.apply_chat_template([{"role": "user", "content": q}], add_generation_prompt=False)   # 忘了 add_generation_prompt
+def r_raw(q):        return q                                                                 # 直接喂原始问题
+def r_other(q):      return f"### 用户：{q}\n### 助手："                                     # 换了别家的模板
+variants = {"官方模板": r_official, "去掉空思考块": r_nothink, "open_thinking=True": r_open_think,
+            "忘了 add_generation_prompt": r_no_gen, "不套模板": r_raw, "别家的模板": r_other}
+tmpl_acc = {k: fast_acc(sft_model, gen_prompt=f) for k, f in variants.items()}
+for k, v in tmpl_acc.items(): print(f"{k:24s} 加法严格正确率 {v:.0%}    prompt 结尾：{variants[k]('3+4等于多少？')[-30:]!r}")
+fig, ax = plt.subplots(figsize=(10, 2.9))
+ax.barh(list(tmpl_acc)[::-1], list(tmpl_acc.values())[::-1], color=["#1d2bd8" if v > 0.5 else "#c08a3e" for v in list(tmpl_acc.values())[::-1]])
+for i, v in enumerate(list(tmpl_acc.values())[::-1]): ax.text(v + 0.01, i, f"{v:.0%}", va="center")
+ax.set_xlim(0, 0.85); ax.set_xlabel("加法严格正确率（同一个 SFT 模型，只换 prompt 渲染方式）"); ax.set_title("chat template 错配：模型没变，分数可以直接归零")
+plt.tight_layout(); plt.show()
+
+##MD
+**读结果**：模型完全没变，只换了 prompt 的渲染方式：
+- 官方模板 66%；去掉空思考块 72%（训练时 80% 的样本去掉了空思考块，模型对这种形式更熟）；`open_thinking=True` 66%。这三种都是模型在训练里见过的形式。
+- 忘了 `add_generation_prompt`：prompt 停在 user 那一轮的 `<|im_end|>\n`，模型不知道接下来轮到助手说话，正确率 0%。不套模板也是 0%，换成别家的模板只剩 9%。
+- 教训：评测分数突然归零，或者线上效果比离线差一大截，先打印**送进模型的完整字符串**，和训练数据渲染出来的逐字比对。RL 的 rollout 也一样：rollout 用的模板和 SFT 不一致，奖励一开始就是 0。
+
+**面试时怎么说**：「SFT 我先查三样东西：mask 打印出来看是不是只有回答；长度分布和 `max_seq_len` 对不对得上；训练、评测、RL rollout、线上推理用的是不是同一份 chat template（直接把同一个 prompt 用两边渲染，逐字 diff）。这三样任何一个错了，调学习率都没用。」
+
+---
+## 2 LoRA 的旋钮
+
+### 2.1 r、α 和缩放系数到底在缩放什么
+
+LoRA（Hu et al., arXiv 2106.09685，§4.1）冻结 $W_0$，只训练 $B\in\mathbb R^{d_{out}\times r}$、$A\in\mathbb R^{r\times d_{in}}$：
+
+$$h=W_0x+\Delta Wx=W_0x+s\,BAx,\qquad s=\frac{\alpha}{r}\ (\text{LoRA 原文}),\qquad s=\frac{\alpha}{\sqrt r}\ (\text{rsLoRA, arXiv 2312.03732})$$
+
+- **初始化**：原文 §4.1「We use a random Gaussian initialization for A and zero for B, so ∆W = BA is zero at the beginning of training」。MiniMind 的 `A` 是 $\mathcal N(0,0.02^2)$、`B` 全 0（minimind-tutorial 第 4 章 4.1 节）。
+- **α 的作用**：原文说「tuning α is roughly the same as tuning the learning rate」，所以他们把 α 设成第一个试的 r、之后不再调。也就是说 **α 和学习率是同一个旋钮的两个把手**，扫学习率时就别再扫 α。
+- **为什么要除以 r**：原文的意图是换 r 时不用重调学习率。**rsLoRA**（Kalajdzievski, 2023）证明除以 r 太狠，应该除以 $\sqrt r$；摘要原话：dividing by the rank「results in slowed learning and stunted performance for LoRA with higher-rank adapters」。而《LoRA Without Regret》的实验又说「The 1/r scaling factor makes the optimal learning rate approximately independent of rank」（至少训练初期）。
+
+两个说法看起来矛盾。下面用最小的数值实验看清楚：**答案取决于优化器**。
+
+### 2.2 第一步更新有多大：SGD 和 Adam 给出相反的结论
+
+设 loss 对 $\Delta W$ 的梯度是 $G$。因为 $B=0$，第一步只有 $B$ 有梯度：$\partial L/\partial B = s\,G A^\top$。
+
+- **SGD**：$B_1=-\eta\,sGA^\top$，$\Delta W_1=sB_1A=-\eta s^2\,GA^\top A$。一阶 loss 下降量 $\langle G,-\Delta W_1\rangle=\eta s^2\|GA^\top\|_F^2\propto s^2 r$。要让它与 r 无关，需要 $s\propto 1/\sqrt r$：**rsLoRA 的结论**。
+- **Adam**：第一步的更新是 $-\eta\,\mathrm{sign}(\partial L/\partial B)$（偏差修正后 $\hat m/\sqrt{\hat v}=g/|g|$），$\Delta W_1=-\eta s\,\mathrm{sign}(GA^\top)A$，loss 下降量 $=\eta s\sum_{ik}|(GA^\top)_{ik}|\propto s\,r$。要与 r 无关，需要 $s\propto 1/r$：**LoRA 原文 / Thinking Machines 的结论**。
+
+下面在 $d=64$ 的随机矩阵上把两种优化器、三种缩放规则的第一步都算出来（动画第 5 步用同样的公式在 JS 里实时算）。三种规则都校准成在 r=4 时 $s=2$：$s=8/r$（固定 α=8）、$s=2$（固定 α/r=2）、$s=4/\sqrt r$（rsLoRA，α=4）。
+
+##CODE
+RULES = {"固定 α=8（s=8/r）": lambda r: 8 / r, "固定 α/r=2（s=2）": lambda r: 2.0, "rsLoRA α=4（s=4/√r）": lambda r: 4 / math.sqrt(r)}
+def first_step_effect(r, s, opt, d=64, trials=30, seed=0):
+    """返回 LoRA 第一步更新带来的一阶 loss 下降量（η=1，对随机 G、A 取平均）。"""
+    rng = np.random.default_rng(seed); out = []
+    for _ in range(trials):
+        A = rng.normal(0, 0.02, (r, d)); G = rng.normal(0, 1, (d, d))          # A ~ N(0, 0.02²)（MiniMind 的初始化），G = ∂L/∂ΔW
+        gB = s * G @ A.T                                                        # ∂L/∂B（B=0 时 A 没有梯度）
+        B1 = -(np.sign(gB) if opt == "adam" else gB)                            # Adam 第一步 = sign(梯度)；SGD = 梯度本身
+        out.append(-(G * (s * B1 @ A)).sum())                                   # ⟨G, −ΔW⟩ = 一阶 loss 下降量
+    return float(np.mean(out))
+rs = [1, 2, 4, 8, 16, 32, 64]
+eff = {(opt, k): np.array([first_step_effect(r, f(r), opt) for r in rs]) for opt in ["sgd", "adam"] for k, f in RULES.items()}
+fig, ax = plt.subplots(1, 2, figsize=(13, 3.8))
+for i, opt in enumerate(["sgd", "adam"]):
+    for k in RULES:
+        v = eff[(opt, k)]; ax[i].plot(rs, v / v[rs.index(4)], "o-", label=k)
+    ax[i].set_xscale("log", base=2); ax[i].set_yscale("log", base=2); ax[i].axhline(1, c="gray", lw=0.8)
+    ax[i].set_xlabel("LoRA 秩 r"); ax[i].set_ylabel("第一步 loss 下降量（相对 r=4）")
+    ax[i].set_title(["SGD：s=4/√r 那条是平的（rsLoRA 的结论）", "Adam：s=8/r 那条是平的（原文 / TM 的结论）"][i]); ax[i].legend(fontsize=8)
+plt.tight_layout(); plt.show()
+for opt in ["sgd", "adam"]:
+    print(opt, {k.split("（")[0]: f"r=1→{eff[(opt, k)][0] / eff[(opt, k)][2]:.2f}×, r=64→{eff[(opt, k)][-1] / eff[(opt, k)][2]:.2f}×" for k in RULES})
+
+##MD
+**读结果**（打印的是 r=1 和 r=64 相对 r=4 的倍数）：
+- **SGD**：rsLoRA 那条是平的（r=1 → 0.98×，r=64 → 0.98×）；固定 α=8 从 3.90× 降到 0.06×（$s^2r\propto 1/r$）；固定 α/r=2 从 0.24× 涨到 15.6×（$\propto r$）。
+- **Adam**：反过来，固定 α=8 那条是平的（0.99×）；rsLoRA 变成 $\propto\sqrt r$（0.49× → 3.95×）；固定 α/r 仍然 $\propto r$。
+- 两个看似矛盾的说法，在这个一阶算式里都成立，差别在优化器。实践中几乎都用 Adam，所以「固定 α、换 r 后最优学习率大致不变」至少在训练初期站得住。训练往后走，B 不再是 0，Adam 的二阶矩也不再等于 $g^2$，这个分析就不精确了。rsLoRA 原文的理论推导具体假设了怎样的更新，本章没有逐条核对（未核对，凭记忆）。
+- 和「r 越大容量越大」是两回事：缩放规则管的是**等效学习率**随 r 怎么变，容量是另一根轴。下一节的实验会看到，两者混在一起会得出错误结论。
+
+### 动画：旋钮面板
+
+下面的动画把本章四个阶段的旋钮依次拨一遍：SFT 的 epoch（训练 / 验证 loss 怎么分叉）→ LoRA 的 $\Delta W=sBA$ 和三种缩放规则的第一步更新量（就是上面那两张图的公式）→ DPO 的 β（损失曲线、梯度权重、一个两参数小模型上 chosen logp 为什么也会掉）→ GRPO 一组 G=6 个奖励的优势计算、全对/全错组没有梯度、零梯度组比例 $p^G+(1-p)^G$ 随 G 和 p 的变化 → 温度怎么改采样分布 → KL 系数怎么把最优策略拴在参考模型附近。每一步的数字都在页面的 JS 里用固定种子真实算出来。
+
+操作：点 ▶ 自动播放，← → 方向键翻页，拖动进度条跳到任意一步，鼠标悬停在格子上看精确数值。
+
+##CODE tags=anim:ftknobs
+show_anim("ftknobs")
+
+##MD
+### 2.3 实验：r × 缩放规则热力图
+
+真实训练用的是 AdamW、而且要训很多步，第一步的分析只是起点。下面在玩具模型上真的训：从 SFT 模型出发学减法（110 条、55 道题），LoRA 挂在**所有线性层**（除 `lm_head`），AdamW lr=5e-3，batch 16，50 步，cosine 调度。r ∈ {1, 2, 4, 8, 16} × 三种缩放规则，r=4 那一列三种规则完全相同（s=2），只跑一次。记录最后 5 步的平均训练 loss 和减法严格正确率。
+
+##CODE
+class LoRA(nn.Module):
+    """和 MiniMind model_lora.py 一样（A ~ N(0, 0.02²)、B = 0），只是 scaling 由外面直接给 s。"""
+    def __init__(self, d_in, d_out, rank, s):
+        super().__init__(); self.register_buffer("scaling", torch.tensor(float(s)))
+        self.A = nn.Linear(d_in, rank, bias=False); self.B = nn.Linear(rank, d_out, bias=False)
+        self.A.weight.data.normal_(0.0, 0.02); self.B.weight.data.zero_()
+    def forward(self, x): return self.B(self.A(x)) * self.scaling
+
+def apply_lora(model, rank, s, targets="all"):
+    """targets='qo'：官方做法，只挂方阵（q_proj、o_proj）；'all'：所有 Linear（除 lm_head），Thinking Machines 推荐的做法。"""
+    mods = [(n, m) for n, m in model.named_modules() if isinstance(m, nn.Linear) and "lora" not in n
+            and (m.in_features == m.out_features if targets == "qo" else "lm_head" not in n)]
+    for n, m in mods:
+        lora = LoRA(m.in_features, m.out_features, rank, s); m.lora = lora
+        m.forward = lambda x, f=m.forward, l=lora: f(x) + l(x)                   # 默认参数绑定，避免闭包晚绑定
+    return [n for n, _ in mods]
+
+def train_lora(rank, s, lr=5e-3, steps=50, bs=16, targets="all", seed=0):
+    torch.manual_seed(seed); rng = random.Random(seed)
+    m = load("full_sft"); apply_lora(m, rank, s, targets)
+    for n, p in m.named_parameters(): p.requires_grad = "lora" in n            # 官方 train_lora.py 的冻结方式
+    ps = [p for p in m.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(ps, lr=lr); st = 0; hist = []
+    while st < steps:
+        for x, y in batches(SUB_ROWS, bs, 36, rng):
+            st += 1
+            for g in opt.param_groups: g["lr"] = get_lr(st, steps, lr)
+            loss = lm_loss(m, x, y); loss.backward(); torch.nn.utils.clip_grad_norm_(ps, 1.0)
+            opt.step(); opt.zero_grad(set_to_none=True); hist.append(loss.item())
+            if st >= steps: break
+    return m, hist, sum(p.numel() for p in ps)
+
+_m = load("full_sft"); names = apply_lora(_m, 4, 2.0, "all")
+print(f"挂 LoRA 的层（每层 7 个）：{[n.split('.')[-1] for n in names[:7]]}，共 {len(names)} 个")
+check("挂上 LoRA（B=0）后输出不变", _m(x).logits, sft_model(x).logits)
+RANKS = [1, 2, 4, 8, 16]; HM_ACC = np.zeros((3, 5)); HM_LOSS = np.zeros((3, 5)); NPAR = {}; done = {}
+t = time.time()
+for i, (k, f) in enumerate(RULES.items()):
+    for j, r in enumerate(RANKS):
+        s = f(r)
+        if (r, round(s, 6)) not in done:
+            m, h, npar = train_lora(r, s); done[(r, round(s, 6))] = (fast_acc(m, "-"), np.mean(h[-5:])); NPAR[r] = npar
+        HM_ACC[i, j], HM_LOSS[i, j] = done[(r, round(s, 6))]
+print(f"{len(done)} 组训练，用时 {time.time() - t:.0f}s；可训练参数：" + "，".join(f"r={r}: {NPAR[r]:,}" for r in RANKS))
+
+##CODE
+fig, ax = plt.subplots(1, 2, figsize=(14, 3.6))
+for a, H, ttl, cmap, fmt in [(ax[0], HM_ACC, "减法严格正确率（越高越好）", "viridis", "{:.0%}"), (ax[1], HM_LOSS, "最后 5 步训练 loss（越低越好）", "viridis_r", "{:.3f}")]:
+    im = a.imshow(H, cmap=cmap, aspect="auto"); plt.colorbar(im, ax=a)
+    for i in range(3):
+        for j in range(5):
+            s = list(RULES.values())[i](RANKS[j])
+            a.text(j, i, fmt.format(H[i, j]) + f"\ns={s:.2g}", ha="center", va="center", fontsize=8,
+                   color="white" if (H[i, j] < H.mean()) == (cmap == "viridis") else "black")
+    a.set_xticks(range(5)); a.set_xticklabels([f"r={r}" for r in RANKS]); a.set_yticks(range(3)); a.set_yticklabels(list(RULES)); a.set_title(ttl)
+    a.add_patch(plt.Rectangle((1.5, -0.5), 1, 3, fill=False, ec="red", lw=2))
+plt.suptitle("LoRA：r × 缩放规则（全部线性层，AdamW lr=5e-3，50 步，减法新任务；红框 r=4 处三种规则的 s 相同）", y=1.02); plt.tight_layout(); plt.show()
+
+##MD
+**读结果**：
+- 50 步对减法来说太短：严格正确率最高只有 15%（固定 α/r=2，r=16），多数格子是 0～5%。左图只能看个大概，**主要看右图的 loss**。
+- 固定 α=8（$s=8/r$）一行：loss 在 1.40～1.49 之间，随 r 变化最小，和 2.2 节「Adam 下这条是平的」一致。r 大时还略差一点：每个方向的步子被 $s$ 压小了，多出来的容量在 50 步里还用不上。
+- 固定 α/r=2 一行变化最大：r=1 时 1.80（等效步长太小），r=16 时 1.30（全表最低）。等效学习率随 r 线性变大，相当于一边换 r、一边悄悄把学习率放大了 16 倍。
+- rsLoRA 一行在两者之间（1.54 → 1.35 / 1.39）。
+- **结论**：只看第二行会得出「r 越大越好」，其实大部分差异来自等效学习率。比较不同的 r 之前，先固定一种缩放规则，并对每个 r 重扫学习率。
+
+### 2.4 target modules、学习率、dropout：剩下几个旋钮
+
+再跑一组对照：同样 r=4、s=2，只挂官方的 q、o 方阵 vs 挂全部线性层。
+
+##CODE
+t = time.time()
+m_qo, h_qo, n_qo = train_lora(4, 2.0, targets="qo"); acc_qo = fast_acc(m_qo, "-")
+acc_all, loss_all = done[(4, 2.0)]
+print(f"只挂 q_proj/o_proj（官方）：可训练参数 {n_qo:>6,}，减法 {acc_qo:.0%}，loss {np.mean(h_qo[-5:]):.3f}")
+print(f"挂全部线性层：              可训练参数 {NPAR[4]:>6,}，减法 {acc_all:.0%}，loss {loss_all:.3f}   （{time.time() - t:.0f}s）")
+print(f"只挂 q、o 训练后，加法（旧任务）正确率：{fast_acc(m_qo, '+'):.0%}（训练前 66%）")
+
+##MD
+**读结果**：同样 r=4、s=2、50 步，只挂 q、o（8,192 个可训练参数）最后的 loss 是 1.80，挂全部 7 种线性层（41,984 个）是 1.41；两边的减法正确率都还很低（0% vs 5%）。这里两边的参数量不一样，所以这个对照只说明「只挂注意力学得慢」，没有控制参数量；TM 的博客控制了参数量，结论同样是只挂注意力明显不如挂 MLP。另外，只挂 q、o 时加法（旧任务）也已经掉到 0%：LoRA 参数少，但学习率给大了照样会冲掉旧能力，只是卸掉 adapter 就能恢复。
+
+| 旋钮 | 管什么 | 怎么调（起点） | 调坏了的症状 |
+|---|---|---|---|
+| `r` | 容量 | 8～64；RL 很低也够（TM：rank 1 都能追平全参 RL） | 太小：loss 降到一个平台下不去；太大：参数效率没了，小数据易过拟合 |
+| `α`（缩放 s） | 等效学习率 | 固定 α（α = 第一个 r，或 α=16/32）后**只调学习率** | 和 r 一起改却不重调 lr：换 r 后「莫名其妙变好/变差」 |
+| 学习率 | 步长 | 全参 SFT 的约 10 倍（MiniMind 1e-4 vs 1e-5；TM 博客） | 照抄全参学习率：几乎不动；太大：loss 抖、旧能力崩 |
+| target modules | 改哪里 | 全部线性层（含 FFN）；原文只挂 $W_q, W_v$ | 只挂注意力：同样参数量下学得慢（TM：attention-only 明显不如 MLP-only） |
+| `lora_dropout` | 正则 | 0～0.1，数据少时开 | 数据多时开反而拖慢收敛（未核对，凭经验） |
+
+`lora_dropout` 在 LoRA 原文里只是 PEFT 实现的一个选项（在进 $A$ 之前对 $x$ 做 dropout），没有系统的结论；MiniMind 官方实现没有这个参数。
+
+---
+## 3 DPO 的旋钮
+
+### 3.1 β：KL 约束有多紧；学习率：要非常小
+
+DPO 损失（Rafailov et al., arXiv 2305.18290，式 7）：
+
+$$\mathcal L_{DPO}=-\log\sigma\Big(\beta\underbrace{\big[(\log\pi_\theta(y_w)-\log\pi_{ref}(y_w))-(\log\pi_\theta(y_l)-\log\pi_{ref}(y_l))\big]}_{h}\Big),\qquad \hat r(y)=\beta\big(\log\pi_\theta(y)-\log\pi_{ref}(y)\big)$$
+
+- **β 大**：sigmoid 很快饱和，稍微拉开一点差距梯度就没了 → 更保守、离参考模型近；**β 小**：要把 $h$ 推得很大才满意 → 走得更远，更容易把模型推坏（推导见 minimind-tutorial 第 5 章 5.0 节）。
+- 常用值：DPO 原文附录 B 默认 β=0.1（TL;DR 摘要用 0.5），学习率 1e-6、batch 64、150 步 warmup；MiniMind 官方 β=0.15、学习率 **4e-8**（注释写「建议 <=5e-8 避免遗忘」）。
+
+### 3.2 训练时盯哪几条曲线
+
+| 监控量 | 定义 | 健康的样子 | 危险信号 |
+|---|---|---|---|
+| loss | $-\log\sigma(\beta h)$ | 从 $\log 2=0.693$ 缓慢下降 | 很快降到接近 0：步子太大 |
+| reward/chosen | $\hat r(y_w)$ 的 batch 均值 | 小幅上升或持平 | 持续下降：chosen 的概率也在被压 |
+| reward/rejected | $\hat r(y_l)$ | 下降 | 断崖式下降：模型在「毁掉 rejected」而不是「学会 chosen」 |
+| margin | $\hat r(y_w)-\hat r(y_l)$ | 缓慢上升 | 一路飙升 + 下游评测下降 = 过优化 |
+| accuracy | $\hat r(y_w)>\hat r(y_l)$ 的比例 | 0.5 → 0.7～0.9 | 很快到 1.0：数据太容易或过拟合 |
+| chosen 的 $\log\pi_\theta$ | 绝对值 | 不怎么掉 | 一直掉：「两个都在降」，生成会变长、变怪 |
+
+**「chosen 和 rejected 一起降」** 是 DPO 最出名的失败模式：loss 只看差值 $h$，两边都降、rejected 降得更多，loss 照样下降。Smaug 论文（Pal et al., arXiv 2402.13228）摘要原话：「the standard DPO loss can lead to a reduction of the model's likelihood of the preferred examples」，并提出 DPOP 加一项惩罚 chosen 概率下降。常见缓解：加 SFT/NLL 项（RPO）、降学习率、加大 β、用 on-policy 数据（minimind-tutorial 第 5 章 5.5 节）。
+
+### 3.3 实验：β = 0.05 / 0.1 / 0.5
+
+在 `dpo_toy.jsonl`（100 个离线偏好对，rejected 是把结果改错 1～2）上，从 SFT 模型出发，每个 β 跑 50 步（batch 8 对，lr 2e-5，cosine）。每 10 步在**全部 100 对、固定渲染**的评估集上算 chosen / rejected 相对参考模型的 log 概率变化 $\Delta\log\pi=\log\pi_\theta-\log\pi_{ref}$ 和隐式 reward margin，最后测加法正确率（原问法 + 没训练过的「请计算 a 加 b」）。
+
+##CODE
+def enc_pair(s, rng, L=40):
+    rm = rng.random() > 0.2; out = []                                    # 和官方 DPODataset 一样：chosen/rejected 同时去或不去空思考块
+    for key in ["chosen", "rejected"]:
+        p = tok.apply_chat_template(s[key])
+        if rm: p = p.replace("<think>\n\n</think>\n\n", "")
+        ids = tok(p).input_ids[:L]; ids = ids + [0] * (L - len(ids)); lab = gen_labels(ids, L)
+        out.append((ids[:-1], ids[1:], [int(l != -100) for l in lab[1:]]))  # x, y（错开一位）, loss_mask
+    return out
+def stack_pairs(enc):                                                    # 前半 batch 是 chosen，后半是 rejected（和官方一样）
+    return [torch.tensor([e[0][k] for e in enc] + [e[1][k] for e in enc]) for k in range(3)]
+def dpo_batches(rows, bs, rng):
+    idx = list(range(len(rows))); rng.shuffle(idx)
+    for k in range(0, len(idx) - bs + 1, bs): yield stack_pairs([enc_pair(rows[i], rng) for i in idx[k:k + bs]])
+EVX, EVY, EVM = stack_pairs([enc_pair(s, random.Random(0)) for s in DPO_ROWS])
+with torch.no_grad(): REF_EV = seq_logp(sft_model, EVX, EVY, EVM)
+NP = len(DPO_ROWS)
+
+def train_dpo(beta, lr=2e-5, steps=50, bs=8, seed=0, ev_every=10):
+    torch.manual_seed(seed); rng = random.Random(seed)
+    pol = load("full_sft"); ref = load("full_sft").eval().requires_grad_(False)
+    opt = torch.optim.AdamW(pol.parameters(), lr=lr); ev = []; st = 0; losses = []
+    def evaluate():
+        with torch.no_grad(): d = seq_logp(pol, EVX, EVY, EVM) - REF_EV          # Δlogπ = logπ_θ − logπ_ref，[2·NP]
+        ev.append(dict(st=st, dc=d[:NP].mean().item(), dr=d[NP:].mean().item(), margin=(beta * (d[:NP] - d[NP:])).mean().item(),
+                       acc=((d[:NP] - d[NP:]) > 0).float().mean().item()))
+    evaluate()
+    while st < steps:
+        for x, y, mk in dpo_batches(DPO_ROWS, bs, rng):
+            st += 1
+            for g in opt.param_groups: g["lr"] = get_lr(st, steps, lr)
+            with torch.no_grad(): rl = seq_logp(ref, x, y, mk)
+            pl = seq_logp(pol, x, y, mk)
+            h = (pl[:bs] - pl[bs:]) - (rl[:bs] - rl[bs:])                       # = pi_logratios − ref_logratios
+            loss = -F.logsigmoid(beta * h).mean()
+            opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(pol.parameters(), 1.0); opt.step()
+            losses.append(loss.item())
+            if st % ev_every == 0: evaluate()
+            if st >= steps: break
+    return pol, ev, losses
+
+ALT = "请计算{a}加{b}"
+acc0, acc0_alt = fast_acc(sft_model), fast_acc(sft_model, template=ALT)
+t = time.time(); DPO_RUNS = {}
+for beta in [0.05, 0.1, 0.5]:
+    pol, ev, ls = train_dpo(beta)
+    DPO_RUNS[beta] = dict(ev=ev, loss=ls, acc=fast_acc(pol), alt=fast_acc(pol, template=ALT))
+    e = ev[-1]
+    print(f"β={beta:<4}  Δlogπ(chosen) {e['dc']:+.3f}  Δlogπ(rejected) {e['dr']:+.3f}  margin {e['margin']:.4f}  "
+          f"reward acc {e['acc']:.0%}  loss {np.mean(ls[-5:]):.4f}  加法 {acc0:.0%}→{DPO_RUNS[beta]['acc']:.0%}  换问法 {acc0_alt:.0%}→{DPO_RUNS[beta]['alt']:.0%}")
+print(f"用时 {time.time() - t:.0f}s")
+
+##CODE
+fig, ax = plt.subplots(1, 3, figsize=(15, 3.8)); cols = {0.05: "C3", 0.1: "C1", 0.5: "C0"}
+for beta, R_ in DPO_RUNS.items():
+    st_ = [e["st"] for e in R_["ev"]]
+    ax[0].plot(st_, [e["margin"] for e in R_["ev"]], "o-", c=cols[beta], label=f"β={beta}")
+    ax[1].plot(st_, [e["dc"] for e in R_["ev"]], "o-", c=cols[beta], label=f"β={beta} chosen")
+    ax[1].plot(st_, [e["dr"] for e in R_["ev"]], "x--", c=cols[beta], label=f"β={beta} rejected")
+ax[0].set_title("隐式 reward margin = β·(Δlogπ_w − Δlogπ_l)"); ax[0].set_xlabel("step"); ax[0].legend()
+ax[1].axhline(0, c="gray", lw=0.8); ax[1].set_title("Δlogπ = logπ_θ − logπ_ref（实线 chosen，虚线 rejected）"); ax[1].set_xlabel("step"); ax[1].legend(fontsize=7, ncol=2)
+bdc = min(DPO_RUNS, key=lambda b: DPO_RUNS[b]["ev"][-1]["dc"])
+ax[1].annotate("chosen 也在往下掉", (50, DPO_RUNS[bdc]["ev"][-1]["dc"]), xytext=(18, DPO_RUNS[bdc]["ev"][-1]["dc"] * 0.4), arrowprops=dict(arrowstyle="->"), fontsize=9)
+xs_ = np.arange(3); bs_ = list(DPO_RUNS)
+ax[2].bar(xs_ - 0.2, [DPO_RUNS[b]["acc"] for b in bs_], 0.38, label="原问法"); ax[2].bar(xs_ + 0.2, [DPO_RUNS[b]["alt"] for b in bs_], 0.38, label="换问法（没训练过）")
+ax[2].axhline(acc0, c="C0", ls="--", lw=1); ax[2].axhline(acc0_alt, c="C1", ls=":", lw=1); ax[2].text(2.45, acc0 + 0.01, f"SFT 起点 {acc0:.0%}", ha="right", fontsize=8)
+for i, b in enumerate(bs_): ax[2].text(i - 0.2, DPO_RUNS[b]["acc"] + 0.01, f"{DPO_RUNS[b]['acc']:.0%}", ha="center", fontsize=8); ax[2].text(i + 0.2, DPO_RUNS[b]["alt"] + 0.01, f"{DPO_RUNS[b]['alt']:.0%}", ha="center", fontsize=8)
+ax[2].set_xticks(xs_); ax[2].set_xticklabels([f"β={b}" for b in bs_]); ax[2].set_ylim(0, 0.85); ax[2].set_title("DPO 后的加法严格正确率"); ax[2].legend(fontsize=8, loc="lower left")
+plt.tight_layout(); plt.show()
+
+##MD
+**读结果**：
+- 三个 β 下 chosen 都在掉（Δlogπ 为负）：β=0.05 是 −0.097，β=0.1 是 −0.093，β=0.5 是 −0.049。rejected 掉得更多（−0.25 / −0.24 / −0.19），所以 margin 为正，loss 在降，reward acc 有 61%～64%。**只看 loss 和 acc，会以为一切正常。**
+- β 越小，chosen 掉得越多，下游也掉得越多：加法从 66% 掉到 52% / 58% / 62%，没训练过的问法从 70% 掉到 43% / 46% / 53%。没见过的问法掉得更多，说明被推坏的是泛化。
+- margin 本身带着 β，绝对值随 β 成比例放大，不同 β 之间直接比 margin 没有意义；比 Δlogπ 才公平。
+- loss 只从 0.693 降到 0.68～0.69，看起来几乎没动，下游正确率却已经掉了 4～27 个百分点。对这个玩具模型来说，lr=2e-5 已经算大；MiniMind 官方用 4e-8，就是为了避免这种遗忘。
+
+---
+## 4 GRPO / PPO 的旋钮
+
+### 4.1 组大小 G：零方差组是 GRPO 的「隐形学习率」
+
+GRPO 的优势 $A_i=(r_i-\bar r)/(\mathrm{std}(r)+\epsilon)$（DeepSeekMath，arXiv 2402.03300，§4.1.2）。只有 0/1 奖励时，一道题的 G 个回答**全对或全错**，std=0，所有优势为 0，这道题不产生任何梯度。若这道题单次答对的概率是 $p$：
+
+$$P(\text{零方差})=p^G+(1-p)^G,\qquad \mathbb E[\text{有梯度的题的比例}]=1-\mathbb E_{p}\big[p^G+(1-p)^G\big]$$
+
+这就是 agent-posttraining-tutorial 第 3 章「约 80% 的组没有梯度，GRPO 拿它没办法」的原因：SFT 后的模型在大部分题上 $p\approx1$。
+
+##CODE
+def zero_var_prob(p, G): return p ** G + (1 - p) ** G
+rng_ = np.random.default_rng(0); mc = {}
+for G in [2, 4, 8]:
+    for p in [0.1, 0.5, 0.9]:
+        r = rng_.random((200000, G)) < p                                     # 20 万组、每组 G 个伯努利奖励
+        mc[(G, p)] = (r.all(1) | (~r).all(1)).mean()
+check("p^G + (1−p)^G = 蒙特卡洛（9 组 G、p）", torch.tensor([zero_var_prob(p, G) for G, p in mc]), torch.tensor(list(mc.values())), atol=4e-3)
+pp = np.linspace(0, 1, 201)
+fig, ax = plt.subplots(1, 2, figsize=(13, 3.8))
+for G in [2, 4, 6, 8, 16, 64]: ax[0].plot(pp, 1 - zero_var_prob(pp, G), label=f"G={G}")
+ax[0].axvspan(0.9, 1, color="C3", alpha=0.08); ax[0].text(0.95, 0.5, "SFT 后多数题\n在这里", ha="center", color="C3", fontsize=9)
+ax[0].set_xlabel("这道题单次答对的概率 p"); ax[0].set_ylabel("这道题有梯度的概率"); ax[0].set_title("1 − p^G − (1−p)^G：G 越大，能「救」的题越多"); ax[0].legend(fontsize=8)
+for p in [0.02, 0.1, 0.5, 0.9, 0.98]:
+    Gs = np.arange(2, 65); ax[1].plot(Gs, 1 - zero_var_prob(p, Gs), ls="--" if p > 0.5 else "-", label=f"p={p}" + ("（与 1−p 那条重合）" if p > 0.5 else ""))
+ax[1].set_xscale("log", base=2); ax[1].set_xlabel("组大小 G"); ax[1].set_ylabel("有梯度的概率"); ax[1].set_title("难题（p 小）和简单题（p 大）都需要很大的 G"); ax[1].legend(fontsize=8)
+for G_ in [6, 16, 64]: ax[1].axvline(G_, c="gray", lw=0.6, ls=":")
+ax[1].text(6, 0.03, "MiniMind 6", fontsize=8); ax[1].text(16, 0.03, "R1 16", fontsize=8); ax[1].text(64, 0.03, "DeepSeekMath 64", fontsize=8, ha="right")
+plt.tight_layout(); plt.show()
+print("p=0.98 时：G=6 有梯度概率 %.1f%%，G=16 %.1f%%，G=64 %.1f%%" % tuple(100 * (1 - zero_var_prob(0.98, G)) for G in [6, 16, 64]))
+
+##MD
+**怎么读**：G 越大，有梯度的题越多，但代价是线性增长的生成算力。所以真实训练里 G 都不小：MiniMind 默认 6，DeepSeek-R1 16，DeepSeekMath 64（下面 4.5 节的表）。另一条路是**改数据而不是改 G**：DAPO（arXiv 2503.14476，§3.2）的动态采样直接丢掉正确率为 0 或 1 的题、补采新题，「过采样直到 batch 填满」。
+
+### 4.2 温度：太低太高都没有梯度（在真实 SFT 模型上测）
+
+温度改的是每道题的 $p$ 和组内多样性。用 SFT 模型对 100 道加法题各采 8 个回答（MiniMind rollout 的默认 top_p=0.85、top_k=50），扫温度：
+
+##CODE
+PAIRS = [(a, b) for a in range(10) for b in range(10)]
+def prompt_ids(abs_): return torch.tensor([tok(r_official(f"{a}+{b}等于多少？")).input_ids for a, b in abs_])
+@torch.no_grad()
+def sample_rewards(model, abs_, n, T, max_new=10):
+    ids = prompt_ids(abs_).repeat_interleave(n, 0)                           # 同一 prompt 的 n 个回答相邻
+    out = model.generate(ids, attention_mask=torch.ones_like(ids), max_new_tokens=max_new, do_sample=True, temperature=T)[:, ids.shape[1]:]
+    txt = []
+    for o in out.tolist():
+        o = o[:o.index(2)] if 2 in o else o; txt.append(tok.decode(o, skip_special_tokens=True).strip())
+    r = torch.tensor([float(s == f"{a}+{b}={a + b}") for (a, b), s in zip([p for p in abs_ for _ in range(n)], txt)]).view(len(abs_), n)
+    return r, txt
+
+torch.manual_seed(0); sft_model.eval(); TEMP = {}; t = time.time()
+for T in [0.05, 0.2, 0.35, 0.6, 1.0, 1.5]:
+    r, txt = sample_rewards(sft_model, PAIRS, 8, T)
+    TEMP[T] = dict(mean=r.mean().item(), wrong=(r.sum(1) == 0).float().mean().item(), right=(r.sum(1) == 8).float().mean().item(),
+                   uniq=np.mean([len(set(txt[i * 8:(i + 1) * 8])) for i in range(100)]), p=r.mean(1).numpy())
+    e = TEMP[T]
+    print(f"T={T:<4}  采样奖励 {e['mean']:.3f}  全错组 {e['wrong']:.0%}  全对组 {e['right']:.0%}  零方差组 {e['wrong'] + e['right']:.0%}  每组不同回答数 {e['uniq']:.1f}")
+print(f"用时 {time.time() - t:.0f}s")
+
+##CODE
+Ts = list(TEMP); fig, ax = plt.subplots(1, 2, figsize=(13, 3.8))
+ax[0].bar(range(len(Ts)), [TEMP[T]["right"] for T in Ts], color="#0b8a64", label="8 个全对（太确定）")
+ax[0].bar(range(len(Ts)), [TEMP[T]["wrong"] for T in Ts], bottom=[TEMP[T]["right"] for T in Ts], color="#d9480f", label="8 个全错（太乱 / 太难）")
+zv = [TEMP[T]["wrong"] + TEMP[T]["right"] for T in Ts]; kbest = int(np.argmin(zv))
+for i, v in enumerate(zv): ax[0].text(i, v + 0.02, f"{v:.0%}", ha="center", fontsize=9)
+ax[0].annotate("零方差最少", (kbest, zv[kbest] + 0.08), xytext=(kbest, zv[kbest] + 0.35), ha="center", arrowprops=dict(arrowstyle="->"), fontsize=9)
+ax[0].set_xticks(range(len(Ts))); ax[0].set_xticklabels([f"T={T}" for T in Ts]); ax[0].set_ylim(0, 1.05)
+ax[0].set_ylabel("零方差组比例（没有梯度）"); ax[0].set_title("SFT 模型 × 100 题 × 8 个回答：温度的 U 形"); ax[0].legend(fontsize=8)
+ax[1].plot(Ts, [TEMP[T]["mean"] for T in Ts], "o-", label="平均采样奖励（= pass@1）")
+ax[1].plot(Ts, [TEMP[T]["uniq"] / 8 for T in Ts], "s--", label="每组不同回答数 / 8（多样性）")
+ax[1].axhline(acc0, c="gray", ls=":", lw=1); ax[1].text(1.5, acc0 + 0.02, f"贪心正确率 {acc0:.0%}", ha="right", fontsize=8)
+ax[1].set_xlabel("温度 T"); ax[1].set_ylim(0, 1); ax[1].set_title("温度升高：多样性↑、单次答对率↓"); ax[1].legend(fontsize=8)
+plt.tight_layout(); plt.show()
+
+##MD
+**读结果**：
+- 零方差组比例呈 U 形：T=0.05 时 75%（51% 全对 + 24% 全错；8 个回答几乎一样，每组平均只有 1.4 种），T=0.35 最低（17%），T=1.5 又升到 76%（全是全错）。
+- 温度升高，多样性单调上升（每组不同回答数 1.4 → 7.6），单次答对率单调下降（0.641 → 0.035）。T=0.05 的采样奖励 0.641 已经接近贪心正确率 66%。
+- 对这个模型，零方差最少的温度落在 0.2～0.6 之间；MiniMind 官方 rollout 用 0.8，DeepSeek-R1 用 1.0。合适的温度取决于模型有多「自信」，**换模型、换数据后要重测这张图**。最便宜的诊断：拿 100 道题，每题采 8 个，数零方差组。
+
+### 4.3 小规模真实 GRPO：同样的生成预算，G=2 vs G=8；以及学习率过大
+
+用 minimind-tutorial 第 6 章的设置（rlaif 加法题、规则奖励、k3 KL、β=0.1、T=0.8、每批 rollout 只更新一次所以 ratio≡1、按句平均），每步固定生成 24 条回答：
+
+- **A**：G=2 × 12 道题；**B**：G=8 × 3 道题。lr=3e-5，各 30 步。
+- **C**：G=6 × 4 道题，lr=3e-4（放大 10 倍），看学习率过大的症状。
+
+记录每步的平均奖励、有效组比例、KL、平均回答长度，以及每 10 步的贪心正确率。
+
+##CODE
+def comp_logps(model, full, plen):
+    h = model.model(full)[0][:, plen - 1:-1]                                     # 位置 plen−1 的隐藏向量预测第一个回答 token
+    return F.log_softmax(model.lm_head(h).float(), -1).gather(2, full[:, plen:].unsqueeze(-1)).squeeze(-1)
+
+def train_grpo(G, B, steps=30, lr=3e-5, beta=0.1, T=0.8, seed=0, max_new=10, eval_every=10):
+    torch.manual_seed(seed); rng = random.Random(seed)
+    pol = load("full_sft"); ref = load("full_sft").eval().requires_grad_(False)
+    opt = torch.optim.AdamW(pol.parameters(), lr=lr)
+    log = {k: [] for k in ["reward", "valid", "kl", "len", "acc_step", "acc"]}
+    log["acc_step"].append(0); log["acc"].append(fast_acc(pol))
+    for st in range(1, steps + 1):
+        abs_ = rng.sample(PAIRS, B); p = prompt_ids(abs_); plen = p.shape[1]
+        pol.eval()
+        with torch.no_grad():
+            full = pol.generate(p.repeat_interleave(G, 0), attention_mask=torch.ones(B * G, plen, dtype=torch.long), max_new_tokens=max_new, do_sample=True, temperature=T)
+        pol.train(); full = full.clone(); comp = full[:, plen:]
+        is_eos = comp == tok.eos_token_id                                       # 回答在第一个 <|im_end|> 处截止
+        eos_idx = torch.where(is_eos.any(1), is_eos.int().argmax(1), torch.full((B * G,), comp.shape[1] - 1))
+        cmask = (torch.arange(comp.shape[1]).unsqueeze(0) <= eos_idx.unsqueeze(1)).float()
+        txt = [tok.decode(c[:e].tolist(), skip_special_tokens=True).strip() for c, e in zip(comp, eos_idx)]
+        r = torch.tensor([float(s == f"{a}+{b}={a + b}") for s, (a, b) in zip(txt, [x for x in abs_ for _ in range(G)])])
+        g = r.view(B, G); adv = ((g - g.mean(1, keepdim=True)) / (g.std(1, unbiased=False, keepdim=True) + 1e-4)).view(-1)
+        lp = comp_logps(pol, full, plen)
+        with torch.no_grad(): rlp = comp_logps(ref, full, plen)
+        d = rlp - lp; kl = torch.exp(d) - d - 1                                  # k3 估计
+        loss = ((-(adv.unsqueeze(1) * lp - beta * kl) * cmask).sum(1) / cmask.sum(1)).mean()   # 先按句平均，再按 batch 平均
+        opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(pol.parameters(), 1.0); opt.step()
+        log["reward"].append(r.mean().item()); log["valid"].append((g.std(1) > 0).float().mean().item())
+        log["kl"].append(((kl * cmask).sum() / cmask.sum()).item()); log["len"].append(cmask.sum(1).mean().item())
+        if st % eval_every == 0: log["acc_step"].append(st); log["acc"].append(fast_acc(pol))
+    return pol, log
+
+t = time.time(); GR = {}
+for name, kw in [("A: G=2×12题, lr=3e-5", dict(G=2, B=12)), ("B: G=8×3题, lr=3e-5", dict(G=8, B=3)), ("C: G=6×4题, lr=3e-4", dict(G=6, B=4, lr=3e-4))]:
+    pol, lg = train_grpo(**kw); GR[name] = lg
+    print(f"{name:22s} 有效组比例 {np.mean(lg['valid']):.2f}  平均奖励 {np.mean(lg['reward']):.3f}  末步 KL {lg['kl'][-1]:.4f}  "
+          f"长度 {lg['len'][0]:.1f}→{np.mean(lg['len'][-5:]):.1f}  贪心正确率 {' → '.join(f'{a:.0%}' for a in lg['acc'])}")
+print(f"用时 {time.time() - t:.0f}s")
+
+##CODE
+fig, ax = plt.subplots(1, 4, figsize=(17, 3.5)); sm = lambda v, k=5: np.convolve(v, np.ones(k) / k, mode="valid")
+for i, (name, lg) in enumerate(GR.items()):
+    c = f"C{i}"
+    ax[0].plot(sm(lg["valid"]), c=c, label=name); ax[1].plot(sm(lg["reward"]), c=c, label=name)
+    ax[2].plot(range(1, len(lg["kl"])), lg["kl"][1:], c=c, label=name); ax[3].plot(lg["acc_step"], lg["acc"], "o-", c=c, label=name)
+for G_, ls_ in [(2, ":"), (8, "--")]:
+    p_ = TEMP[0.6]["p"]; ax[0].axhline((1 - zero_var_prob(p_, G_)).mean(), c="gray", ls=ls_, lw=1)
+ax[0].text(1, 0.93, "虚线 / 点线：用 4.2 节 T=0.6 测到的每题 p\n预测的 G=8 / G=2 有效组比例", fontsize=7)
+ax[0].set_title("有效组比例（5 步滑动平均）"); ax[0].set_ylim(0, 1.05)
+ax[1].set_title("平均采样奖励（5 步滑动平均）"); ax[2].set_title("KL(π_θ‖π_ref)（k3，逐 token）"); ax[2].set_yscale("log")
+ax[3].set_title("贪心正确率"); ax[3].set_ylim(0, 1)
+for a in ax: a.set_xlabel("step"); a.legend(fontsize=7)
+ax[0].legend(fontsize=7, loc="center right")
+plt.tight_layout(); plt.show()
+
+##MD
+**读结果**（三组每步都是 24 条生成）：
+- **有效组比例**：A（G=2）只有 0.23，B（G=8）是 0.72，和左图虚线、点线（用 4.2 节 T=0.6 时每题的 p 预测出的 0.57 / 0.24）是同一个量级。B 的实测更高，是因为这里 T=0.8，题也是每步随机抽的。A 每步 12 道题里，平均不到 3 道在产生梯度。
+- **平均奖励**：B 0.164，A 0.132（30 步平均）。贪心正确率只在 100 道题上各评一次，噪声很大：A 是 66% → 49% → 65% → 87%，B 是 66% → 80% → 89% → 75%，换随机种子排名可能互换（写这一章时试过几个种子）。小规模实验别只盯贪心正确率，**有效组比例和 KL 是更稳的信号**。
+- **C（lr ×10）**：KL 第 1 步就到 0.5 左右，最高约 1.4，末步 0.12，比 A、B（0.003～0.013）高一到两个数量级。贪心正确率 66% → 2%，采样奖励只有 0.035，有效组比例 0.16。模型被推坏以后几乎全错，没有梯度把它拉回来：这就是 RL 怕大学习率的原因。
+- 回答长度三组都几乎没变（6.0 → 6.0 / 6.2）。这个任务的答案太短，看不到长度漂移。
+
+### 4.4 KL 系数 β、clip ε、max_new_tokens、奖励设计
+
+**KL 系数 β 在拴什么。** 带 KL 的 RL 目标 $\max_\pi \mathbb E_\pi[r]-\beta\,\mathrm{KL}(\pi\|\pi_{ref})$ 的最优解是 $\pi^*(y)\propto\pi_{ref}(y)\,e^{r(y)/\beta}$（DPO 原文式 4，minimind-tutorial 第 5 章 5.0 节推过）。在一道题的 6 个候选回答上直接算出来：
+
+##CODE
+pi_ref = np.array([0.40, 0.25, 0.15, 0.10, 0.06, 0.04]); rew = np.array([0.0, 1.0, 0.0, 0.0, 1.0, 0.2])   # 第 2、5 个回答是对的
+def pi_star(beta): w = pi_ref * np.exp(rew / beta); return w / w.sum()
+fig, ax = plt.subplots(1, 2, figsize=(13, 3.4)); betas = [10, 1, 0.3, 0.1, 0.03]
+for k, b in enumerate(betas):
+    ax[0].bar(np.arange(6) + (k - 2) * 0.16, pi_star(b), 0.16, label=f"β={b}")
+ax[0].set_xticks(range(6)); ax[0].set_xticklabels([f"y{i + 1}\nr={rew[i]:g}" for i in range(6)]); ax[0].set_title("最优策略 π* ∝ π_ref·exp(r/β)"); ax[0].legend(fontsize=8)
+bb = np.logspace(-2, 1.3, 60)
+ER = [pi_star(b) @ rew for b in bb]; KL_ = [np.sum(pi_star(b) * np.log(pi_star(b) / pi_ref)) for b in bb]
+ax[1].semilogx(bb, ER, label="期望奖励 E_π*[r]"); ax[1].semilogx(bb, KL_, "--", label="KL(π*‖π_ref)")
+ax[1].set_xlabel("β（对数坐标）"); ax[1].set_title("β 小：奖励高、离参考模型远；β 大：几乎不动"); ax[1].legend(fontsize=8)
+plt.tight_layout(); plt.show()
+for b in betas: print(f"β={b:<5} E[r]={pi_star(b) @ rew:.3f}  KL={np.sum(pi_star(b) * np.log(pi_star(b) / pi_ref)):.3f}")
+
+##MD
+在这个精确解里，β=10 时策略几乎就是参考模型，β=0.03 时概率几乎全部集中到两个对的回答上，KL 随之变大。真实训练中 β 的作用是一样的，只是没有闭式解：**β 越小，reward 涨得越快，KL 也涨得越快，越容易钻奖励的空子**。可验证奖励（规则判题）不容易被钻空子，所以 DAPO（§2.3）干脆去掉了 KL 项、DeepSeek-R1 只用 0.001；有神经奖励模型时一般要留着（agent-posttraining-tutorial 第 3 章 3.6 节的表）。
+
+其它几个旋钮：
+
+| 旋钮 | 管什么 | 怎么调 | 调坏了 |
+|---|---|---|---|
+| clip ε | 一次更新里新旧策略比值的上下限 | 0.2；DAPO 用 ε_low=0.2、ε_high=0.28（clip-higher，给低概率 token 留更多上升空间，§3.1）；R1 用 10 | 只在「一批 rollout 更新多次」或异步 rollout 时起作用；MiniMind 每批只更新一次，ratio≡1，clip 从不触发（minimind-tutorial 第 6 章 6.2 节） |
+| `max_new_tokens` | 回答长度上限 | 覆盖 P99 的正确回答长度 | 太短：被截断的回答拿 0 分，模型学会「短答」；截断的样本要么屏蔽、要么明确扣分 |
+| 奖励设计 | 优化目标本身 | 能用结果奖励就别用过程奖励；过程奖励要封顶、以结果为条件 | reward hacking：总奖励涨、任务分不涨，长度/工具调用次数单调上涨（agent-posttraining-tutorial 3.8 节） |
+| 损失聚合 | 长短回答的权重 | 按 token 平均（Dr.GRPO / DAPO） | 按句平均时长回答里每个 token 权重更小，长度会被系统性地推偏 |
+
+### 4.5 真实规模的超参数和真实的调参记录
+
+| | DeepSeekMath-RL（arXiv 2402.03300 §4.2） | DeepSeek-R1-Zero（arXiv 2501.12948v2 §2.1） | DeepSeek-R1 第一阶段 RL（§3.2.1） | DAPO（arXiv 2503.14476 §4.1） | MiniMind 官方 `train_grpo.py` |
+|---|---|---|---|---|---|
+| 学习率 | 1e-6 | 3e-6 | 3e-6 | 1e-6（20 步 warmup） | 3e-7 |
+| KL 系数 β | 0.04 | 0.001 | 0.001 | 0（去掉 KL） | 0.1 |
+| 组大小 G | 64 | 16 | 16 | 16 | 6 |
+| 每步题数 / batch | batch 1024 | 32 题 × 16 = 512 | 同左 | 512 题 | 2 题 |
+| 最大长度 | 1024 | 32,768（8.2k 步后 65,536） | 32,768 | 20,480 | 1024 |
+| 采样温度 | 未写 | 1.0 | 1.0（第二阶段 0.7） | 未写 | 0.8 |
+| clip ε | 未写 | — | 10 | 0.2 / 0.28 | cispo，ε_high=5（minimind-tutorial 第 6 章） |
+| 其它 | 每次探索后只更新一次 | 每 400 步把 ref 换成当前策略；共 10,400 步 | 同左 | 动态采样、按 token 平均 | ratio≡1 |
+
+**同一个项目里真实跑出来的调参记录**（agent-posttraining-tutorial 第 3 章，4.6M 参数的记忆 Agent，B=8 × G=8，lr 5e-5，β=0.04，T=1.0，100 步）：
+
+- 学习率：2e-5 / 1e-4 几十步内评测不动；**3e-4 时评测从 0.94 掉到 0.82**。
+- 训练全程**只有约 20% 的组有梯度**，其余 8 条全对：SFT 已经做到 0.95，剩下的错误是确定性的（某个值总是抄错），8 次采样错得一模一样，GRPO 拿它没办法。贪心指标持平，采样奖励 0.922 → 0.948。
+- 对策：训练前先测 SFT 模型的 pass@k，挑 pass@8 在 0.2～0.8 之间的题；任务太简单就加难度；确定性的错误靠更好的 SFT 数据或更强的基座。
+
+这三条和本章 4.1～4.3 节的玩具实验是同一件事：**RL 只能放大「有时对有时错」的那部分**。
+
+---
+## 5 速查表：症状 → 可能原因 → 先调哪个旋钮
+
+| 阶段 | 症状 | 可能原因（按先查顺序） | 先动哪个旋钮 |
+|---|---|---|---|
+| SFT | loss 正常下降，但输出格式不对 / 替用户说话 | loss mask 错（1.3 节）；推理模板和训练不一致（1.6 节） | 先查 mask 和模板，**不调超参** |
+| SFT | 回答停不下来、复读 | 样本被 `max_seq_len` 截断、没学到 `<|im_end|>`（1.5 节）；eos 没进 loss | 加大 `max_seq_len` / 丢掉超长样本；检查 eos 的 label |
+| SFT | 训练 loss 很低，留出集 loss 回升 | epoch 太多（1.2 节） | 减 epoch、早停（按留出 loss 选检查点）、加数据 |
+| SFT | 新任务学会了，旧能力全没了 | 灾难性遗忘（1.2 节） | 降 lr、减 epoch、混入通用数据 replay、改用 LoRA |
+| SFT | loss 一开始就爆、几十步后 NaN | lr 太大 / 没 warmup / 混合精度问题 | 降 lr、加 warmup；见第 09 章 |
+| LoRA | loss 几乎不动 | lr 照抄全参（太小）；B 和 A 都初始化成 0；参数没进优化器 | lr ×10；打印可训练参数数；检查 `requires_grad` |
+| LoRA | 换了 r 效果「莫名其妙」变化 | 缩放 s 跟着 r 变了，等于改了学习率（2.2、2.3 节） | 固定 α 的规则，换 r 后重扫 lr |
+| LoRA | 学得慢、上限低 | 只挂了注意力（2.4 节）；r 太小 | 挂全部线性层；加大 r |
+| DPO | reward acc 很快到 1、margin 飙升，生成变长变怪 | lr 太大；β 太小；chosen 的 logp 也在掉（3.3 节） | 降 lr（1e-7～1e-6 量级）；加大 β；加 SFT 项 |
+| DPO | 指标都在动，下游没变好 | 离线数据和模型真实错误分布不一致（minimind-tutorial 5.5 节） | 改用 on-policy 偏好对 |
+| GRPO | reward 不涨 | 零方差组太多（4.1 节）：题太难/太简单；温度不合适（4.2 节） | 先看有效组比例；筛题、动态采样、加大 G、调温度 |
+| GRPO | KL 突然暴涨、reward 先升后崩 | lr 太大（4.3 节 C 组）；β 太小 | 降 lr；加大 β；监控 KL |
+| GRPO | 总奖励涨、任务分不涨；长度/调用次数单调上涨 | reward hacking | 改奖励：封顶、以结果为条件；分项监控 |
+| GRPO | 回答长度暴涨或骤降 | 按句平均的长度偏置；`max_new_tokens` 截断给 0 分 | 按 token 平均；截断样本屏蔽或明确扣分 |
+| GRPO | 熵快速降到接近 0、有效组比例跟着降 | 熵塌缩：模型太确定，不再探索 | 升温度、clip-higher、降 lr |
+
+---
+## 6 在 8 卡 H20 上跑 MiniMind 官方脚本：第一轮怎么设、看哪些曲线【需要 GPU，本次未运行】
+
+> 本节的命令和参数**都没有在本机运行**。参数名取自 minimind-tutorial 第 2～6 章引用的官方 argparse（`--learning_rate`、`--batch_size`、`--epochs`、`--max_seq_len`、`--from_weight`、`--lora_name`、`--lora_rank`、`--beta`、`--loss_type`、`--accumulation_steps`）；GRPO 的 `--num_generations`、`--max_gen_len` 等是按代码里的 `args.xxx` 推的名字，**跑之前先 `python train_grpo.py -h` 核对**。
+
+**第一轮的原则**：先用官方默认值跑通一个小规模、能在 1 小时内看到曲线的版本，再一次只改一个旋钮（第 06 章的方法论）。8 卡时 `torchrun --nproc_per_node 8`，全局 batch = 每卡 batch × 8 × 累积步数；**全局 batch 变大 8 倍时，先不要跟着放大学习率**，后训练对学习率很敏感，宁可先保持默认值看曲线。
+
+```bash
+# 【需要 GPU，本次未运行】
+cd minimind/trainer
+# 1) 全参 SFT：默认 lr 1e-5，batch 16/卡；先训 1 个 epoch 看留出 loss
+torchrun --nproc_per_node 8 train_full_sft.py --from_weight pretrain --epochs 1 --learning_rate 1e-5 --batch_size 16 --max_seq_len 768
+# 2) LoRA：默认 rank 16、lr 1e-4（全参的 10 倍）
+torchrun --nproc_per_node 8 train_lora.py --lora_name lora_medical --lora_rank 16 --learning_rate 1e-4
+# 3) DPO：默认 lr 4e-8、beta 0.15；先确认 reward/chosen 没有一路往下掉
+torchrun --nproc_per_node 8 train_dpo.py --from_weight full_sft --learning_rate 4e-8 --beta 0.15
+# 4) GRPO：需要奖励模型 internlm2-1_8b-reward（约 3.6GB，放在 ../../internlm2-1_8b-reward）
+torchrun --nproc_per_node 8 train_grpo.py --loss_type cispo --learning_rate 3e-7 --beta 0.1   # G=6、max_gen_len=1024 为默认值
+```
+
+**每个阶段第一轮要看的曲线**（打开 swanlab / wandb 日志，官方脚本支持）：
+
+| 阶段 | 必看 | 判断 |
+|---|---|---|
+| SFT | train loss、**留出集 loss**（自己切 1% 数据）、每 N 步的固定 prompt 生成 | 留出 loss 回升 → 减 epoch；生成停不下来 → 查截断和 eos |
+| LoRA | train loss、可训练参数数（脚本会打印）、挂/不挂 LoRA 的旧任务分数 | loss 不动 → lr ×3～10；旧任务掉太多 → 降 lr 或减 epoch |
+| DPO | loss、reward/chosen、reward/rejected、margin、accuracy，**chosen 的绝对 logp** | chosen 也在掉 → 降 lr、加大 β；accuracy 很快到 1 → 数据太容易 |
+| GRPO | 平均 reward、**reward std / 零方差组比例**、KL、回答长度、熵、每步耗时（rollout vs 训练） | 零方差组 > 70% → 换数据或加大 G；KL 暴涨 → 降 lr；长度持续涨 → 查奖励里的长度项 |
+
+H20 上的两个实际问题：GRPO 每步的大部分时间在 rollout（MiniMind 默认用 PyTorch 自己 generate，可以换 SGLang 推理引擎，那时 ratio 不再恒为 1，clip 开始起作用）；奖励模型和 ref 模型各占一份显存，64M 的 MiniMind 问题不大，换成更大的策略模型时先算显存（分布式教程第 1 章）。
+
+---
+## 7 练习
+
+##MD
+### 练习 1：GRPO 优势与零方差组比例
+
+实现 `group_stats(rewards, G)`：输入 `[B*G]` 的奖励（同一 prompt 的 G 个回答相邻），返回 `(adv, zero_frac)`：`adv` 是 `[B*G]` 的组内归一化优势 $(r-\bar r)/(\mathrm{std}_{unbiased=False}+10^{-4})$，`zero_frac` 是奖励全相同的组所占比例。
+
+##CODE
+def group_stats(rewards, G):
+    raise NotImplementedError
+
+def _test1():
+    r = torch.tensor([1., 0, 0, 1, 1, 0, 1, 1, 1, 0, 0, 0])
+    adv, zf = group_stats(r, 3)
+    g = r.view(-1, 3); ref = ((g - g.mean(1, keepdim=True)) / (g.std(1, unbiased=False, keepdim=True) + 1e-4)).view(-1)
+    assert torch.allclose(adv, ref, atol=1e-5), "优势算错了：注意 unbiased=False 和 +1e-4"
+    assert abs(zf - 0.5) < 1e-6, f"零方差组比例应该是 0.5，得到 {zf}"
+    r2 = (torch.rand(6000) < 0.9).float(); _, zf2 = group_stats(r2, 6)
+    assert abs(zf2 - zero_var_prob(0.9, 6)) < 0.04, "大样本下零方差比例应接近 p^G + (1−p)^G"
+exercise("GRPO 优势与零方差组比例", _test1)
+
+##MD
+### 练习 2：DPO 的监控指标
+
+实现 `dpo_metrics(pc, pr, rc, rr, beta)`：四个 `[B]` 张量分别是 policy / ref 在 chosen / rejected 上的整条 log 概率。返回字典：`loss`（标量）、`reward_chosen`、`reward_rejected`（batch 均值）、`margin`（两者之差的均值）、`acc`（chosen 隐式奖励大于 rejected 的比例）。
+
+##CODE
+def dpo_metrics(pc, pr, rc, rr, beta):
+    raise NotImplementedError
+
+def _test2():
+    torch.manual_seed(0); pc, pr, rc, rr = (torch.randn(16) * 3 - 10 for _ in range(4))
+    m = dpo_metrics(pc, pr, rc, rr, 0.1)
+    h = (pc - pr) - (rc - rr)
+    assert torch.allclose(torch.as_tensor(m["loss"]), -F.logsigmoid(0.1 * h).mean(), atol=1e-6), "loss = −logσ(β·h) 的均值"
+    assert abs(float(m["reward_chosen"]) - (0.1 * (pc - rc)).mean().item()) < 1e-6, "reward_chosen = β(logπ_θ − logπ_ref)，在 chosen 上"
+    assert abs(float(m["margin"]) - (0.1 * h).mean().item()) < 1e-6, "margin = reward_chosen − reward_rejected"
+    assert abs(float(m["acc"]) - (h > 0).float().mean().item()) < 1e-6, "acc = chosen 奖励 > rejected 奖励的比例"
+    z = dpo_metrics(pc, pr, pc, pr, 0.1); assert abs(float(z["loss"]) - math.log(2)) < 1e-6, "policy = ref 时 loss 应为 log 2"
+exercise("DPO 的监控指标", _test2)
+
+##MD
+### 练习 3：找出被截断、丢了答案结尾的样本
+
+实现 `truncated_answers(rows, max_len)`：对每条 SFT 样本用官方模板渲染（去掉空思考块），返回 token 数超过 `max_len`、因而丢了 `<|im_end|>` 的样本下标列表。
+
+##CODE
+def truncated_answers(rows, max_len):
+    raise NotImplementedError
+
+def _test3():
+    for L in [int(lens.min()), int(lens.min()) + 1]:                    # sft_toy 都很短，用最短长度附近的阈值测
+        idx = truncated_answers(SFT_ROWS, L); ref = [i for i, L_ in enumerate(lens) if L_ > L]
+        assert sorted(idx) == ref, f"max_len={L} 时应该有 {len(ref)} 条被截断，得到 {len(idx)} 条"
+    assert truncated_answers(SFT_ROWS, 64) == [], "max_len=64 时不应有截断"
+exercise("找出被截断的样本", _test3)
+
+##MD
+---
+## 8 本章要点
+
+1. **后训练学习率先定量级**：全参 SFT ≈ 1e-5，LoRA ×10，DPO / RL 再小 1～2 个数量级；玩具模型的数字不可照搬，只看相对关系。
+2. **epoch 看留出集，不看训练 loss**：本章减法实验里训练 loss 一路降，留出 loss 在中途见底；新任务训第 1 个 epoch，旧任务（加法）就从 66% 掉到 0%，预训练文本 loss 翻倍：遗忘比过拟合来得早得多。
+3. **SFT 出问题先查数据，不调超参**：loss mask、`max_seq_len` 截断（砍掉的永远是答案）、chat template（同一个模型只换 prompt 渲染，正确率可以直接归零）。
+4. **LoRA 的 α 和学习率是同一个旋钮**；$\alpha/r$ 还是 $\alpha/\sqrt r$「对」，取决于优化器：SGD 下 $\sqrt r$ 让第一步与 r 无关，Adam 下 $r$ 让第一步与 r 无关。换 r 后要重扫学习率。
+5. **DPO 盯 chosen 的绝对 logp**：loss 只看差值，chosen 和 rejected 可以一起往下掉；本章 β=0.05 时 chosen 掉得最多，加法从 66% 掉到 52%，而 loss 和 reward acc 看起来一切正常。
+6. **GRPO 的梯度只来自「有时对有时错」的题**：零方差概率 $p^G+(1-p)^G$；温度太低（全对）和太高（全错）都没有梯度，中间有个最佳温度；有效组比例是诊断「RL 为什么不涨」的第一条曲线。
+7. **RL 的学习率最危险**：lr 放大 10 倍，KL 暴涨、评测下降（本章 C 组、agent-posttraining 的 3e-4 都是这样）。
+8. 一次只改一个旋钮，改之前先把这一章的监控曲线全打开。
+
+## 面试题
+
+**Q1：全参 SFT 和 LoRA 的学习率为什么差一个量级？**
+<details><summary>参考答案</summary>
+LoRA 的 B 从 0 开始，ΔW = s·BA 只在 r 维子空间里变化，同样的学习率下对输出的改变比全参小得多；Thinking Machines《LoRA Without Regret》在 SFT 和 RL 上系统扫过，最优 LoRA 学习率稳定是全参的约 10 倍。MiniMind 官方默认也是 1e-4 vs 1e-5。另外 α 本身就相当于学习率的乘子（LoRA 原文 §4.1），所以调 LoRA 时固定 α、只扫学习率。
+</details>
+
+**Q2：SFT 应该训几个 epoch？怎么判断训多了？**
+<details><summary>参考答案</summary>
+没有固定答案，取决于数据量和多样性：数据少、重复多时 1～3 个 epoch，数据少而任务窄时可能更多。判断标准是留出集（同分布但没训练过的样本）的 loss 和下游评测，而不是训练 loss：训练 loss 继续降、留出 loss 回升就是过拟合；同时要监控通用能力（一份通用 benchmark 或预训练文本的 loss），遗忘往往比过拟合来得更早。按留出 loss 选检查点（早停）。
+</details>
+
+**Q3：什么是灾难性遗忘？SFT 时怎么缓解？**
+<details><summary>参考答案</summary>
+在新数据上微调后，模型在旧任务/通用能力上明显变差。本章实验里学减法 1 个 epoch，加法正确率就从 66% 掉到 0%。缓解：降学习率、减少步数、混入通用数据或旧任务数据（replay）、用 LoRA（参数改动受限、可卸载）、正则化到原模型（如 KL / L2-SP）。
+</details>
+
+**Q4：为什么 SFT 只对 assistant token 算 loss？怎么检查 mask 对不对？**
+<details><summary>参考答案</summary>
+目标是学「怎么回答」，不是学「怎么提问」。对整条序列算 loss，模板和用户问题这类易预测 token 会稀释答案 token 的梯度，模型还会学着替用户说话（minimind-tutorial 第 3 章：同样步数正确率 66% → 0%）。检查：把 label != -100 的 token 解码出来看，统计参与 loss 的 token 比例；接近 100% 或接近 0 都是 bug。
+</details>
+
+**Q5：packing 有什么好处和坑？**
+<details><summary>参考答案</summary>
+好处：几乎没有 pad，算力利用率高（本章模拟的长尾长度分布上，pad 到 2048 只有 21% 的 token 有效，动态 padding 30%，packing 83%；样本长度很整齐时动态 padding 就够了）。坑：多条样本拼在一起时，必须重置注意力（每条只看自己，用 varlen FlashAttention 的 cu_seqlens 或块对角 mask）和位置编码；否则后面的样本会看到前面的内容（本章实验：不加文档 mask 时，同一条样本的答案 loss 从 0.37 变成 1.55）。另外 loss 的平均方式会变（按 token 平均时长样本权重更大）。
+</details>
+
+**Q6：LoRA 的 α/r 和 rsLoRA 的 α/√r 有什么区别？**
+<details><summary>参考答案</summary>
+两者都是为了让换 r 时不用重调超参。rsLoRA 证明除以 r 会让高秩 adapter 的更新太小、学得慢，应除以 √r。用第一步的一阶 loss 下降量来看：SGD 下下降量 ∝ s²·r，s ∝ 1/√r 才与 r 无关；Adam 第一步是 sign 更新，下降量 ∝ s·r，s ∝ 1/r 才与 r 无关（TM 的观察：1/r 让最优学习率大致与 r 无关）。实际中两种都有人用，结论是：固定一种规则，换 r 后重扫学习率。
+</details>
+
+**Q7：DPO 的 β 是什么？调大调小分别有什么现象？**
+<details><summary>参考答案</summary>
+来自 RLHF 目标里 KL 惩罚的系数，在 DPO loss 里是 sigmoid 的温度。β 大：稍微拉开差距就饱和，模型离参考模型近、保守；β 小：要把 log 比值差推得很大，走得远、更容易过优化。常用 0.1～0.5（DPO 原文默认 0.1，摘要任务 0.5；MiniMind 0.15）。本章玩具实验里 β=0.05 时 chosen 的 log 概率掉得最多，下游正确率也掉得最多。
+</details>
+
+**Q8：DPO 训练中 chosen 的 log 概率为什么也会下降？怎么办？**
+<details><summary>参考答案</summary>
+loss 只依赖 chosen 与 rejected 的 log 比值之差，两者一起降、rejected 降得更多，loss 照样下降；chosen 和 rejected 共享大部分 token 时梯度相互抵消，概率质量流向了第三类回答。Smaug（arXiv 2402.13228）在常见数据集上观察到了这个现象并提出 DPOP。办法：加 SFT/NLL 项、DPOP 惩罚、降 lr、加大 β、用 on-policy 数据；监控时一定要画 chosen 的绝对 logp。
+</details>
+
+**Q9：GRPO 训练 reward 不涨，你怎么排查？**
+<details><summary>参考答案</summary>
+先看有效组比例（奖励不全相同的组占比）：0/1 奖励下零方差概率是 p^G + (1−p)^G，题太简单（p≈1）或太难（p≈0）都没梯度。再看温度：太低全对、太高全错（本章实测 U 形）。然后检查奖励函数本身（用几种脚本策略打分确认排序）、模板是否和 SFT 一致、mask 是否正确、lr 是否过小/过大。对策：筛题（pass@k 在 0.2～0.8）、动态采样（DAPO）、加大 G、给部分分、调温度。
+</details>
+
+**Q10：GRPO 的组大小 G 怎么选？**
+<details><summary>参考答案</summary>
+G 越大，组内基线越准、能产生梯度的题越多（1 − p^G − (1−p)^G 随 G 增大），但生成算力线性增长。常见 8～64：MiniMind 6，DeepSeek-R1 16，DeepSeekMath 64，DAPO 16。固定生成预算时，G 太小（如 2）大部分组没有梯度（本章实测 G=2 的有效组比例远低于 G=8）。
+</details>
+
+**Q11：KL 系数 β 在 GRPO 里起什么作用？什么时候可以设成 0？**
+<details><summary>参考答案</summary>
+把策略拴在参考模型附近：最优解 π* ∝ π_ref·exp(r/β)，β 越小离参考模型越远、奖励越高，也越容易钻奖励的空子。可验证奖励（规则判题）不容易被钻空子，长推理还需要离初始模型很远，所以 DAPO 去掉了 KL，R1 只用 0.001；用神经奖励模型时一般保留（DeepSeekMath 0.04）。
+</details>
+
+**Q12：RL 阶段学习率设大了会怎样？为什么 RL 比 SFT 更怕学习率大？**
+<details><summary>参考答案</summary>
+KL 迅速变大、回答分布被推坏，贪心评测下降（agent-posttraining 实测 3e-4 让评测 0.94 → 0.82；本章 C 组）。RL 的数据是策略自己生成的：策略一坏，采样就坏，坏样本的奖励几乎全是 0，组内没有方差、没有梯度把它拉回来，形成恶性循环（minimind-tutorial 第 6 章 lr=1e-3 的例子）。SFT 的数据是固定的，学坏了还能被正确标签拉回来。
+</details>
+
+## 延伸阅读
+
+- Hu et al., *LoRA: Low-Rank Adaptation of Large Language Models*, arXiv [2106.09685](https://arxiv.org/abs/2106.09685)（§4.1 初始化与 α/r 缩放；§7.1 挂哪些矩阵）
+- Kalajdzievski, *A Rank Stabilization Scaling Factor for Fine-Tuning with LoRA*（rsLoRA），arXiv [2312.03732](https://arxiv.org/abs/2312.03732)
+- Schulman et al.（Thinking Machines），*LoRA Without Regret*，2025-09-29，[thinkingmachines.ai/blog/lora](https://thinkingmachines.ai/blog/lora/)（LoRA 学习率约为全参 10 倍、全部层 vs 只挂注意力、RL 下低秩足够）
+- Rafailov et al., *Direct Preference Optimization*, arXiv [2305.18290](https://arxiv.org/abs/2305.18290)（附录 B：β=0.1 / 0.5，lr 1e-6）
+- Pal et al., *Smaug: Fixing Failure Modes of Preference Optimisation with DPO-Positive*, arXiv [2402.13228](https://arxiv.org/abs/2402.13228)（chosen 概率下降）
+- Shao et al., *DeepSeekMath*, arXiv [2402.03300](https://arxiv.org/abs/2402.03300)（§4.1 GRPO，§4.2 训练超参）
+- DeepSeek-AI, *DeepSeek-R1*, arXiv [2501.12948](https://arxiv.org/abs/2501.12948)（v2 §2.1、§3.2 的 GRPO 超参）
+- Yu et al., *DAPO*, arXiv [2503.14476](https://arxiv.org/abs/2503.14476)（clip-higher、动态采样、去掉 KL、按 token 平均）
+- 本套教程：minimind-tutorial 第 3～6 章、agent-posttraining-tutorial 第 3、5 章；本教程第 06 章（调参方法论）、第 08 章（读 loss 曲线）、第 10 章（数据与实现 bug 排查）
+
+##CODE
+print(f"整本 notebook 运行时间：{time.time() - T0:.0f} 秒")

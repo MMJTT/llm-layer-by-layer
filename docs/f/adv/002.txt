@@ -1,0 +1,136 @@
+{
+ "name": "进阶专题：DeepSeek-V3 / R1 与 Kimi Linear",
+ "folder": "advanced-topics",
+ "updated": "2026-11-28",
+ "after": "minimind-tutorial（7 章）学完之后",
+ "how_animation_is_embedded": "每本 notebook 里只有一个代码格带 metadata.tags = ['anim:<id>']，内容是 show_anim('<id>')，输出一个 <iframe src='animations/<id>.html'>。学习站可按这个 tag 找到插入位置；cell_index 是该格在 cells 里的下标（0 起），重新生成 notebook 后可能变，tag 不变。",
+ "topics": [
+  {
+   "order": 1,
+   "id": "moe",
+   "title": "MoE 混合专家",
+   "subtitle": "路由、负载均衡、DeepSeekMoE、V3 无辅助损失均衡",
+   "notebook": "01_MoE混合专家.ipynb",
+   "animation": {
+    "path": "animations/moe.html",
+    "steps": 13,
+    "notebook_cell_tag": "anim:moe",
+    "notebook_cell_index": 12,
+    "notebook_section": "2 门控与 Top-K 路由 › 2.4 动画：一个 MoE 层从路由到负载均衡"
+   },
+   "prerequisites": [
+    "minimind-tutorial/01_模型结构逐行精读.ipynb（MoE 部分）"
+   ],
+   "cpu_runtime": "约 40 秒",
+   "sources": {
+    "notebook": "_src/nb/moe.txt",
+    "animation": [
+     "_src/anim/pages/moe.js",
+     "_src/anim/pages/moe.meta.json"
+    ]
+   }
+  },
+  {
+   "order": 2,
+   "id": "mla",
+   "title": "MLA 多头潜在注意力",
+   "subtitle": "低秩 KV 压缩、矩阵吸收、解耦 RoPE",
+   "notebook": "02_MLA多头潜在注意力.ipynb",
+   "animation": {
+    "path": "animations/mla.html",
+    "steps": 13,
+    "notebook_cell_tag": "anim:mla",
+    "notebook_cell_index": 5,
+    "notebook_section": "2.2 低秩 KV 联合压缩：只缓存 c^KV › 动画：MLA 一步步怎么算"
+   },
+   "prerequisites": [
+    "minimind-tutorial/01_模型结构逐行精读.ipynb（GQA、RoPE、KV cache）",
+    "handwritten-code-tutorial/03～05"
+   ],
+   "cpu_runtime": "约 30 秒",
+   "sources": {
+    "notebook": "_src/nb/mla.txt",
+    "animation": [
+     "_src/anim/pages/mla.js",
+     "_src/anim/pages/mla.meta.json"
+    ]
+   }
+  },
+  {
+   "order": 3,
+   "id": "mtp",
+   "title": "MTP 多 token 预测",
+   "subtitle": "V3 的顺序 MTP 模块、loss 对齐、自投机解码",
+   "notebook": "03_MTP多token预测.ipynb",
+   "animation": {
+    "path": "animations/mtp.html",
+    "steps": 13,
+    "notebook_cell_tag": "anim:mtp",
+    "notebook_cell_index": 9,
+    "notebook_section": "3.3 DeepSeek-V3 的 MTP 模块 › 动画：一个 MTP 深度从输入到 loss，再到推理"
+   },
+   "prerequisites": [
+    "minimind-tutorial/02_预训练.ipynb",
+    "distributed-inference-tutorial/06_FlashAttention_投机解码.ipynb"
+   ],
+   "cpu_runtime": "约 1.5 分钟",
+   "sources": {
+    "notebook": "_src/nb/mtp.txt",
+    "animation": [
+     "_src/anim/pages/mtp.js",
+     "_src/anim/pages/mtp.meta.json"
+    ]
+   }
+  },
+  {
+   "order": 4,
+   "id": "r1",
+   "title": "DeepSeek-R1 推理强化学习",
+   "subtitle": "GRPO、R1-Zero 规则奖励、四阶段流程、蒸馏",
+   "notebook": "04_DeepSeek-R1推理强化学习.ipynb",
+   "animation": {
+    "path": "animations/r1.html",
+    "steps": 13,
+    "notebook_cell_tag": "anim:r1",
+    "notebook_cell_index": 21,
+    "notebook_section": "5. 玩具 R1-Zero 实验 › 5.4 先看一步 GRPO：一道题、6 个回答"
+   },
+   "prerequisites": [
+    "minimind-tutorial/06_强化学习_PPO_GRPO.ipynb"
+   ],
+   "cpu_runtime": "约 3 分钟",
+   "sources": {
+    "notebook": "_src/nb/r1.txt",
+    "animation": [
+     "_src/anim/pages/r1.js",
+     "_src/anim/pages/r1.meta.json"
+    ]
+   }
+  },
+  {
+   "order": 5,
+   "id": "kda",
+   "title": "线性注意力 → DeltaNet → KDA",
+   "subtitle": "delta rule、门控、Kimi Delta Attention、3:1 混合架构",
+   "notebook": "05_线性注意力_DeltaNet_KDA.ipynb",
+   "animation": {
+    "path": "animations/kda.html",
+    "steps": 13,
+    "notebook_cell_tag": "anim:kda",
+    "notebook_cell_index": 23,
+    "notebook_section": "5.6 KDA：把标量门控换成逐通道门控 › 动画：从线性注意力到 KDA"
+   },
+   "prerequisites": [
+    "本系列 01 MoE、02 MLA"
+   ],
+   "cpu_runtime": "约 40 秒",
+   "sources": {
+    "notebook": "_src/nb/kda.txt",
+    "animation": [
+     "_src/anim/pages/kda.js",
+     "_src/anim/pages/kda.meta.json"
+    ]
+   }
+  }
+ ]
+}

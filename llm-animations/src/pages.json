@@ -1,0 +1,18 @@
+{
+ "_index_url": "index.html",
+ "attention": {
+  "title": "注意力 QKV 动画",
+  "h1": "注意力：Q、K、V 是怎么一步步算出来的",
+  "kicker": "大模型原理动画 · 1 / 架构基础",
+  "lede": "用一句 4 个 token 的话、8 维隐藏层、2 个头，把 MiniMind 的 Attention.forward 从 embedding 一直算到输出投影。每个格子里都是真实算出来的数。",
+  "legend": [
+   "x",
+   "q",
+   "k",
+   "v",
+   "s",
+   "o"
+  ],
+  "foot": "<p>对应教程：<b>minimind-tutorial / 01_模型结构逐行精读.ipynb</b> 的 Attention、GQA、QK-Norm 部分。代码片段来自 MiniMind 提交 96de892 的 model_minimind.py。</p><p>为了能画出每个数，这里用 d_model = 8、2 个头、权重随机初始化（固定种子）；结构和计算顺序与官方一致。方向键 ← → 翻页，空格播放。</p>"
+ }
+}

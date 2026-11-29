@@ -1,0 +1,793 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KV Cache 动画</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700&family=Spectral:ital,wght@1,500;1,600&display=swap" rel="stylesheet">
+<style>
+/* VOICE   everyday learning: a careful textbook figure, calm and exact
+   IDEA    the figure plate of a good ML textbook, made to move: real matrices, real numbers, one step at a time
+   PICTURE the computation itself, drawn large; tensors as coloured grids whose cells carry the numbers
+   COLOUR  white (night #0d0e18), ink, ultramarine accent; Q blue, K vermilion, V green, scores berry, output amber
+   TYPE    Noto Serif SC 700 for titles, Inter + Noto Sans SC for text, Spectral italic for maths, JetBrains Mono for code
+   LAYOUT  laptop: stage left, lesson panel right; phone: title, stage, sticky controls, lesson */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf3);--ink2:light-dark(#5d5a66,#a3a2b6);
+--line:light-dark(#e2e3ea,#262940);--panel:light-dark(#f5f6fa,#131526);--accent:light-dark(#1d2bd8,#8b96ff);
+--q:light-dark(#1d2bd8,#8b96ff);--k:light-dark(#d9480f,#ff8157);--v:light-dark(#0b8a64,#3fd3a0);
+--s:light-dark(#b5257f,#f07cc4);--o:light-dark(#b7791f,#f2b84b);--x:light-dark(#3b3f4a,#c3c6d4);
+--chip:light-dark(#ffffff,#1a1c2e);--codebg:light-dark(#0f1226,#080914);--codeink:#dfe3ff}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 Inter,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;overflow-x:clip;-webkit-text-size-adjust:100%}
+a{color:var(--accent)}
+.wrap{max-width:1400px;margin:0 auto;padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+.hd{padding-top:clamp(18px,3vw,40px);padding-bottom:clamp(14px,2vw,24px);border-bottom:1px solid var(--line)}
+.hd .top{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:14px;color:var(--ink2);margin-bottom:10px}
+.hd .top a{text-decoration:none;font-weight:500}
+.hd h1{font:700 clamp(28px,4.2vw,46px)/1.1 "Noto Serif SC",serif;letter-spacing:-.01em;margin:0 0 10px;text-wrap:balance}
+.hd p{margin:0;max-width:68ch;color:var(--ink2);font-size:16px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:12px;font-size:14px;color:var(--ink2)}
+.legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.legend i{width:12px;height:12px;border-radius:3px;display:inline-block}
+.grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
+@media(min-width:1000px){.grid{grid-template-columns:minmax(0,1fr) 380px}.panel{border-left:1px solid var(--line);position:sticky;top:0;max-height:100svh;overflow:auto}}
+.stagecol{padding-top:16px}
+.fig{position:relative;min-height:300px;touch-action:manipulation}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font:500 13px/1.3 Inter,sans-serif;padding:5px 8px;border-radius:6px;opacity:0;transition:opacity .15s;white-space:nowrap;z-index:2}
+.readout{min-height:3.4em;margin:6px 0 0;padding:10px 14px;border-radius:10px;background:var(--panel);font-size:15px;line-height:1.55;color:var(--ink);overflow-wrap:anywhere}
+.readout:empty{background:transparent}
+.readout b{font-weight:600}
+.readout .m{font-family:Spectral,"Noto Serif SC",serif;font-style:italic;font-size:17px}
+.ctrl{display:flex;align-items:center;gap:8px;padding:12px 0;background:var(--bg);z-index:3}
+@media(max-width:999px){.ctrl{position:sticky;bottom:0;border-top:1px solid var(--line);padding-bottom:max(12px,env(safe-area-inset-bottom,0px))}}
+.ctrl button{flex:none;width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--chip);color:var(--ink);display:grid;place-items:center;cursor:pointer}
+.ctrl button:hover{border-color:var(--accent)}
+.ctrl button:focus-visible,.steps button:focus-visible,.ctrl input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ctrl button.play{width:52px;height:52px;background:var(--accent);border-color:var(--accent);color:#fff}
+:root[data-theme=dark] .ctrl button.play{color:#0d0e18}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .ctrl button.play{color:#0d0e18}}
+.ctrl button:disabled{opacity:.35;cursor:default}
+.ctrl svg{width:20px;height:20px}
+.ctrl input[type=range]{flex:1;appearance:none;-webkit-appearance:none;height:44px;background:transparent;cursor:pointer}
+.ctrl input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--line) var(--p,0%))}
+.ctrl input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--line) var(--p,0%))}
+.ctrl input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:var(--bg);border:3px solid var(--accent);margin-top:-8px}
+.ctrl input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:var(--bg);border:3px solid var(--accent)}
+.cnt{flex:none;font:500 14px Inter,sans-serif;color:var(--ink2);font-variant-numeric:tabular-nums;white-space:nowrap;min-width:3.6em;text-align:right}
+.panel{padding:18px 0 32px}
+@media(min-width:1000px){.panel{padding:22px 0 32px 26px}}
+.sn{font-size:14px;color:var(--accent);font-weight:600}
+.panel h2{font:700 24px/1.25 "Noto Serif SC",serif;margin:4px 0 10px;text-wrap:balance}
+.sb{font-size:16px;line-height:1.7}
+.sb p{margin:0 0 10px}
+.sb b{font-weight:600}
+.sb .q{color:var(--q);font-weight:600}.sb .k{color:var(--k);font-weight:600}.sb .v{color:var(--v);font-weight:600}.sb .s{color:var(--s);font-weight:600}.sb .o{color:var(--o);font-weight:600}
+.formula{font:italic 500 20px/1.5 Spectral,"Noto Serif SC",serif;margin:12px 0;padding:10px 14px;border-left:3px solid var(--accent);background:var(--panel);border-radius:0 8px 8px 0;overflow-x:auto;white-space:nowrap}
+.formula:empty{display:none}
+.formula .n{font-style:normal;font-family:Inter,sans-serif;font-size:16px}
+.shapes{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;margin:12px 0;font-size:15px}
+.shapes:empty{display:none}
+.shapes dt{font-family:Spectral,serif;font-style:italic;font-size:17px;white-space:nowrap}
+.shapes dd{margin:0;font-family:"JetBrains Mono",monospace;font-size:14px;color:var(--ink2);overflow-wrap:anywhere}
+.code{margin:12px 0;padding:12px 14px;border-radius:10px;background:var(--codebg);color:var(--codeink);font:13px/1.6 "JetBrains Mono",ui-monospace,monospace;overflow-x:auto;white-space:pre}
+.code:empty{display:none}
+.code .c{color:#8f97c7}
+.steps{list-style:none;margin:20px 0 0;padding:16px 0 0;border-top:1px solid var(--line);display:grid;gap:2px;counter-reset:s}
+.steps button{width:100%;text-align:left;display:flex;gap:10px;align-items:baseline;background:none;border:0;color:var(--ink2);font:15px/1.4 Inter,"Noto Sans SC",sans-serif;padding:8px 10px;border-radius:8px;cursor:pointer;min-height:40px}
+.steps button::before{counter-increment:s;content:counter(s);flex:none;width:1.6em;font-variant-numeric:tabular-nums;color:var(--ink2);text-align:right}
+.steps button:hover{background:var(--panel);color:var(--ink)}
+.steps button[aria-current=step]{background:var(--panel);color:var(--ink);font-weight:600}
+.steps button[aria-current=step]::before{color:var(--accent)}
+.ft{border-top:1px solid var(--line);padding-top:18px;padding-bottom:32px;font-size:14px;color:var(--ink2)}
+.ft p{margin:0 0 6px;max-width:80ch}
+/* svg */
+svg text{font-family:Inter,"Noto Sans SC",sans-serif;fill:var(--ink)}
+svg .nd{transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .45s}
+svg .cell{transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .35s}
+svg .cell rect{transition:fill .25s}
+svg .cell text{font:500 13px Inter,sans-serif;text-anchor:middle;pointer-events:none;transition:opacity .25s}
+svg .ml{font:600 16px Spectral,"Noto Serif SC",serif;font-style:italic;text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1)}
+svg .ms{font:13px "JetBrains Mono",monospace;fill:var(--ink2);text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1)}
+svg .rl{font:500 14px Inter,"Noto Sans SC",sans-serif;text-anchor:end;transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .3s}
+svg .cl{font:13px Inter,"Noto Sans SC",sans-serif;fill:var(--ink2);text-anchor:middle;transition:transform .6s cubic-bezier(.4,0,.2,1),opacity .3s}
+svg .hb{fill:none;stroke:var(--ink);stroke-width:2.5;transition:transform .22s ease-out,opacity .2s}
+svg .hb.a{stroke:var(--accent)}
+svg .t-big{font:italic 600 22px Spectral,"Noto Serif SC",serif}
+svg .t-mid{font:500 15px Inter,"Noto Sans SC",sans-serif}
+svg .t-sm{font:13px Inter,"Noto Sans SC",sans-serif;fill:var(--ink2)}
+svg .t-ttl{font:700 16px "Noto Serif SC",serif}
+svg .t-c{text-anchor:middle}
+svg .t-e{text-anchor:end}
+svg .bx rect{transition:fill .3s,stroke .3s}
+svg .bx text{text-anchor:middle;pointer-events:none}
+svg .clk{cursor:pointer}
+svg .clk:hover rect{stroke:var(--accent);stroke-width:2.5}
+svg .arr{fill:none;stroke:var(--ink2);stroke-width:1.6}
+svg .arr.a{stroke:var(--accent)}
+svg .pth{fill:none;transition:stroke-width .3s,opacity .3s,stroke .3s}
+@media(prefers-reduced-motion:reduce){svg .nd,svg .cell,svg .ml,svg .ms,svg .rl,svg .cl,svg .hb{transition:none}}
+svg .t-big.sm{font-size:18px}
+
+
+</style>
+</head>
+<body>
+<header class="hd"><div class="wrap">
+<div class="top"><a href="index.html">← 全部原理动画</a><span>大模型原理动画 · 4 / 推理</span></div>
+<h1>KV Cache：生成时为什么越来越快</h1>
+<p>用提示词「我爱」逐个生成「吃苹果，你呢？」，看不用 cache 时的重复计算、prefill 与 decode 两个阶段、cache 如何一行行长大，以及 MiniMind 每个 token 要占多少显存。</p>
+<div class="legend"><span><i style="background:var(--x)"></i>输入 / 残差流</span><span><i style="background:var(--q)"></i>Query</span><span><i style="background:var(--k)"></i>Key</span><span><i style="background:var(--v)"></i>Value</span><span><i style="background:var(--s)"></i>分数 / 概率</span><span><i style="background:var(--o)"></i>输出</span></div>
+</div></header>
+<main class="wrap grid">
+<section class="stagecol" aria-label="动画">
+<div class="fig" id="fig"><svg id="svg" role="img" aria-label="KV Cache：生成时为什么越来越快 分步动画"></svg><div class="tip" id="tip"></div></div>
+<div class="readout" id="ro" aria-live="polite"></div>
+<div class="ctrl">
+<button type="button" id="prev" aria-label="上一步"></button>
+<button type="button" id="play" class="play" aria-label="播放"></button>
+<button type="button" id="next" aria-label="下一步"></button>
+<input type="range" id="rng" min="0" max="1" step="1" value="0" aria-label="跳到第几步">
+<span class="cnt" id="cnt"></span>
+</div>
+</section>
+<aside class="panel" aria-live="polite">
+<div class="sn" id="sn"></div>
+<h2 id="st"></h2>
+<div class="sb" id="sb"></div>
+<div class="formula" id="sf"></div>
+<dl class="shapes" id="ss"></dl>
+<pre class="code" id="sc"></pre>
+<ol class="steps" id="steps"></ol>
+</aside>
+</main>
+<footer class="wrap ft"><p>对应教程：<b>minimind-tutorial / 01_模型结构逐行精读.ipynb</b> 的 1.3 节（两条计算路径）与 1.4 节 KV cache。代码片段来自 MiniMind 提交 96de892 的 model_minimind.py（Attention.forward、MiniMindModel.forward、generate）。</p><p>为了画出每个数，这里用 1 层、1 个头、head_dim = 4 的玩具模型，带 RoPE（base = 100），权重随机初始化（固定种子），生成的 token 是设定好的；结构和计算顺序与官方一致。显存和 FLOPs 两步用的是真实 MiniMind 尺寸（8 层、4 个 KV 头、head_dim 96、bf16）。方向键 ← → 翻页，空格播放。</p></footer>
+<script>
+{
+/* VZ: tiny keyed SVG scene renderer + step player shared by every page */
+const VZ = (() => {
+  const NS = 'http://www.w3.org/2000/svg', BASE = 40;
+  const PAL = {
+    light: {bg:'#ffffff',base:'#eef0f5',ink:'#14110f',ink2:'#5d5a66',line:'#d9dbe3',accent:'#1d2bd8',
+      q:'#1d2bd8',k:'#d9480f',v:'#0b8a64',s:'#b5257f',p:'#b5257f',o:'#b7791f',x:'#3b4a6b',neg:'#8f877d',negx:'#c08a3e',
+      dk:'#14110f',lt:'#ffffff'},
+    dark: {bg:'#0d0e18',base:'#1c1f31',ink:'#ecebf3',ink2:'#a3a2b6',line:'#2b2e45',accent:'#8b96ff',
+      q:'#8b96ff',k:'#ff8157',v:'#3fd3a0',s:'#f07cc4',p:'#f07cc4',o:'#f2b84b',x:'#b8c4e0',neg:'#8d8374',negx:'#d9a85c',
+      dk:'#0d0e18',lt:'#ecebf3'}
+  };
+  const isDark = () => {
+    const a = document.documentElement.dataset.theme;
+    if (a === 'dark') return true; if (a === 'light') return false;
+    return !!(window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+  };
+  const pal = () => PAL[isDark() ? 'dark' : 'light'];
+  const hx = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const mixA = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  const rgb = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+  const lum = c => (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255;
+  function heat(kind, v, vmax) {
+    const P = pal(), base = hx(P.base);
+    if (v == null || Number.isNaN(v)) return {f: P.base, tc: P.ink2};
+    let col = hx(P[kind] || P.x), a = Math.min(1, Math.abs(v) / (vmax || 1));
+    if (kind === 'p') a = Math.pow(Math.max(0, v), 0.75);
+    else if (v < 0) col = hx(kind === 'x' ? P.negx : P.neg);
+    a = 0.08 + 0.92 * a;
+    const c = mixA(base, col, a);
+    return {f: rgb(c), tc: lum(c) > 0.55 ? P.dk : P.lt};
+  }
+  const color = k => pal()[k] || k;
+  const fmt = (v, d = 2) => v == null ? '' : (v < 0 ? '−' : '') + Math.abs(v).toFixed(d);
+
+  function E(tag, attrs, par) {
+    const e = document.createElementNS(NS, tag);
+    if (attrs) for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (par) par.appendChild(e);
+    return e;
+  }
+  function setT(e, x, y, s) {
+    const v = `translate(${(+x).toFixed(1)}px,${(+y).toFixed(1)}px)` + (s != null && Math.abs(s - 1) > 1e-3 ? ` scale(${s.toFixed(4)})` : '');
+    if (e._tr !== v) { e._tr = v; e.style.transform = v; }
+  }
+  function setA(e, k, v) { if (e['_a' + k] !== v) { e['_a' + k] = v; e.setAttribute(k, v); } }
+  function setO(e, o) { const v = String(+o.toFixed(3)); if (e._op !== v) { e._op = v; e.style.opacity = v; } }
+  function rich(e, s) {
+    s = s == null ? '' : String(s);
+    if (e._rs === s) return; e._rs = s; e.textContent = '';
+    const re = /([_^])\{([^}]*)\}/g; let last = 0, m, shift = 0;
+    const add = (txt, dy, small) => {
+      const t = E('tspan', null, e); t.textContent = txt;
+      if (dy) t.setAttribute('dy', dy + 'em');
+      if (small) t.setAttribute('font-size', '0.72em');
+    };
+    while ((m = re.exec(s))) {
+      if (m.index > last) { add(s.slice(last, m.index), shift ? -shift : 0); shift = 0; }
+      const d = m[1] === '_' ? 0.32 : -0.42; add(m[2], d - shift, true); shift = d; last = re.lastIndex;
+    }
+    if (last < s.length) add(s.slice(last), shift ? -shift : 0);
+  }
+
+  let svg, root, tipEl, figEl;
+  const map = new Map();
+  function mount(s, tip) {
+    svg = s; tipEl = tip; figEl = s.parentNode;
+    svg.innerHTML = '';
+    const defs = E('defs', null, svg);
+    defs.innerHTML = `<pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="7" height="7" class="hatchbg"/><line x1="0" y1="0" x2="0" y2="7" class="hatchln" stroke-width="3"/></pattern>`
+      + ['ink2', 'accent', 'q', 'k', 'v', 's', 'o'].map(c => `<marker id="mk-${c}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mkf-${c}"/></marker>`).join('');
+    root = E('g', null, svg);
+    map.clear();
+  }
+  function paintDefs() {
+    const P = pal();
+    svg.querySelectorAll('.hatchbg').forEach(e => e.setAttribute('fill', P.base));
+    svg.querySelectorAll('.hatchln').forEach(e => e.setAttribute('stroke', isDark() ? '#3a3e58' : '#cfd2dc'));
+    ['ink2', 'accent', 'q', 'k', 'v', 's', 'o'].forEach(c => svg.querySelectorAll('.mkf-' + c).forEach(e => e.setAttribute('fill', P[c])));
+  }
+  function tip(txt, x, y) {
+    if (!tipEl) return;
+    if (!txt) { tipEl.style.opacity = 0; return; }
+    tipEl.textContent = txt; tipEl.style.opacity = 1;
+    const W = figEl.clientWidth, w = tipEl.offsetWidth || 120;
+    tipEl.style.left = Math.max(4, Math.min(W - w - 4, x - w / 2)) + 'px';
+    tipEl.style.top = Math.max(0, y - 34) + 'px';
+  }
+
+  const R = {};
+  R.mat = (g, n) => {
+    const data = n.data, rows = data.length, cols = data[0].length;
+    const sig = `${rows}x${cols}|${n.rl ? n.rl.length : 0}|${n.cl ? n.cl.length : 0}|${(n.boxes || []).length}`;
+    if (g._sig !== sig) {
+      g._sig = sig; g.textContent = '';
+      g._cells = []; g._rl = []; g._cl = []; g._bx = [];
+      const cg = E('g', null, g);
+      for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+        const c = E('g', {class: 'cell'}, cg);
+        c._r = E('rect', {x: 1.5, y: 1.5, width: BASE - 3, height: BASE - 3, rx: 5}, c);
+        c._t = E('text', {x: BASE / 2, y: BASE / 2 + 4.6}, c);
+        const show = ev => { if (!c._info) return; const b = figEl.getBoundingClientRect(), r = c.getBoundingClientRect(); tip(c._info, r.left - b.left + r.width / 2, r.top - b.top); };
+        c.addEventListener('pointerenter', show); c.addEventListener('click', show);
+        c.addEventListener('pointerleave', () => tip(''));
+        g._cells.push(c);
+      }
+      (n.rl || []).forEach(() => g._rl.push(E('text', {class: 'rl'}, g)));
+      (n.cl || []).forEach(() => g._cl.push(E('text', {class: 'cl'}, g)));
+      g._lab = E('text', {class: 'ml'}, g); g._shp = E('text', {class: 'ms'}, g);
+      (n.boxes || []).forEach(() => g._bx.push(E('rect', {class: 'hb', rx: 6}, g)));
+    }
+    const cs = n.cs, s = cs / BASE, dec = n.dec == null ? 2 : n.dec;
+    const num = n.num != null ? n.num : cs >= 37;
+    const vmax = n.vmax || Math.max(1e-6, ...data.flat().filter(v => v != null).map(Math.abs));
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+      const c = g._cells[i * cols + j];
+      const p = n.pos ? n.pos(i, j) : [j, i];
+      const op = n.op ? n.op(i, j) : 1;
+      if (c._live !== !!n.live) { c._live = !!n.live; c.style.transition = n.live ? 'opacity .35s' : ''; }
+      setT(c, p[0] * cs, p[1] * cs, s); setO(c, op);
+      if (op > 0.05) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0] + 1); y1 = Math.max(y1, p[1] + 1); }
+      const shown = n.vis ? n.vis(i, j) : (n.reveal == null || i * cols + j < n.reveal);
+      const masked = n.mask && n.mask(i, j);
+      const v = data[i][j];
+      let f, tc, txt = '';
+      if (masked) { f = 'url(#hatch)'; tc = pal().ink2; txt = '−∞'; }
+      else if (!shown || v == null) { f = pal().base; tc = pal().ink2; txt = ''; }
+      else { const h = heat(n.kind || 'x', v, vmax); f = h.f; tc = h.tc; txt = fmt(v, dec); }
+      setA(c._r, 'fill', f);
+      setA(c._r, 'stroke', !shown && !masked ? pal().line : 'none');
+      setA(c._r, 'stroke-dasharray', !shown && !masked ? '3 3' : 'none');
+      c._t.textContent !== txt && (c._t.textContent = txt);
+      setA(c._t, 'fill', tc); setO(c._t, num || masked ? 1 : 0);
+      c._info = masked ? `${n.name || ''}[${i},${j}] = −∞（被遮住）` : (shown && v != null ? `${n.name || ''}[${i},${j}] = ${fmt(v, 3)}` : '');
+    }
+    if (x0 > x1) { x0 = 0; y0 = 0; x1 = cols; y1 = rows; }
+    const cx = (x0 + x1) / 2 * cs;
+    rich(g._lab, n.label || ''); rich(g._shp, n.shape || '');
+    const lb = n.lpos === 'bottom';
+    setT(g._lab, n.lx != null ? n.lx : cx, lb ? y1 * cs + 22 : y0 * cs - (n.cl ? 30 : 12));
+    setT(g._shp, n.lx != null ? n.lx : cx, lb ? y1 * cs + 42 : y1 * cs + 20);
+    (n.rl || []).forEach((t, i) => { const e = g._rl[i]; rich(e, t); setT(e, x0 * cs - 10, (y0 + i + 0.5) * cs + 5); setO(e, n.rlop ? n.rlop(i) : 1); });
+    (n.cl || []).forEach((t, j) => { const e = g._cl[j]; rich(e, t); setT(e, (x0 + j + 0.5) * cs, y0 * cs - 9); });
+    (n.boxes || []).forEach((b, k) => {
+      const e = g._bx[k]; if (!b) { setO(e, 0); return; }
+      setO(e, b.op == null ? 1 : b.op); setT(e, b.c * cs - 1, b.r * cs - 1);
+      setA(e, 'width', b.w * cs + 2); setA(e, 'height', b.h * cs + 2);
+      setA(e, 'class', 'hb' + (b.a ? ' a' : ''));
+    });
+  };
+  R.text = (g, n) => {
+    if (!g._e) { g.textContent = ''; g._e = E('text', null, g); }
+    setA(g._e, 'class', n.cls || 't-mid'); rich(g._e, n.s);
+    if (n.fill) setA(g._e, 'style', 'fill:' + color(n.fill)); else setA(g._e, 'style', '');
+  };
+  R.box = (g, n) => {
+    if (!g._r) {
+      g.textContent = ''; g._r = E('rect', null, g); g._l = E('text', null, g); g._s = E('text', null, g);
+    }
+    setA(g, 'class', 'nd bx' + (n.click ? ' clk' : ''));
+    setA(g._r, 'width', n.w); setA(g._r, 'height', n.h); setA(g._r, 'rx', n.rx == null ? 10 : n.rx);
+    const P = pal(), fc = n.fill ? color(n.fill) : P.bg;
+    const fill = n.tint != null ? rgb(mixA(hx(P.bg), hx(fc), n.tint)) : fc;
+    setA(g._r, 'fill', fill);
+    setA(g._r, 'stroke', n.stroke ? color(n.stroke) : P.line); setA(g._r, 'stroke-width', n.sw || 1.5);
+    setA(g._r, 'stroke-dasharray', n.dash ? '5 4' : 'none');
+    const tc = n.tc ? color(n.tc) : (n.tint == null && n.fill ? (lum(hx(fc)) > 0.55 ? P.dk : P.lt) : P.ink);
+    setA(g._l, 'class', n.lcls || 't-mid'); rich(g._l, n.label || '');
+    setA(g._l, 'x', n.w / 2); setA(g._l, 'y', n.sub ? n.h / 2 - 3 : n.h / 2 + 5); setA(g._l, 'style', 'fill:' + tc);
+    setA(g._s, 'class', 't-sm'); rich(g._s, n.sub || '');
+    setA(g._s, 'x', n.w / 2); setA(g._s, 'y', n.h / 2 + 15);
+    setA(g._s, 'style', 'fill:' + (n.tint == null && n.fill ? tc : P.ink2));
+  };
+  R.path = (g, n) => {
+    if (!g._p) { g.textContent = ''; g._p = E('path', null, g); }
+    setA(g._p, 'd', n.d); setA(g._p, 'class', n.cls || 'pth');
+    const P = pal();
+    setA(g._p, 'stroke', n.stroke ? color(n.stroke) : (n.cls && n.cls.includes('arr') ? '' : P.ink2));
+    if (n.sw != null) setA(g._p, 'stroke-width', n.sw);
+    if (n.fillc) setA(g._p, 'fill', color(n.fillc));
+    setA(g._p, 'stroke-dasharray', n.dash ? '5 5' : 'none');
+    setA(g._p, 'marker-end', n.mk ? `url(#mk-${n.mk})` : 'none');
+    setA(g._p, 'stroke-linecap', 'round');
+  };
+
+  function scene(list) {
+    const seen = new Set();
+    for (const n of list) {
+      if (!n) continue;
+      seen.add(n.k);
+      let g = map.get(n.k), fresh = false;
+      if (!g) {
+        fresh = true; g = E('g', {class: 'nd'}, root); g._type = n.t; map.set(n.k, g);
+      } else if (g._dying) { clearTimeout(g._dying); g._dying = 0; }
+      if (g._type !== n.t) { g.textContent = ''; g._type = n.t; g._sig = g._e = g._r = g._p = null; }
+      R[n.t](g, n);
+      if (n.t !== 'box') setA(g, 'class', 'nd' + (n.click ? ' clk' : ''));
+      g.onclick = n.click || null;
+      const x = n.x || 0, y = n.y || 0, o = n.o == null ? 1 : n.o;
+      if (fresh) {
+        const f = n.from || [x, y];
+        g.style.transition = 'none'; setT(g, f[0], f[1], n.s0); setO(g, 0);
+        g.getBoundingClientRect(); g.style.transition = '';
+      }
+      setT(g, x, y, n.sc); setO(g, o);
+    }
+    for (const [k, g] of map) if (!seen.has(k) && !g._dying) {
+      setO(g, 0);
+      g._dying = setTimeout(() => { g.remove(); map.delete(k); }, 480);
+    }
+  }
+
+  const reduced = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const ICON = {
+    prev: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    next: '<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    play: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>',
+    pause: '<svg viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/><rect x="13.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/></svg>',
+    redo: '<svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.1-5M19 4v4h-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+  };
+
+  function player(cfg) {
+    const $ = id => document.getElementById(id);
+    const fig = $('fig'), sv = $('svg'), ro = $('ro'), rng = $('rng'), cnt = $('cnt');
+    const bPrev = $('prev'), bPlay = $('play'), bNext = $('next'), list = $('steps');
+    mount(sv, $('tip'));
+    const steps = cfg.steps, N = steps.length;
+    let W = 0, L = null, i = 0, t = 1, playing = false, moved = 0, hold = 0, last = 0, raf = 0;
+    const state = cfg.state || {};
+    bPrev.innerHTML = ICON.prev; bNext.innerHTML = ICON.next;
+    rng.max = N - 1;
+    list.innerHTML = steps.map((s, k) => `<li><button type="button" data-k="${k}">${s.title}</button></li>`).join('');
+    list.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { stop(); go(+b.dataset.k); } });
+    function caption() {
+      const s = steps[i];
+      $('sn').textContent = `第 ${i + 1} 步 · 共 ${N} 步`;
+      $('st').innerHTML = s.title; $('sb').innerHTML = s.body || '';
+      $('sf').innerHTML = s.f || '';
+      $('ss').innerHTML = (s.shapes || []).map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
+      $('sc').innerHTML = s.code || '';
+      rng.value = i; rng.style.setProperty('--p', (N > 1 ? i / (N - 1) * 100 : 0) + '%');
+      cnt.textContent = `${i + 1} / ${N}`;
+      bPrev.disabled = i === 0;
+      list.querySelectorAll('button').forEach((b, k) => { if (k === i) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current'); });
+    }
+    function setPlay() { bPlay.innerHTML = playing ? ICON.pause : (i === N - 1 && t >= 1 ? ICON.redo : ICON.play); bPlay.setAttribute('aria-label', playing ? '暂停' : '播放'); }
+    function render() {
+      if (!L) return;
+      paintDefs();
+      const out = steps[i].draw(L, t, state) || [];
+      scene(Array.isArray(out) ? out : out.nodes);
+      const r = Array.isArray(out) ? (steps[i].ro || '') : (out.ro || '');
+      if (ro._h !== r) { ro._h = r; ro.innerHTML = r; }
+    }
+    function resize() {
+      const w = fig.clientWidth || 360; if (w === W && L) return; W = w;
+      L = cfg.layout(W); fig.style.height = L.H + 'px'; sv.setAttribute('viewBox', `0 0 ${W} ${L.H}`);
+      render();
+    }
+    function go(k) {
+      i = Math.max(0, Math.min(N - 1, k)); t = reduced() || !steps[i].dur ? 1 : 0;
+      moved = performance.now(); hold = 0; tip(''); caption(); render(); setPlay(); kick();
+    }
+    function stop() { playing = false; setPlay(); }
+    function loop(now) {
+      raf = 0; const dt = Math.min(64, now - (last || now)); last = now;
+      let more = false;
+      if (t < 1) {
+        more = true;
+        if (now - moved > 600) { t = Math.min(1, t + dt / steps[i].dur); render(); if (t >= 1) setPlay(); }
+      } else if (playing) {
+        more = true; hold += dt;
+        if (hold > (steps[i].hold || 2600)) { if (i < N - 1) go(i + 1); else stop(); }
+      }
+      if (more) kick();
+    }
+    function kick() { if (!raf) { last = 0; raf = requestAnimationFrame(loop); } }
+    bPrev.onclick = () => { stop(); go(i - 1); };
+    bNext.onclick = () => { stop(); if (i < N - 1) go(i + 1); };
+    bPlay.onclick = () => {
+      if (playing) { stop(); return; }
+      playing = true;
+      if (i === N - 1 && t >= 1) go(0); else { hold = t >= 1 ? 1e9 : 0; setPlay(); kick(); }
+    };
+    rng.oninput = () => { stop(); go(+rng.value); };
+    document.addEventListener('keydown', e => {
+      if (e.target.closest && e.target.closest('input,textarea,select')) return;
+      if (e.key === 'ArrowRight') { stop(); if (i < N - 1) go(i + 1); }
+      else if (e.key === 'ArrowLeft') { stop(); go(i - 1); }
+      else if (e.key === ' ' && !(e.target.closest && e.target.closest('button'))) { e.preventDefault(); bPlay.click(); }
+    });
+    const roObs = new ResizeObserver(() => resize()); roObs.observe(fig);
+    const thObs = new MutationObserver(() => render()); thObs.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+    if (window.matchMedia) { const mq = matchMedia('(prefers-color-scheme: dark)'); mq.addEventListener && mq.addEventListener('change', () => render()); }
+    resize(); go(0);
+    const api = {go, render, seek(k, tt) { i = k; t = tt; caption(); render(); }, get i() { return i; }, get t() { return t; }, state, steps, _L: () => L};
+    window.__vz = api; return api;
+  }
+  return {player, heat, fmt, pal, color, rich};
+})();
+/* helpers shared by pages */
+const RNG = seed => { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>> 0; let z = s; z = Math.imul(z ^ (z >>> 15), z | 1); z ^= z + Math.imul(z ^ (z >>> 7), z | 61); return ((z ^ (z >>> 14)) >>> 0) / 4294967296; }; };
+const gauss = r => { const u = Math.max(1e-9, r()), v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+const randM = (r, n, m, sd, dec = 2) => Array.from({length: n}, () => Array.from({length: m}, () => +(gauss(r) * sd).toFixed(dec)));
+const matmul = (A, B) => A.map(row => B[0].map((_, j) => row.reduce((s, a, k) => s + a * B[k][j], 0)));
+const T = A => A[0].map((_, j) => A.map(r => r[j]));
+const sub = (A, c0, c1) => A.map(r => r.slice(c0, c1));
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+const clamp01 = t => Math.max(0, Math.min(1, t));
+const seg = (t, a, b) => clamp01((t - a) / (b - a));
+const F = VZ.fmt;
+
+/* ---------- data: a tiny 1-layer, 1-head decoder (d = 4) with RoPE ---------- */
+const TOK = ['我', '爱', '吃', '苹果', '，', '你', '呢', '？'];
+const NP = 2;                                  /* prompt = 我爱 */
+const dk = 4, TH2 = [1, 0.1];                  /* toy RoPE: head_dim 4, base 100 */
+const r = RNG(7);
+const X = randM(r, 8, dk, 0.8), WQ = randM(r, dk, dk, 0.6), WK = randM(r, dk, dk, 0.6), WV = randM(r, dk, dk, 0.6);
+const rope4 = (x, m) => { const rh = [-x[2], -x[3], x[0], x[1]]; return x.map((v, j) => v * Math.cos(m * TH2[j % 2]) + rh[j] * Math.sin(m * TH2[j % 2])); };
+const Q = matmul(X, WQ).map(rope4), K = matmul(X, WK).map(rope4), V = matmul(X, WV);
+const dot = (a, b) => a.reduce((s, x, i) => s + x * b[i], 0);
+const softmax = a => { const m = Math.max(...a), e = a.map(x => Math.exp(x - m)), z = e.reduce((p, c) => p + c, 0); return e.map(x => x / z); };
+/* decode with cache: one query row against K[0..p] */
+function dec(p) {
+  const s = K.slice(0, p + 1).map(k => dot(Q[p], k) / Math.sqrt(dk)), a = softmax(s);
+  const o = [0, 1, 2, 3].map(j => a.reduce((acc, w, i) => acc + w * V[i][j], 0));
+  return {s, a, o};
+}
+const DEC = TOK.map((_, p) => dec(p));
+/* the same thing without cache: full causal attention over all p+1 rows, take the last row */
+function fullLast(p) {
+  const S = Q.slice(0, p + 1).map((q, i) => K.slice(0, p + 1).map((k, j) => j > i ? -Infinity : dot(q, k) / Math.sqrt(dk)));
+  const A = S.map(softmax), O = matmul(A, V.slice(0, p + 1));
+  return O[p];
+}
+const maxDiff = p => Math.max(...fullLast(p).map((v, j) => Math.abs(v - DEC[p].o[j])));
+/* MiniMind numbers */
+const MM = {layers: 8, kv: 4, hd: 96, bytes: 2, plin: 2 * (58982400 + 4915200), attn: 2 * 2 * 8 * 96 * 8};
+const PER_TOK = 2 * MM.layers * MM.kv * MM.hd * MM.bytes;   /* 12288 bytes */
+const TS = [256, 512, 768, 1024, 1280, 1536, 1792, 2048];
+const noCache = t => t * MM.plin + MM.attn * t * (t + 1) / 2, withCache = t => MM.plin + MM.attn * t;
+
+/* ---------- layout ---------- */
+function layout(W) {
+  const nar = W < 640;
+  const H = nar ? Math.round(Math.max(560, Math.min(640, W * 1.55))) : Math.round(Math.max(480, Math.min(570, W * 0.62)));
+  return {W, H, nar, padX: nar ? 10 : 24, RL: nar ? 40 : 52};
+}
+const fx = v => (+v).toFixed(1);
+const lineD = (x0, y0, x1, y1) => `M${fx(x0)} ${fx(y0)}L${fx(x1)} ${fx(y1)}`;
+const rowv = a => '[' + a.map(x => F(x)).join(', ') + ']';
+const kb = b => b / 1024;
+
+/* chips row of tokens */
+function chipRow(L, nodes, y, n, opts = {}) {
+  const gap = L.nar ? 6 : 12, cw = Math.min(70, (L.W - 2 * L.padX - 7 * gap) / 8), x0 = (L.W - (8 * cw + 7 * gap)) / 2;
+  for (let i = 0; i < n; i++) {
+    const x = x0 + i * (cw + gap);
+    nodes.push({t: 'box', k: 'c' + i, x, y, w: cw, h: 44, label: TOK[i], lcls: 't-mid', fill: i < NP ? 'x' : 'o', tint: i < NP ? .14 : .22,
+      stroke: opts.hi === i ? 'accent' : null, sw: opts.hi === i ? 2.5 : 1.5, from: opts.from && i === opts.hi ? [opts.from[0] - cw / 2, opts.from[1]] : null});
+  }
+  return {cx: i => x0 + i * (cw + gap) + cw / 2, cw, x0, gap};
+}
+
+/* ---------- the decode scene: q against the whole cache ---------- */
+function decodeScene(L, n, ph) {
+  const p = n - 1, D = DEC[p], nodes = [], two = L.nar && n <= 3, g = L.nar ? 12 : 22, RL = L.RL;
+  const soft = ph.soft, sv = D.s.map((s, i) => lerp(s, D.a[i], soft)), smax = Math.max(...D.s.map(Math.abs));
+  let cs, xK, xS, xV, xA, yq, yk, yv, total;
+  if (!two) {
+    cs = Math.min(46, (L.W - 2 * L.padX - RL - 2 * g) / 9, (L.H - 165) / (n + 2));
+    total = (n + 2) * cs + 128;
+    const ox = (L.W - (RL + 9 * cs + 2 * g)) / 2 + RL;
+    yq = Math.max(30, (L.H - total) / 2 + 28); yk = yq + cs + 44; yv = yk;
+    xK = ox; xS = ox + 4 * cs + g; xV = xS + cs + g;
+  } else {
+    cs = Math.min(44, (L.W - 2 * L.padX - RL - g) / 5);
+    total = 8 * cs + 172;
+    const ox = (L.W - (RL + 5 * cs + g)) / 2 + RL;
+    yq = Math.max(30, (L.H - total) / 2 + 28); yk = yq + cs + 44; yv = yk + n * cs + 44;
+    xK = ox; xS = ox + 4 * cs + g; xA = ox; xV = ox + cs + g;
+  }
+  const sw = ph.sw, rowBox = sw >= 0 ? {r: sw, c: 0, h: 1, w: 4} : null;
+  const newBox = ph.newHi ? {r: p, c: 0, h: 1, w: 4, a: true} : null;
+  nodes.push({t: 'mat', k: 'q', x: xK, y: yq, data: [Q[p]], cs, kind: 'q', name: 'q', label: `q（「${TOK[p]}」，位置 ${p}）`, shape: '', boxes: [sw >= 0 ? {r: 0, c: 0, h: 1, w: 4} : null]});
+  nodes.push({t: 'mat', k: 'Kc', x: xK, y: yk, data: K.slice(0, n), cs, kind: 'k', name: 'K', label: 'K cache', shape: '', rl: TOK.slice(0, n),
+    op: (i) => i === p ? ph.newOp : 1, boxes: [rowBox, newBox]});
+  nodes.push({t: 'mat', k: 'S', x: xS, y: yk, data: sv.map(v => [v]), cs, kind: soft > .5 ? 'p' : 's', name: soft > .5 ? 'a' : 's', label: soft > .5 ? 'a' : 's', shape: '',
+    vmax: soft > .5 ? 1 : smax, vis: (i) => i < ph.sRev, boxes: [sw >= 0 ? {r: sw, c: 0, h: 1, w: 1, a: true} : null]});
+  if (two) nodes.push({t: 'mat', k: 'A2', x: xA, y: yv, data: D.a.map(v => [v]), cs, kind: 'p', name: 'a', label: 'a', shape: '', vmax: 1, vis: () => soft >= 1});
+  nodes.push({t: 'mat', k: 'Vc', x: xV, y: yv, data: V.slice(0, n), cs, kind: 'v', name: 'V', label: 'V cache', shape: '',
+    op: (i) => i === p ? ph.newOp : 1, boxes: [newBox]});
+  nodes.push({t: 'mat', k: 'o', x: xV, y: yv + n * cs + 14, data: [D.o], cs, kind: 'o', name: 'o', label: 'o = Σ_{j} a_{j} v_{j}', shape: '[1, 4]', lpos: 'bottom', reveal: ph.oRev});
+  return {nodes, cs, D, p};
+}
+function decodePhase(L, n, u, newSlide) {
+  const sRev = u >= .55 ? n : Math.floor(seg(u, .12, .5) * n + 1e-9) + (u > .12 ? 1 : 0);
+  const sw = u > .12 && u < .5 ? Math.min(n - 1, Math.floor(seg(u, .12, .5) * n)) : -1;
+  return decodeScene(L, n, {sw, sRev: Math.min(n, sRev), soft: ease(seg(u, .5, .65)), oRev: u >= 1 ? 4 : Math.floor(seg(u, .68, 1) * 4.999),
+    newOp: newSlide ? seg(u, 0, .12) : 1, newHi: newSlide && u < .5});
+}
+function decodeRo(n, u) {
+  const p = n - 1, D = DEC[p];
+  if (u < .5) { const j = Math.min(n - 1, Math.floor(seg(u, .12, .5) * n)); return `s<sub>${TOK[j]}</sub> = q<sub>${TOK[p]}</sub> · k<sub>${TOK[j]}</sub> / √4 = ${rowv(Q[p])}·${rowv(K[j])} / 2 = <b>${F(D.s[j])}</b>`; }
+  if (u < .66) return `softmax：[${D.s.map(x => F(x)).join(', ')}] → <b>[${D.a.map(x => F(x)).join(', ')}]</b>，只有 1 行，不需要因果掩码`;
+  return `o = ${D.a.map((a, i) => `${F(a)}·v<sub>${TOK[i]}</sub>`).join(' + ')} = <b>${rowv(D.o)}</b> → 下一个 token「${TOK[p + 1]}」`;
+}
+
+/* ---------- steps ---------- */
+const steps = [
+{title: '自回归：一次只生成一个 token', dur: 7200, hold: 2400,
+ body: '<p>语言模型生成文字是一个循环：把目前的整段 token 喂进模型，只取<b>最后一个位置</b>的 logits，采样出下一个 token，接到末尾，再来一轮。</p><p>这里提示词是「我爱」，模型依次生成「吃、苹果、，、你、呢、？」。每生成一个 token 就要完整跑一次 forward，生成 6 个就要 6 次。</p><p>问题是：第 6 次 forward 时，前面 7 个 token 已经算过很多遍了，<b>还要再算一遍吗？</b></p>',
+ f: 'x<sub>t+1</sub> ~ softmax(logits(x<sub>1</sub> … x<sub>t</sub>)[−1])',
+ shapes: [['input_ids', '[1, t]，每轮长 1'], ['logits[:, −1]', '[1, 6400]']],
+ code: 'for _ in range(max_new_tokens):\n    past_len = past_key_values[0][0].shape[1] if past_key_values else 0\n    outputs = self.forward(input_ids[:, past_len:], attention_mask,\n                           past_key_values, use_cache=use_cache)\n    logits = outputs.logits[:, -1] / temperature\n    <span class="c"># ……top-k / top-p 采样出 next_token</span>\n    input_ids = torch.cat([input_ids, next_token], dim=-1)\n    past_key_values = outputs.past_key_values if use_cache else None',
+ draw(L, t) {
+  const nodes = [], k = Math.min(5, Math.floor(t * 6)), u = t >= 1 ? 1 : t * 6 - k, nIn = NP + k, shown = nIn + (u > .55 ? 1 : 0);
+  const mw = L.nar ? 230 : 300, mh = 64, mx = (L.W - mw) / 2, my = L.nar ? 90 : 56, cy = L.nar ? L.H * 0.6 : L.H * 0.58;
+  nodes.push({t: 'box', k: 'model', x: mx, y: my, w: mw, h: mh, label: 'MiniMind（8 层）', sub: `第 ${k + 1} 次 forward`, lcls: 't-ttl', fill: 'accent', tint: .1, stroke: 'accent'});
+  const cr = chipRow(L, nodes, cy, shown, {hi: u > .55 ? nIn : -1, from: [L.W / 2, my + mh]});
+  const xa = cr.cx(0) - cr.cw / 2, xb = cr.cx(nIn - 1) + cr.cw / 2, yb = cy + 52;
+  nodes.push({t: 'path', k: 'brk', d: `M${fx(xa)} ${yb}L${fx(xa)} ${yb + 8}L${fx(xb)} ${yb + 8}L${fx(xb)} ${yb}`, cls: 'pth', stroke: 'ink2', sw: 1.6});
+  nodes.push({t: 'text', k: 'brt', x: (xa + xb) / 2, y: yb + 30, s: `输入：${nIn} 个 token`, cls: 't-sm t-c'});
+  const xm = (xa + xb) / 2;
+  nodes.push({t: 'path', k: 'in', d: `M${fx(xm)} ${cy - 6}C${fx(xm)} ${fx((cy + my + mh) / 2)},${fx(L.W / 2 - 40)} ${fx((cy + my + mh) / 2)},${fx(L.W / 2 - 40)} ${my + mh + 6}`, cls: 'arr', mk: 'ink2'});
+  const xn = cr.cx(nIn);
+  nodes.push({t: 'path', k: 'out', d: `M${fx(L.W / 2 + 40)} ${my + mh + 6}C${fx(L.W / 2 + 40)} ${fx((cy + my + mh) / 2)},${fx(xn)} ${fx((cy + my + mh) / 2 - 10)},${fx(xn)} ${cy - 8}`, cls: 'arr a', mk: 'accent', o: seg(u, .25, .5)});
+  nodes.push({t: 'text', k: 'outt', x: L.W / 2 + 50, y: my + mh + 22, s: '取最后一个位置采样', cls: 't-sm', o: seg(u, .25, .5)});
+  nodes.push({t: 'text', k: 'prm', x: L.W / 2, y: L.H - 26, s: '灰色 = 提示词，黄色 = 生成的 token', cls: 't-sm t-c'});
+  return {nodes, ro: `第 ${k + 1} 次 forward：输入 ${nIn} 个 token（${TOK.slice(0, nIn).join('')}），输出「<b>${TOK[nIn]}</b>」。`};
+ }},
+{title: '不用 cache：每一步都从头重算', dur: 6000, hold: 2600,
+ body: '<p>最朴素的做法（use_cache=False）：每次 forward 都把整段序列重新过一遍，所有位置的 <span class="k">K</span>、<span class="v">V</span> 全部重新计算。</p><p>下图每行是一次 forward，每格是「算一个位置的 k、v」。<b>深色</b>是第一次算，<b>浅色</b>是重复劳动。重复的部分组成一个越来越大的三角形：生成 n 个 token，K/V 投影要做约 n²/2 次，而真正需要的只有 n 次。</p><p>注意力本身也一样：每次都在重算 t × t 的分数矩阵，而我们只用最后一行。</p>',
+ f: '总计算 ≈ Σ<sub>t</sub> t = n(n+1)/2 <span class="n">vs</span> n',
+ shapes: [['第 k 次 forward', '输入 [1, k+1]，算 k+1 行 K、V']],
+ code: '<span class="c"># use_cache=False 时 past_key_values 恒为 None</span>\npast_len = 0\noutputs = self.forward(input_ids[:, 0:], ...)   <span class="c"># 每次都是整段</span>',
+ draw(L, t) {
+  const nodes = [], LW = L.nar ? 58 : 80, extra = L.nar ? 0 : 70, cp = Math.min(58, (L.W - 2 * L.padX - LW - extra) / 7);
+  const ox = (L.W - (LW + 7 * cp + extra)) / 2 + LW, oy = Math.max(54, (L.H - 6 * cp - 90) / 2 + 20);
+  let tot = 0, need = 0;
+  for (let j = 0; j < 7; j++) nodes.push({t: 'text', k: 'h' + j, x: ox + (j + .5) * cp, y: oy - 14, s: TOK[j], cls: 't-mid t-c'});
+  for (let k = 0; k < 6; k++) {
+    const o = t >= 1 ? 1 : seg(t * 6, k, k + .4), y = oy + k * cp;
+    nodes.push({t: 'text', k: 'rl' + k, x: ox - 10, y: y + cp / 2 + 5, s: `第 ${k + 1} 次`, cls: 't-sm t-e', o});
+    for (let j = 0; j <= k + 1; j++) {
+      const isNew = k === 0 || j === k + 1;
+      if (o > 0) { tot++; if (isNew) need++; }
+      nodes.push({t: 'box', k: `g${k}_${j}`, x: ox + j * cp + 2, y: y + 2, w: cp - 4, h: cp - 4, rx: 6, label: isNew ? '首算' : '重算', lcls: 't-sm',
+        fill: isNew ? 'accent' : 'x', tint: isNew ? .8 : .12, tc: isNew ? 'lt' : 'ink2', stroke: isNew ? 'accent' : 'line', o});
+    }
+    if (!L.nar) nodes.push({t: 'text', k: 'pr' + k, x: ox + 7 * cp + 14, y: y + cp / 2 + 5, s: '→ ' + TOK[k + 2], cls: 't-mid', o, fill: 'o'});
+  }
+  const yb = oy + 6 * cp + 34;
+  nodes.push({t: 'text', k: 'c1', x: L.W / 2, y: yb, s: `K、V 一共算了 ${tot} 行`, cls: 't-ttl t-c'});
+  nodes.push({t: 'text', k: 'c2', x: L.W / 2, y: yb + 28, s: `其中真正需要的只有 ${need} 行（每个 token 算一次）`, cls: 't-sm t-c'});
+  return {nodes, ro: `6 次 forward 累计计算 2 + 3 + 4 + 5 + 6 + 7 = <b>27</b> 行 K/V，其中 20 行是重算。生成 1000 个 token 时是约 50 万行对 1000 行。`};
+ }},
+{title: '为什么历史 K、V 可以复用', dur: 1600, hold: 2800,
+ body: '<p>把第 2 次和第 3 次 forward 算出的 <span class="k">K</span> 放在一起：前 3 行<b>一个数都不差</b>。</p><p>原因是<b>因果掩码</b>：位置 j 的 hidden 在每一层都只依赖位置 ≤ j 的 token，后面追加多少新 token 都不会改变它；RoPE 用的位置 j 也不变。所以第 j 行的 k、v 一旦算出就永远不变，存起来复用即可。（双向注意力的 BERT 就做不到这一点。）</p><p>那为什么不缓存 <span class="q">Q</span>？因为下一个 token 只由<b>最后一行</b>的 q 决定，历史 q 以后再也用不到。</p>',
+ f: 'k<sub>j</sub> = RoPE(h<sub>j</sub> W<sub>K</sub>, j)，h<sub>j</sub> 只依赖 x<sub>≤j</sub>',
+ shapes: [['K（第 2 次）', '[3, 4]'], ['K（第 3 次）', '[4, 4]，前 3 行相同']],
+ code: '<span class="c"># 面试题：KV cache 为什么只缓存 K、V 不缓存 Q？</span>\n<span class="c"># 生成第 t 个 token 只需要当前位置的 query，</span>\n<span class="c"># 与所有历史 key / value 计算；历史 query 不再被用到。</span>',
+ draw(L, t) {
+  const nodes = [], g = L.nar ? 16 : 30, RL = L.RL, e = seg(t, .2, .8);
+  let cs, pK2, pK3, pQ;
+  if (L.nar) {
+    cs = Math.min(44, (L.W - 2 * L.padX - RL - g) / 8);
+    const ox = (L.W - (RL + 8 * cs + g)) / 2 + RL, oy = Math.max(40, (L.H - (7 * cs + 150)) / 2 + 30);
+    pK2 = [ox, oy]; pK3 = [ox, oy + 3 * cs + 64]; pQ = [ox + 4 * cs + g, oy + 3 * cs + 64];
+  } else {
+    cs = Math.min(48, (L.W - 2 * L.padX - 2 * RL - 3 * g) / 12);
+    const tw = 2 * RL + 12 * cs + 2 * g, ox = (L.W - tw) / 2 + RL, oy = (L.H - 4 * cs) / 2 - 20;
+    pK2 = [ox, oy]; pK3 = [ox + 4 * cs + g + RL, oy]; pQ = [pK3[0] + 4 * cs + g, oy];
+  }
+  nodes.push({t: 'mat', k: 'K2', x: pK2[0], y: pK2[1], data: K.slice(0, 3), cs, kind: 'k', name: 'K', label: 'K（第 2 次）', shape: '', rl: TOK.slice(0, 3),
+    boxes: [{r: 0, c: 0, h: 3, w: 4, a: true, op: e}]});
+  nodes.push({t: 'mat', k: 'K3', x: pK3[0], y: pK3[1], data: K.slice(0, 4), cs, kind: 'k', name: 'K', label: 'K（第 3 次）', shape: '', rl: TOK.slice(0, 4),
+    boxes: [{r: 0, c: 0, h: 3, w: 4, a: true, op: e}]});
+  nodes.push({t: 'mat', k: 'Q3', x: pQ[0], y: pQ[1], data: Q.slice(0, 4), cs, kind: 'q', name: 'Q', label: 'Q（第 3 次）', shape: '', op: (i) => i === 3 ? 1 : lerp(1, .25, e),
+    boxes: [{r: 3, c: 0, h: 1, w: 4, op: e}]});
+  const yb = L.nar ? pK3[1] + 4 * cs + 40 : pK2[1] + 4 * cs + 48;
+  nodes.push({t: 'text', k: 'n1', x: L.W / 2, y: yb, s: '框住的 3 行完全相同 → 缓存复用', cls: 't-mid t-c', fill: 'accent', o: e});
+  nodes.push({t: 'text', k: 'n2', x: L.W / 2, y: yb + 26, s: 'Q 只用最后一行 → 不用缓存', cls: 't-sm t-c', o: e});
+  return {nodes, ro: `k<sub>吃</sub>：第 2 次 forward 算出 ${rowv(K[2])}，第 3 次重算还是 <b>${rowv(K[2])}</b>。`};
+ }},
+{title: 'Prefill：一次性处理整个提示词', dur: 3200, hold: 2400,
+ body: '<p>生成分两个阶段。第一阶段叫 <b>prefill（预填充）</b>：把提示词「我爱」整段喂进去，和训练时一样并行算出 <span class="q">Q</span>、<span class="k">K</span>、<span class="v">V</span>，做带因果掩码的注意力，得到第一个新 token「吃」。</p><p>与训练不同的是：每一层把 K、V 原样交出来，组成 <b>past_key_values</b>，这就是 cache 的初始内容。MiniMind 每层一份 (k, v)，形状 [batch, seq, 4 个 KV 头, 96]。</p><p>这一步没有 cache，seq_len &gt; 1，所以走 Flash 路径：F.scaled_dot_product_attention(is_causal=True)。</p>',
+ f: 'past_key_values = [(K<sup>(l)</sup>, V<sup>(l)</sup>) for l in 8 层]',
+ shapes: [['X', '[2, 4]（官方 [1, 2, 768]）'], ['K, V cache', '[2, 4]（官方每层 [1, 2, 4, 96]）']],
+ code: 'start_pos = past_key_values[0][0].shape[1] if past_key_values[0] is not None else 0\n<span class="c"># prefill：start_pos = 0</span>\npast_kv = (xk, xv) if use_cache else None\nif self.flash and (seq_len &gt; 1) and (not self.is_causal or past_key_value is None) \\\n        and (attention_mask is None or torch.all(attention_mask == 1)):\n    output = F.scaled_dot_product_attention(xq, xk, xv,\n        dropout_p=self.dropout if self.training else 0.0, is_causal=self.is_causal)',
+ draw(L, t) {
+  const nodes = [], g = L.nar ? 16 : 40, RL = L.RL, cs = Math.min(L.nar ? 44 : 50, (L.W - 2 * L.padX - RL - g) / 8);
+  const ox = (L.W - (RL + 8 * cs + g)) / 2 + RL, y1 = L.nar ? 90 : 60, y2 = y1 + 2 * cs + 88;
+  const rev = t >= 1 ? 8 : Math.floor(seg(t, 0, .6) * 8.99), cO = seg(t, .6, .8), nO = seg(t, .8, 1);
+  nodes.push({t: 'mat', k: 'X', x: ox, y: y1, data: X.slice(0, 2), cs, kind: 'x', name: 'X', label: 'X（提示词）', shape: '', rl: TOK.slice(0, 2)});
+  nodes.push({t: 'mat', k: 'Qp', x: ox + 4 * cs + g, y: y1, data: Q.slice(0, 2), cs, kind: 'q', name: 'Q', label: 'Q', shape: '', reveal: rev});
+  nodes.push({t: 'box', k: 'cbox', x: ox - RL - 8, y: y2 - 40, w: RL + 8 * cs + g + 16, h: 2 * cs + 52, rx: 12, fill: 'k', tint: .05, stroke: 'k', dash: true, label: '', o: cO});
+  nodes.push({t: 'mat', k: 'K', x: ox, y: y2, data: K.slice(0, 2), cs, kind: 'k', name: 'K', label: 'K', shape: '', rl: TOK.slice(0, 2), reveal: rev});
+  nodes.push({t: 'mat', k: 'V', x: ox + 4 * cs + g, y: y2, data: V.slice(0, 2), cs, kind: 'v', name: 'V', label: 'V', shape: '', reveal: rev});
+  nodes.push({t: 'text', k: 'cl', x: L.W / 2, y: y2 + 2 * cs + 36, s: 'past_key_value（这一层的 cache）', cls: 't-sm t-c', fill: 'k', o: cO});
+  const cy = y2 + 2 * cs + 62;
+  nodes.push({t: 'box', k: 'nxt', x: L.W / 2 - 80, y: cy, w: 160, h: 46, label: '下一个：吃', lcls: 't-mid', fill: 'o', tint: .22, o: nO});
+  return {nodes, ro: rev < 8 ? '并行计算 2 个位置的 q、k、v（k、q 已按位置 0、1 做了 RoPE）。' : `cache 里：k<sub>我</sub> = ${rowv(K[0])}，k<sub>爱</sub> = ${rowv(K[1])}；v 同理。2×2 的因果注意力由 SDPA 一次算完。`};
+ }},
+{title: 'Decode：只算新 token 的 q、k、v', dur: 3600, hold: 2400,
+ body: '<p>第二阶段是 <b>decode（逐 token 解码）</b>。这次 forward 的输入只有 1 个 token「吃」，而不是整段「我爱吃」。</p><p>它只算出自己的 <span class="q">q</span>、<span class="k">k</span>、<span class="v">v</span> 各一行，然后把 k、v <b>拼到 cache 末尾</b>：torch.cat 沿序列维（dim=1）。cache 从 2 行变成 3 行。</p><p>位置也要接着往后数：start_pos = cache 长度 = 2，RoPE 取 freqs_cos[2:3]。如果忘了这一步，新 token 会被当成位置 0，生成就乱了。</p>',
+ f: 'K ← cat(K<sub>cache</sub>, k<sub>new</sub>), &nbsp; V ← cat(V<sub>cache</sub>, v<sub>new</sub>)',
+ shapes: [['输入', '[1, 1]（只有「吃」）'], ['k<sub>new</sub>, v<sub>new</sub>', '[1, 4]'], ['cache', '[2, 4] → [3, 4]']],
+ code: 'position_embeddings = (self.freqs_cos[start_pos:start_pos + seq_length],\n                       self.freqs_sin[start_pos:start_pos + seq_length])\n<span class="c"># Attention.forward：</span>\nif past_key_value is not None:\n    xk = torch.cat([past_key_value[0], xk], dim=1)\n    xv = torch.cat([past_key_value[1], xv], dim=1)\npast_kv = (xk, xv) if use_cache else None',
+ draw(L, t) {
+  const nodes = [], g = L.nar ? 16 : 40, RL = L.RL, cs = Math.min(L.nar ? 44 : 50, (L.W - 2 * L.padX - RL - g) / 8);
+  const ox = (L.W - (RL + 8 * cs + g)) / 2 + RL, y1 = L.nar ? 90 : 60, y2 = y1 + 2 * cs + 88;
+  const qO = seg(t, 0, .25), e = ease(seg(t, .3, .85)), up = 3.6;
+  nodes.push({t: 'box', k: 'chip', x: ox - RL, y: y1, w: RL + 2 * cs - 8, h: cs, label: '吃', sub: L.nar ? '' : '位置 2', lcls: 't-ttl', fill: 'o', tint: .22, stroke: 'accent', sw: 2.5});
+  nodes.push({t: 'path', k: 'ca', d: lineD(ox + 2 * cs - 4, y1 + cs / 2, ox + 2 * cs + 14, y1 + cs / 2), cls: 'arr', mk: 'ink2', o: qO});
+  nodes.push({t: 'mat', k: 'qn', x: ox + 2 * cs + 22, y: y1, data: [Q[2]], cs: Math.min(cs, (L.W - L.padX - (ox + 2 * cs + 22)) / 4), kind: 'q', name: 'q', label: 'q_{吃}', shape: '', op: () => qO});
+  nodes.push({t: 'text', k: 'sp', x: L.W / 2, y: y1 + cs + 26, s: 'start_pos = 2 → RoPE 用位置 2', cls: 't-sm t-c', o: qO});
+  nodes.push({t: 'box', k: 'cbox', x: ox - RL - 8, y: y2 - 40, w: RL + 8 * cs + g + 16, h: 3 * cs + 52, rx: 12, fill: 'k', tint: .05, stroke: 'k', dash: true, label: ''});
+  const pos = (i, j) => i === 2 ? [j, lerp(up, 2, e)] : [j, i];
+  const op = (i) => i === 2 ? seg(t, .05, .3) : 1;
+  nodes.push({t: 'mat', k: 'K', x: ox, y: y2, data: K.slice(0, 3), cs, kind: 'k', name: 'K', label: e > .95 ? 'K cache（3 行）' : 'K cache', shape: '', rl: TOK.slice(0, 3), live: true, pos, op,
+    boxes: [{r: 2, c: 0, h: 1, w: 4, a: true, op: e > .98 ? 1 : 0}]});
+  nodes.push({t: 'mat', k: 'V', x: ox + 4 * cs + g, y: y2, data: V.slice(0, 3), cs, kind: 'v', name: 'V', label: e > .95 ? 'V cache（3 行）' : 'V cache', shape: '', live: true, pos, op,
+    boxes: [{r: 2, c: 0, h: 1, w: 4, a: true, op: e > .98 ? 1 : 0}]});
+  nodes.push({t: 'text', k: 'cl', x: L.W / 2, y: y2 + 3 * cs + 36, s: '新的一行 torch.cat 到末尾（dim=1）', cls: 't-sm t-c', fill: 'k', o: seg(e, .9, 1)});
+  return {nodes, ro: `只为「吃」算了 1 行：k = ${rowv(K[2])}，v = ${rowv(V[2])}。历史的 2 行原封不动。`};
+ }},
+{title: '新的 q 对整张 cache 打分', dur: 7000, hold: 2600,
+ body: '<p>注意力只剩<b>一行</b>：新 token 的 <span class="q">q</span> 和 cache 里每一行 <span class="k">k</span> 做点积，得到 1 × 3 的<span class="s">分数</span>，softmax 后变成权重 a，再对 <span class="v">V cache</span> 的各行加权求和，得到输出 o。</p><p><b>为什么不需要因果掩码？</b>新 token 是序列里最靠后的那个，它本来就可以看见所有历史 token。代码里那行 mask 仍然执行，但 seq_len = 1 时 torch.full((1, 1), −inf).triu(1) 是个 0，加了等于没加。</p><p>这一步每层的代价是 1 × t，而不是 t × t。有 cache 时 MiniMind 走手写路径（Flash 路径要求 past_key_value is None）。</p>',
+ f: 'o = softmax(q K<sub>cache</sub><sup>T</sup> / √d) · V<sub>cache</sub>',
+ shapes: [['q', '[1, 4]'], ['K, V cache', '[3, 4]'], ['scores', '[1, 3]（官方 [1, 8, 1, t]）']],
+ code: 'scores = (xq @ xk.transpose(-2, -1)).float() / math.sqrt(self.head_dim)\nif self.is_causal:\n    scores[:, :, :, -seq_len:] += torch.full((seq_len, seq_len),\n        float("-inf"), device=scores.device).triu(1)   <span class="c"># seq_len=1 → 0</span>\noutput = self.attn_dropout(F.softmax(scores, dim=-1).type_as(xq)) @ xv',
+ draw(L, t) {
+  const sc = decodePhase(L, 3, t, false);
+  return {nodes: sc.nodes, ro: decodeRo(3, t)};
+ }},
+{title: 'cache 一行一行长大', dur: 10000, hold: 3000,
+ body: '<p>之后每一步都一样：输入 1 个 token → 算 1 行 q、k、v → k、v 追加进 cache → q 对整张 cache 打分 → 输出 → 采样下一个 token。</p><p>看 cache 从 4 行长到 7 行：每步新算的只有<b>高亮的那一行</b>，历史行一直不动。注意力那一列的长度随 cache 增长，所以每步的注意力代价是 O(t)。</p><p>结果与「不用 cache、每次整段重算再取最后一行」<b>完全相同</b>，readout 里给出了逐元素比对。KV cache 是纯粹的计算复用，不是近似。</p>',
+ f: 'cache 长度 t → 本步注意力 1 × t',
+ shapes: [['K, V cache', '[t, 4]，t = 4 … 7'], ['MiniMind 每层', '[1, t, 4, 96]']],
+ code: '<span class="c"># 教程 1.4 节的验证：</span>\nout = toy.generate(prompt, max_new_tokens=100, do_sample=False,\n                   use_cache=use_cache, eos_token_id=None)\nprint("两种方式生成的 100 个 token 完全一致:", torch.equal(outs[0], outs[1]))',
+ draw(L, t) {
+  const k = Math.min(3, Math.floor(t * 4)), u = t >= 1 ? 1 : t * 4 - k, n = 4 + k;
+  const sc = decodePhase(L, n, u, true), p = n - 1;
+  const ro = (u < .12 ? `输入「${TOK[p]}」（位置 ${p}）：算出 k、v 各 1 行，追加后 cache 长 ${n} 行。` : decodeRo(n, u)) +
+    (u >= 1 ? `<br>与不用 cache 整段重算的最后一行比对：max |差| = <b>${maxDiff(p) === 0 ? '0' : maxDiff(p).toExponential(1).replace('-', '−')}</b>（完全一致）` : '');
+  return {nodes: sc.nodes, ro};
+ }},
+{title: '显存账：每个 token 占多少 cache', dur: 4200, hold: 3000,
+ body: '<p>cache 省了计算，但要占显存。每个 token 在每一层都要存一份 k 和一份 v，每份是 KV 头数 × head_dim 个数：</p><p>MiniMind：2（K 和 V）× 8 层 × 4 个 KV 头 × 96 维 × 2 字节（bf16）= <b>12,288 字节 = 12 KB / token</b>。</p><p>它随序列长度和 batch <b>线性增长</b>。上下文开到 32768 时，一条序列的 cache 是 384 MB，已经是模型权重（约 64M 参数，bf16 约 122 MB）的 3 倍。这就是长上下文推理首先卡在显存上的原因。</p>',
+ f: 'cache 字节 = 2 × 层数 × KV 头数 × head_dim × seq_len × batch × 字节数',
+ shapes: [['每 token', '2×8×4×96×2 = 12288 B'], ['1 KB, 1 MB', '1024 B, 1024 KB']],
+ code: '<span class="c"># 每层 past_kv = (xk, xv)，形状 [B, T, n_kv_heads, head_dim]</span>\nprint(tuple(o.past_key_values[0][0].shape))\n<span class="c"># 官方 768×8 模型、长度 T 时：(1, T, 4, 96)</span>',
+ draw(L, t) {
+  const nodes = [], fac = [['2', 'K 和 V'], ['8', '层'], ['4', 'KV 头'], ['96', '头维度'], ['2', '字节']], val = [2, 8, 4, 96, 2];
+  const pw = L.W - 2 * L.padX, gx = L.nar ? 18 : 30, cw = Math.min(110, (pw - 4 * gx) / 5), x0 = (L.W - (5 * cw + 4 * gx)) / 2, y0 = 30;
+  const nOn = t >= 1 ? 5 : Math.floor(seg(t, 0, .5) * 5.99);
+  let prod = 1;
+  fac.forEach(([a, b], k) => {
+    const o = k < nOn ? 1 : .15; if (k < nOn) prod *= val[k];
+    nodes.push({t: 'box', k: 'f' + k, x: x0 + k * (cw + gx), y: y0, w: cw, h: 60, label: a, sub: b, lcls: 't-ttl', fill: k === 2 ? 'k' : 'accent', tint: .12, stroke: k === 2 ? 'k' : 'accent', o});
+    if (k) nodes.push({t: 'text', k: 'x' + k, x: x0 + k * (cw + gx) - gx / 2, y: y0 + 36, s: '×', cls: 't-mid t-c', o});
+  });
+  nodes.push({t: 'text', k: 'prod', x: L.W / 2, y: y0 + 104, s: nOn >= 5 ? '= 12,288 字节 = 12 KB / token' : `= ${prod.toLocaleString('en-US')}`, cls: 't-ttl t-c', fill: 'accent'});
+  const rows = [[512, '512 token'], [2048, '2048 token'], [8192, '8192 token'], [32768, '32768 token']];
+  const LW = L.nar ? 96 : 120, VW = L.nar ? 66 : 90, bx = L.padX + LW, bwMax = L.W - L.padX - VW - bx, yb = y0 + 150, rh = Math.min(L.nar ? 64 : 54, (L.H - yb - 50) / 5);
+  const e = ease(seg(t, .5, 1)), mb = n => n * PER_TOK / 1048576, maxMB = 384;
+  rows.forEach(([n, lab], k) => {
+    const y = yb + k * rh, w = Math.max(2, bwMax * mb(n) / maxMB * e);
+    nodes.push({t: 'text', k: 'bl' + k, x: bx - 10, y: y + 20, s: lab, cls: 't-sm t-e'});
+    nodes.push({t: 'box', k: 'bb' + k, x: bx, y: y + 4, w, h: 24, rx: 4, fill: 'k', tint: .75, stroke: 'k', sw: 1, label: ''});
+    nodes.push({t: 'text', k: 'bv' + k, x: bx + w + 8, y: y + 21, s: `${mb(n)} MB`, cls: 't-mid', o: e});
+  });
+  const y = yb + 4 * rh + 8, w = bwMax * 122 / maxMB * e;
+  nodes.push({t: 'text', k: 'wl', x: bx - 10, y: y + 20, s: '模型权重', cls: 't-sm t-e'});
+  nodes.push({t: 'box', k: 'wb', x: bx, y: y + 4, w: Math.max(2, w), h: 24, rx: 4, fill: 'x', tint: .35, stroke: 'x', sw: 1, dash: true, label: ''});
+  nodes.push({t: 'text', k: 'wv', x: bx + w + 8, y: y + 21, s: '≈ 122 MB', cls: 't-mid', o: e});
+  return {nodes, ro: '一条 2048 token 的序列：12 KB × 2048 = <b>24 MB</b>；batch = 16 就是 384 MB。注意存的是 repeat_kv <b>之前</b>的 4 个 KV 头。'};
+ }},
+{title: 'GQA：KV 头越少，cache 越小', dur: 3000, hold: 3000,
+ body: '<p>cache 大小和 <b>KV 头数</b>成正比，和 Q 头数无关。所以减少 KV 头是压缩 cache 最直接的办法：</p><p><b>MHA</b>：8 个 Q 头各有自己的 K、V，24 KB / token。<b>GQA</b>（MiniMind）：每 2 个 Q 头共用一组 K、V，只存 4 组，12 KB / token，<b>减半</b>。<b>MQA</b>：所有 Q 头共用 1 组，只要 3 KB，但效果下降更明显。</p><p>cache 里只存这几组；算注意力时 repeat_kv 才临时复制成 8 份对齐 Q 头。GQA 主要省的是推理显存和带宽，训练计算量节省不多。</p>',
+ f: 'cache ∝ n_kv_heads <span class="n">（8 → 4 → 1）</span>',
+ shapes: [['MHA', '8 KV 头：24 KB / token'], ['GQA（MiniMind）', '4 KV 头：12 KB / token'], ['MQA', '1 KV 头：3 KB / token']],
+ code: 'self.k_proj = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=False)\n<span class="c"># 存进 cache 的是 repeat_kv 之前的 xk、xv</span>\npast_kv = (xk, xv) if use_cache else None\nxk = repeat_kv(xk, self.n_rep)   <span class="c"># 4 头 → 8 头，只在计算时</span>',
+ draw(L, t) {
+  const nodes = [], rows = [['MHA', 8], ['GQA · MiniMind', 4], ['MQA', 1]], e = ease(seg(t, .3, 1));
+  const qw = L.nar ? 15 : 24, qg = L.nar ? 4 : 6, sw = 8 * qw + 7 * qg, bh = (L.H - 40) / 3;
+  const sx = L.padX + (L.nar ? 0 : 20), bx = sx + sw + (L.nar ? 18 : 40), bwMax = L.W - L.padX - bx - (L.nar ? 4 : 120);
+  rows.forEach(([nm, g], k) => {
+    const y = 24 + k * bh, hl = g === 4;
+    nodes.push({t: 'text', k: 'nm' + k, x: sx, y: y + 16, s: `${nm}：${g} 个 KV 头`, cls: 't-mid', fill: hl ? 'accent' : null});
+    for (let h = 0; h < 8; h++) {
+      nodes.push({t: 'box', k: `q${k}_${h}`, x: sx + h * (qw + qg), y: y + 32, w: qw, h: qw, rx: 3, fill: 'q', tint: .5, stroke: 'q', sw: 1, label: ''});
+    }
+    const per = 8 / g;
+    for (let c = 0; c < g; c++) {
+      const xa = sx + c * per * (qw + qg), w = per * (qw + qg) - qg;
+      nodes.push({t: 'box', k: `k${k}_${c}`, x: xa, y: y + 32 + qw + 8, w, h: qw, rx: 3, fill: 'k', tint: .6, stroke: 'k', sw: 1, label: ''});
+      nodes.push({t: 'box', k: `v${k}_${c}`, x: xa, y: y + 32 + 2 * qw + 12, w, h: qw, rx: 3, fill: 'v', tint: .6, stroke: 'v', sw: 1, label: ''});
+    }
+    const kbt = 2 * 8 * g * 96 * 2 / 1024, w = Math.max(2, bwMax * kbt / 24 * e), yb = y + 32 + qw;
+    nodes.push({t: 'box', k: 'bar' + k, x: bx, y: yb, w, h: 22, rx: 4, fill: hl ? 'accent' : 'k', tint: hl ? .8 : .55, stroke: hl ? 'accent' : 'k', sw: 1, label: ''});
+    nodes.push({t: 'text', k: 'bv' + k, x: bx, y: yb - 10, s: `${kbt} KB / token`, cls: 't-mid', o: e});
+    nodes.push({t: 'text', k: 'bm' + k, x: bx, y: yb + 44, s: `32K 上下文：${kbt * 32} MB`, cls: 't-sm', o: e});
+  });
+  return {nodes, ro: '蓝 = Q 头，红 = K 头，绿 = V 头；横向对齐表示哪些 Q 头共用同一组 K、V。MHA → GQA 每 token 从 24 KB 降到 <b>12 KB</b>。'};
+ }},
+{title: '每个 token 的计算量：O(t²) 对 O(t)', dur: 3200, hold: 3200,
+ body: '<p>按 MiniMind 的真实尺寸估算生成第 t 个 token 的 FLOPs（约 64M 参数，线性层每 token 约 2 × 参数量 ≈ 128 MFLOPs）：</p><p><b>不用 cache</b>：整段 t 个 token 全部重算。线性层 t × 128M 随 t 线性增长，注意力 ∝ t² 二次增长，序列越长越占主导，所以每 token 是 O(t²)。2048 时约 313 GFLOPs。<br><b>用 cache</b>：线性层只算 1 个 token（固定 128M），注意力是 1 × t，每 token 是 O(t)，而且主要是那个常数项。2048 时约 178 MFLOPs，<b>相差约 1760 倍</b>。</p><p>注意两个面板的单位不同（G 和 M）。实际 decode 速度还受显存带宽限制：每步都要读一遍全部权重和整个 cache，cache 越大越慢。点柱子看具体数。</p>',
+ f: 'no cache: t·P + c·t(t+1)/2 &nbsp; vs &nbsp; cache: P + c·t',
+ shapes: [['P', '2 × 63.9M ≈ 128 MFLOPs'], ['c', '每层 4×768 × 8 层 = 24576 FLOPs / 个 key']],
+ code: '<span class="c"># use_cache=True：每次 forward 只喂新 token</span>\noutputs = self.forward(input_ids[:, past_len:], attention_mask, past_key_values, use_cache=True)',
+ draw(L, t, st) {
+  const nodes = [], e = ease(t), sel = st.sel10 != null ? st.sel10 : 7;
+  const x0 = L.padX + (L.nar ? 6 : 30), x1 = L.W - L.padX - (L.nar ? 0 : 20), slot = (x1 - x0) / 8, bw = Math.min(44, slot * .62);
+  const panels = [{k: 'a', ttl: '不用 cache（GFLOPs / token）', f: noCache, unit: 1e9, col: 'k'}, {k: 'b', ttl: '用 cache（MFLOPs / token）', f: withCache, unit: 1e6, col: 'v'}];
+  const ph = (L.H - 70) / 2;
+  panels.forEach((pn, pi) => {
+    const yT = 16 + pi * (ph + 18), yA = yT + 46, yB = yT + ph - 34, mx = pn.f(2048) / pn.unit;
+    nodes.push({t: 'text', k: 'tt' + pn.k, x: x0, y: yT + 14, s: pn.ttl, cls: 't-mid', fill: pn.col});
+    nodes.push({t: 'path', k: 'ax' + pn.k, d: lineD(x0, yB, x1, yB), cls: 'pth', stroke: 'ink2', sw: 1.2});
+    TS.forEach((T0, i) => {
+      const v = pn.f(T0) / pn.unit, h = Math.max(2, (yB - yA) * v / mx * e), x = x0 + i * slot + (slot - bw) / 2, on = i === sel;
+      nodes.push({t: 'box', k: `b${pn.k}${i}`, x, y: yB - h, w: bw, h, rx: 3, fill: pn.col, tint: on ? .95 : .55, stroke: on ? 'accent' : pn.col, sw: on ? 2.5 : 1, label: '',
+        click: () => { st.sel10 = i; P.render(); }});
+      nodes.push({t: 'text', k: `v${pn.k}${i}`, x: x + bw / 2, y: yB - h - 7, s: String(Math.round(v)), cls: 't-sm t-c', o: e});
+      nodes.push({t: 'text', k: `x${pn.k}${i}`, x: x + bw / 2, y: yB + 20, s: String(T0), cls: 't-sm t-c'});
+    });
+  });
+  nodes.push({t: 'text', k: 'xl', x: (x0 + x1) / 2, y: L.H - 12, s: '当前上下文长度 t', cls: 't-sm t-c'});
+  const T0 = TS[sel], a = noCache(T0), b = withCache(T0);
+  return {nodes, ro: `t = ${T0}：不用 cache ≈ <b>${(a / 1e9).toFixed(1)} GFLOPs</b>（线性层 ${(T0 * MM.plin / 1e9).toFixed(1)} G + 注意力 ${(MM.attn * T0 * (T0 + 1) / 2 / 1e9).toFixed(1)} G）；用 cache ≈ <b>${(b / 1e6).toFixed(0)} MFLOPs</b>；相差 ${Math.round(a / b)} 倍。`};
+ }}
+];
+const P = VZ.player({steps, layout, state: {}});
+
+}
+</script>
+</body>
+</html>
