@@ -227,3 +227,6 @@ __marimo__/
 
 # 动画的构建产物要提交
 !llm-animations/dist/
+
+# Manim render cache
+explainer-videos/_src/media/

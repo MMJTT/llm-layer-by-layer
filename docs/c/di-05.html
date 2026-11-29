@@ -421,7 +421,7 @@ DeepSeek-V3 (MLA)          68.6KB         0.27GB         2.14GB         8.58GB  
 <li>预分配的形状是 <code>[L=4, B=1, max_len=115, n_kv=2, d_h=32]</code>，fp32 下 K+V 共 230 KB，与公式 <span class="mjx">\(2\times L\times n_{kv}\times d_h\times 4\text{B}\times \text{max\_len}\)</span> 完全吻合。</li>
 <li>这个 cache 的问题是：<code>max_len</code> 必须事先定死，而且整批序列共用一个长度——这就是下一节 PagedAttention 要解决的。</li>
 </ul></div><div class="md"><hr />
-<h2 id="di-05-s13">5.3 PagedAttention（vLLM）</h2></div><figure class="vid" data-vid="kvcache"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>KV cache 与 PagedAttention</b><span class="vid-meta">2:46 · 3.1 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：KV cache 与 PagedAttention"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="di-05-s14">预分配带来的三种浪费</h3>
+<h2 id="di-05-s13">5.3 PagedAttention（vLLM）</h2></div><figure class="vid" data-vid="kvcache"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>KV cache 与 PagedAttention</b><span class="vid-meta">8:38 · 9.6 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：KV cache 与 PagedAttention"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="di-05-s14">预分配带来的三种浪费</h3>
 <p>静态 cache 简单，但一个服务同时有几百个请求，每个请求<strong>事先不知道会生成多长</strong>。如果每个请求都按 <code>max_len</code> 预分配一段连续显存：</p>
 <ol>
 <li><strong>预留浪费（reservation）</strong>：请求才生成到第 100 个 token，后面 1900 个位置已经被占住，别人用不了。</li>
