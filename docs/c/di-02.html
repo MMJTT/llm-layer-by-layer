@@ -316,7 +316,7 @@ rank3 | all_reduce 与 reduce_scatter+all_gather 的最大差 = 0.00e+00</pre></
 <li><strong>树形（tree）</strong>：沿二叉树先 reduce 到根、再 broadcast 下来，延迟项是 <span class="mjx">\(O(\log N)\alpha\)</span>；NCCL 用「双二叉树」（double binary tree），把数据流水线化后带宽项也接近 <span class="mjx">\(2M\beta\)</span>。NCCL 会按消息大小和拓扑自动在 ring 和 tree 之间选（<code>NCCL_ALGO</code> 可以强制指定）。</li>
 <li><strong>分层 / 2D</strong>：节点内 GPU 间是 NVLink（快），节点间是 InfiniBand/以太网（慢）。分层 all-reduce 先在节点内 reduce-scatter，再在节点间对各自那段做 all-reduce，最后节点内 all-gather，让慢链路上只走 <span class="mjx">\(1/G\)</span> 的数据（<span class="mjx">\(G\)</span> = 每节点 GPU 数）。</li>
 </ul>
-<p>带宽量级（单卡/单端口，都是<strong>约数</strong>，以厂商规格为准）：</p>
+<p>带宽量级（单卡/单端口）。NVLink 和 PCIe 的数字来自 NVIDIA 的 <em>NVIDIA Hopper Architecture In-Depth</em> 技术博客（A100 有 12 条三代 NVLink，共 600 GB/s；H100 有 18 条四代 NVLink，共 900 GB/s；PCIe 4.0 / 5.0 x16 每个方向 32 / 64 GB/s）和 NVLink 产品页（Blackwell 五代 NVLink 每卡 1,800 GB/s），InfiniBand 速率来自 NVIDIA Quantum-2 固件文档的速率表：</p>
 <div class="scroll tbl"><table>
 <thead>
 <tr>
@@ -741,7 +741,7 @@ rank3 | find_unused_parameters=True: 两次迭代都正常；head_b.weight.grad 
 <li><strong>未使用参数</strong>：<code>find_unused_parameters=False</code> 时，第 1 次迭代还能过，<strong>第 2 次迭代</strong>报错 "Expected to have finished reduction in the prior iteration before starting a new one"：上一轮 <code>head_b</code> 的梯度 hook 一直没触发，DDP 认为上一轮的 reduce 还没完成。设成 True 后两次迭代都正常，<code>head_b.weight.grad</code> 保持 <code>None</code>（DDP 只是把它标记为就绪，不会凭空造一个梯度）。</li>
 </ul>
 <hr />
-<h2 id="di-02-s17">2.8 真实做法：MiniMind 官方训练脚本的 DDP 写法【需要 GPU，本次未运行】</h2>
+<h2 id="di-02-s17">2.8 真实做法：MiniMind 官方训练脚本的 DDP 写法【需要 GPU】</h2>
 <p>据 MiniMind 教程第 2 章（<code>02_预训练.ipynb</code> 2.4、2.7 节）对官方 <code>trainer/train_pretrain.py</code> 的梳理，DDP 相关的部分是：</p>
 <pre class="hl"><code><span class="c1"># 1) 是否是 torchrun 启动：torchrun 会给每个进程设置 RANK / LOCAL_RANK / WORLD_SIZE 环境变量</span>
 <span class="n">ddp</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"RANK"</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">))</span> <span class="o">!=</span> <span class="o">-</span><span class="mi">1</span>
@@ -759,12 +759,12 @@ rank3 | find_unused_parameters=True: 两次迭代都正常；head_b.weight.grad 
 <span class="n">train_sampler</span> <span class="o">=</span> <span class="n">DistributedSampler</span><span class="p">(</span><span class="n">train_ds</span><span class="p">)</span> <span class="k">if</span> <span class="n">ddp</span> <span class="k">else</span> <span class="kc">None</span>
 
 <span class="c1"># 4) 包 DDP；RoPE 的预计算表是常量 buffer，让 DDP 忽略它，不必每步广播</span>
-<span class="n">model</span><span class="o">.</span><span class="n">_ddp_params_and_buffers_to_ignore</span> <span class="o">=</span> <span class="p">{</span><span class="o">...</span><span class="p">}</span>   <span class="c1"># 早期版本是 {"pos_cis"}；新版本 RoPE buffer 叫 freqs_cos / freqs_sin</span>
+<span class="n">model</span><span class="o">.</span><span class="n">_ddp_params_and_buffers_to_ignore</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"freqs_cos"</span><span class="p">,</span> <span class="s2">"freqs_sin"</span><span class="p">}</span>   <span class="c1"># 2025-10～2026-04 的写法，见下面第（2）点</span>
 <span class="n">model</span> <span class="o">=</span> <span class="n">DistributedDataParallel</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">device_ids</span><span class="o">=</span><span class="p">[</span><span class="n">local_rank</span><span class="p">])</span>
 
 <span class="c1"># 5) 存盘时剥壳：model.module.state_dict()（以及 torch.compile 的 _orig_mod）</span>
 </code></pre>
-<p>注意两点：（1）官方的梯度累积循环里<strong>没有</strong>用 <code>no_sync()</code>，所以每个 micro-batch 都会触发一次梯度 all-reduce（2.6 节的「不用 no_sync」情形）；对 64M 的模型和 8 卡以内的单机来说通信很便宜，影响不大，模型大了就该加上。（2）上面 <code>_ddp_params_and_buffers_to_ignore</code> 的具体集合在不同版本里不同（本教程能查到的早期版本是 <code>{"pos_cis"}</code>），以你手上的代码为准；作用都是「不同步这些常量 buffer」。</p>
+<p>注意两点：（1）官方的梯度累积循环里<strong>没有</strong>用 <code>no_sync()</code>，所以每个 micro-batch 都会触发一次梯度 all-reduce（2.6 节的「不用 no_sync」情形）；对 64M 的模型和 8 卡以内的单机来说通信很便宜，影响不大，模型大了就该加上。（2）<code>_ddp_params_and_buffers_to_ignore</code> 这一行在 MiniMind 仓库里变过三次：2025-02-09 的 commit 58e3af0（add minimind2）里是 <code>{"pos_cis"}</code>；2025-10-23 的 commit fa7dff8 把 RoPE buffer 改名后写成 <code>{"freqs_cos", "freqs_sin"}</code>；2026-04-21 的 commit 5416a44 从 <code>trainer/train_pretrain.py</code> 里删掉了这一行，现在的 master 直接 <code>DistributedDataParallel(model, device_ids=[local_rank])</code>。有这一行的版本，作用都是「不同步这些常量 buffer」。</p>
 <h3 id="di-02-s18">torchrun 命令</h3>
 <pre class="hl"><code><span class="c1"># 单机 8 卡</span>
 torchrun<span class="w"> </span>--nproc_per_node<span class="w"> </span><span class="m">8</span><span class="w"> </span>train_pretrain.py

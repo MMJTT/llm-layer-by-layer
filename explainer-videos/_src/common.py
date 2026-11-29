@@ -159,7 +159,10 @@ class Explainer(Scene):
             swap.append(FadeOut(self.cap, run_time=0.25))
         if anims:
             rt = run_time if run_time is not None else 1.2
-            self.play(*swap, *anims, run_time=rt)
+            for an in anims:
+                an.run_time = rt
+            # caption swap keeps its own short fade; the drawing anims use rt
+            self.play(AnimationGroup(*swap, Wait(run_time=rt)), *anims)
         else:
             self.play(*swap, run_time=0.3)
         self.cap = new

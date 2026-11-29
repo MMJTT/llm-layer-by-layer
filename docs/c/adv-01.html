@@ -219,7 +219,7 @@ N=16  总参数  6.29M  耗时  16.51 ms
 </tbody>
 </table></div>
 <p>一个容易忽略的细节：top-1 再归一化后权重恒等于 1，<code>topk_weight</code> 对路由器<strong>没有梯度</strong>，路由器就学不到东西。MiniMind 用 <code>top1 - top1.detach() + 1.0</code> 让前向数值是 1、反向梯度等于 top1 概率的梯度，这是直通估计（straight-through）的常见写法。</p></div><div class="md"><hr />
-<h2 id="adv-01-s5">2 门控与 Top-K 路由</h2></div><figure class="vid" data-vid="moe"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>MoE：路由、Top-K 与负载均衡</b><span class="vid-meta">2:49 · 3.8 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：MoE：路由、Top-K 与负载均衡"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="adv-01-s6">2.1 公式</h3>
+<h2 id="adv-01-s5">2 门控与 Top-K 路由</h2></div><figure class="vid" data-vid="moe"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>MoE：路由、Top-K 与负载均衡</b><span class="vid-meta">2:49 · 3.3 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：MoE：路由、Top-K 与负载均衡"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="adv-01-s6">2.1 公式</h3>
 <p>DeepSeekMoE（arXiv 2401.06066，§2 式 (3)–(5)）把一个 MoE 层写成（这里先不看共享专家）：</p>
 <p><span class="mjx d">\[
 h_t=\sum_{i=1}^{N}\big(g_{i,t}\,\mathrm{FFN}_i(u_t)\big)+u_t,\qquad
@@ -899,7 +899,7 @@ MTP 模块（D=1，embedding 和输出头与主模型共享）约 11.6B，不计
 <p><strong>Q10：专家并行里一次 MoE 前向有几次 all-to-all？负载不均对它有什么影响？</strong></p>
 <details><summary>参考答案</summary><div class="det"><p>两次：dispatch（token 发到专家所在 rank）和 combine（结果发回）。反向再各一次。热门专家所在的 rank 收发数据最多、计算最多，整个 EP 组都要等它，所以负载均衡直接决定吞吐；这也是 V2 引入设备级、通信均衡损失的原因。</p></div></details>
 <p><strong>Q11：MoE 训练不稳定（loss spike）的常见来源和对策？</strong></p>
-<details><summary>参考答案</summary><div class="det"><p>路由器 logits 过大导致数值问题、路由突变、负载坍缩。对策：路由器在 fp32 下计算（Switch 的 selective precision）；ST-MoE 的 router z-loss 惩罚 logits 的 logsumexp（未核对具体系数）；更小的初始化；负载均衡（辅助损失或 bias）。V3 论文称训练全程没有不可恢复的 loss spike、没有回滚。</p></div></details></div><div class="md"><h3 id="adv-01-s32">延伸阅读</h3>
+<details><summary>参考答案</summary><div class="det"><p>路由器 logits 过大导致数值问题、路由突变、负载坍缩。对策：路由器在 fp32 下计算（Switch 的 selective precision）；ST-MoE（arXiv 2202.08906 §3.3）的 router z-loss <span class="mjx">\(L_z=\frac1B\sum_{i=1}^B\big(\log\sum_{j=1}^N e^{x^{(i)}_j}\big)^2\)</span> 惩罚路由 logits 的 logsumexp 的平方，论文按超参搜索取系数 <span class="mjx">\(c_z=0.001\)</span> 加进总损失；更小的初始化；负载均衡（辅助损失或 bias）。V3 论文称训练全程没有不可恢复的 loss spike、没有回滚。</p></div></details></div><div class="md"><h3 id="adv-01-s32">延伸阅读</h3>
 <ul>
 <li>Shazeer et al., <em>Outrageously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer</em>, arXiv 1701.06538</li>
 <li>Lepikhin et al., <em>GShard: Scaling Giant Models with Conditional Computation and Automatic Sharding</em>, arXiv 2006.16668</li>

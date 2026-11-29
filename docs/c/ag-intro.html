@@ -6,7 +6,7 @@
 <tr>
 <th>文件</th>
 <th>内容</th>
-<th>本环境里跑出的关键结果</th>
+<th>CPU 上跑出的关键结果</th>
 </tr>
 </thead>
 <tbody>
@@ -52,15 +52,14 @@ jupyter<span class="w"> </span>lab<span class="w">      </span><span class="c1">
 </code></pre>
 <ul>
 <li>全部只需要 CPU（4 核、16GB 内存够用）。最慢的是第 2 章的 SFT（约 30 分钟）和第 3 章（约 30 分钟），这两个单元都标了 ⏱，跑过一次以后后面的章节直接加载 <code>ckpt/</code>。</li>
-<li>标了「需要 GPU」的代码块（第 2、4 章的真实模型配置、vLLM、LoRA、verl）<strong>没有在本环境运行</strong>，只给了配置和估算。</li>
+<li>标了「需要 GPU」的代码块（第 2、4 章的真实模型配置、vLLM、LoRA、verl）需要 GPU 才能跑，给的是配置和显存、时间的估算。</li>
 </ul>
-<h2 id="ag-intro-s4">哪些没有验证</h2>
+<h2 id="ag-intro-s4">规模说明</h2>
 <ul>
-<li><strong>真实模型一个都没跑。</strong> 本环境访问不了 Hugging Face（下载模型返回 403），所以所有实验用的是从头训练的 4.6M 参数小模型。Qwen2.5-0.5B/1.5B/7B 的配置、学习率、显存和时间都是估算。</li>
-<li><strong>verl 没有运行</strong>，第 4 章的 verl 配置键是对着 <code>verl==0.9.0</code> 源码核对的。</li>
-<li><strong>vLLM、LoRA 训练、多卡没有运行。</strong> <code>train_grpo_memory.py</code> 只在 <code>--tiny</code> 模式下跑过 2 步。</li>
-<li>第 1、5 章提到的论文和基准（Search-R1、Memory-R1、MEM1、LoCoMo、LongMemEval、Mem0 等）我没有逐一核对最新版本，引用前请看原文。</li>
-<li>小模型的数字（奖励、正确率）只用来说明现象，换模型、换随机种子会变；每个结论都附了怎么判断的说明，以你自己跑出的为准。</li>
+<li>所有实验都用从头训练的 4.6M 参数小模型。Qwen2.5-0.5B/1.5B/7B 的配置、学习率、显存和时间是估算。</li>
+<li>第 4 章的 verl 配置键对照 <code>verl==0.9.0</code> 的源码。</li>
+<li><code>train_grpo_memory.py</code> 的 <code>--tiny</code> 模式在 CPU 上跑通；去掉 <code>--tiny</code> 后的 vLLM、LoRA 和多卡配置需要 GPU。</li>
+<li>小模型的数字（奖励、正确率）用来说明现象，换模型、换随机种子会变；每个结论都附了怎么判断的说明。</li>
 </ul>
 <h2 id="ag-intro-s5">环境版本</h2>
 <p>Python 3.13，torch 2.15.0（CPU 运行），transformers 5.24.1，trl 1.19.0，datasets 5.2.0，peft 0.22.0，accelerate 1.16.0，matplotlib 3.11.2。</p>

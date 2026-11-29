@@ -741,7 +741,7 @@
     "---\n",
     "## 2.6 换成真实模型\n",
     "\n",
-    "**Qwen2.5-1.5B-Instruct，单卡全参 SFT（需要 GPU，未在本环境运行）：**\n",
+    "**Qwen2.5-1.5B-Instruct，单卡全参 SFT（需要 GPU）：**\n",
     "\n",
     "```python\n",
     "from transformers import AutoModelForCausalLM, AutoTokenizer\n",

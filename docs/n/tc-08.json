@@ -510,7 +510,7 @@
     "\n",
     "$$\\hat m_t=\\frac{m_t}{1-\\beta^t}.$$\n",
     "\n",
-    "TensorBoard / wandb 界面上的 smoothing 滑块做的也是这类指数平滑（各家具体实现不同，未逐一核对）。下面是 30 行的日志器，后面所有实验都用它。"
+    "TensorBoard 界面上的 smoothing 滑块做的就是这件事：从 0 开始做 EMA，再除以 $1-s^t$（$s$ 是滑块的值；tensorboard 仓库 `webapp/widgets/line_chart_v2/data_transformer.ts`）。下面是 30 行的日志器，后面所有实验都用它。"
    ]
   },
   {
@@ -1661,7 +1661,7 @@
     "\n",
     "### 5.1 MiniMind 官方脚本打印了什么、少了什么\n",
     "\n",
-    "`minimind-tutorial` 第 0 章 0.7 节和第 2 章 2.4 节精读过 `trainer/train_pretrain.py`：`train_epoch` 每 `log_interval` 步打印一次当前 step、loss 和 lr（具体格式以官方代码为准），加 `--use_wandb` 时把这些量写进实验跟踪工具。注意两点（第 2 点来自另一个任务读官方代码的记录）：\n",
+    "`minimind-tutorial` 第 0 章 0.7 节和第 2 章 2.4 节精读过 `trainer/train_pretrain.py`：`train_epoch` 每 `log_interval` 步用 `Logger` 打印一行 `Epoch:[1/2](100/…), loss: …, logits_loss: …, aux_loss: …, lr: …, epoch_time: …min`，加 `--use_wandb` 时把 loss、logits_loss、aux_loss、learning_rate、epoch_time 写进实验跟踪工具。注意两点：\n",
     "\n",
     "1. 官方循环里调用了 `torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)`，但**没有把它的返回值（clip 前的 grad norm）记下来**；`minimind-tutorial` 第 2 章 2.5 节的 CPU 版是「额外」记录了梯度范数。\n",
     "2. `--use_wandb` 实际是 `import swanlab as wandb`（接口兼容 wandb），需要 swanlab 账号。不想注册的话用 TensorBoard：`from torch.utils.tensorboard import SummaryWriter`，`writer.add_scalar(\"loss\", loss, step)`，本地 `tensorboard --logdir runs` 就能看，和本章的 `Logger` 一样只是一个「存标量」的东西。\n",
@@ -1688,7 +1688,7 @@
     "```\n",
     "\n",
     "```bash\n",
-    "# 【需要 GPU，本次未运行】8 卡 DDP 预训练（在 minimind/trainer/ 目录下）\n",
+    "# 【需要 GPU】8 卡 DDP 预训练（在 minimind/trainer/ 目录下）\n",
     "torchrun --nproc_per_node 8 train_pretrain.py --batch_size 32 --accumulation_steps 1 --learning_rate 5e-4 --log_interval 50\n",
     "```\n",
     "\n",

@@ -649,7 +649,7 @@ causality_check(t=16)：正确 0.00e+00   泄漏 7.838</pre><img class="fig" loa
 <ul>
 <li><strong>右 padding</strong>：最长的那条（带 system prompt 的 prompt2）没有 pad，结果和逐条一样；两条短的后面各有 20 个左右的 pad，新 token 接在 pad 后面生成。传了 mask 两条都答错（<code>1+5=7</code>、<code>11+9=16</code>），不传 mask 时 prompt1 直接开始复读 <code>&lt;/think&gt;</code>，prompt3 碰巧答对。<strong>怎么做都不可靠</strong>。（右 padding 时三条 prompt 的最后一个真实 token 不在同一列，所以最后一列不比较。）</li>
 <li><strong>左 padding + mask</strong>：3 条全部和逐条生成一致，第一步 logits 的差在 <span class="mjx">\(10^{-6}\)</span> 量级（浮点误差）。</li>
-<li><strong>为什么 MiniMind 左 padding 不需要传 position_ids？</strong> MiniMind 的 <code>generate</code> 里位置是从 0 连续编号的，左边有 pad 的样本，真实 token 的位置被整体往后挪了几格。但 RoPE 的注意力分数只依赖<strong>相对位置</strong> <span class="mjx">\(m-n\)</span>（见 <code>handwritten-code-tutorial</code> 第 4 章），所有真实 token 一起平移，分数不变。绝对位置编码（GPT-2 那种）就不行，要按 mask 重新算 position_ids，HF 的 <code>generate</code> 一般会用 <code>attention_mask.cumsum(-1) - 1</code> 来算。</li>
+<li><strong>为什么 MiniMind 左 padding 不需要传 position_ids？</strong> MiniMind 的 <code>generate</code> 里位置是从 0 连续编号的，左边有 pad 的样本，真实 token 的位置被整体往后挪了几格。但 RoPE 的注意力分数只依赖<strong>相对位置</strong> <span class="mjx">\(m-n\)</span>（见 <code>handwritten-code-tutorial</code> 第 4 章），所有真实 token 一起平移，分数不变。绝对位置编码（GPT-2 那种）就不行，要按 mask 重新算 position_ids，HF 的 <code>generate</code> 在没传 position_ids 时用 <code>attention_mask.long().cumsum(-1) - 1</code> 来算，pad 位置再填一个固定值（当前 main 分支 <code>generation/utils.py</code> 的 <code>_prepare_position_ids_for_generation</code> 填 0，v4.45.0 里 Llama 的 <code>prepare_inputs_for_generation</code> 填 1）。</li>
 <li><strong>左 padding 不传 mask</strong> 在这个玩具上碰巧答案一样，但第一步 logits 已经和逐条生成不同了（最后一列），模型确实「看」了 pad，只是这几个 pad 的影响还没大到改变 argmax。真实场景里 pad 一多，就会出现「同一个问题，单条问和批量问答案不一样」的线上 bug。</li>
 </ul>
 <p>一个实用的回归测试：<strong>批量生成的结果必须和逐条生成逐 token 一致</strong>（贪心解码下），把它写进推理服务的 CI。</p>
@@ -1193,7 +1193,7 @@ loss 最高的 30 条里，有 10 条是被改错答案的（一共 15 条）</p
                       rank1 的 dropout mask [0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1]  完全相同？True
 seed + rank         rank0 的 dropout mask [0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1]
                       rank1 的 dropout mask [1, 1, 1, 1, 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 1, 1]  完全相同？False
-（2 个 gloo 进程，用时 4s）</pre></div></div><div class="md"><h3 id="tc-10-s33">10.8.3 其余的坑（代码片段）【需要 GPU，本次未运行】</h3>
+（2 个 gloo 进程，用时 4s）</pre></div></div><div class="md"><h3 id="tc-10-s33">10.8.3 其余的坑（代码片段）【需要 GPU】</h3>
 <pre class="hl"><code><span class="c1"># ① 只在 rank 0 存盘 / 评测，其它 rank 在下一个 collective 处等它 —— 等太久会超时（NCCL 默认超时数十分钟，看起来像「卡住」）</span>
 <span class="k">if</span> <span class="n">dist</span><span class="o">.</span><span class="n">get_rank</span><span class="p">()</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
     <span class="n">torch</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">module</span><span class="o">.</span><span class="n">state_dict</span><span class="p">(),</span> <span class="n">path</span><span class="p">)</span>      <span class="c1"># ② 存盘要剥壳：model.module（DDP）/ model._orig_mod（torch.compile）</span>
@@ -1345,14 +1345,14 @@ strict=False 加载：missing 25 个、unexpected 25 个 —— 一个参数都�
 </tr>
 </tbody>
 </table></div>
-<h3 id="tc-10-s36">第一次在 8 卡 H20 上跑 MiniMind 官方脚本之前：5 个冒烟测试【需要 GPU，本次未运行】</h3>
-<p>直接 <code>torchrun --nproc_per_node 8</code> 跑全量数据，出了问题你根本不知道是数据、代码、还是分布式的锅。按下面的顺序，每一步几分钟，前一步过了再走下一步。官方参数名见 <code>minimind-tutorial</code> 第 2 章 2.4 节的表，数据文件路径的参数名以官方 <code>argparse</code> 为准：</p>
+<h3 id="tc-10-s36">第一次在 8 卡 H20 上跑 MiniMind 官方脚本之前：5 个冒烟测试【需要 GPU】</h3>
+<p>直接 <code>torchrun --nproc_per_node 8</code> 跑全量数据，出了问题你根本不知道是数据、代码、还是分布式的锅。按下面的顺序，每一步几分钟，前一步过了再走下一步。官方参数名见 <code>minimind-tutorial</code> 第 2 章 2.4 节的表，数据文件路径用 <code>--data_path</code>：</p>
 <pre class="hl"><code><span class="nb">cd</span><span class="w"> </span>minimind/trainer
 <span class="c1"># ① tiny 数据：从全量 jsonl 里截 2000 行，先确认 Dataset 能读、能 collate，并把第一个 batch 的 token 和 labels decode 出来看（10.2.2）</span>
 head<span class="w"> </span>-n<span class="w"> </span><span class="m">2000</span><span class="w"> </span>../dataset/pretrain_t2t_mini.jsonl<span class="w"> </span>&gt;<span class="w"> </span>../dataset/pretrain_tiny.jsonl
 
 <span class="c1"># ② 单卡、几十步：确认第 1 步 loss ≈ ln(6400) = 8.76，lr / grad_norm 日志正常，显存峰值多少（10.7），每步耗时多少</span>
-<span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>python<span class="w"> </span>train_pretrain.py<span class="w"> </span>--epochs<span class="w"> </span><span class="m">1</span><span class="w"> </span>--batch_size<span class="w"> </span><span class="m">8</span><span class="w"> </span>--accumulation_steps<span class="w"> </span><span class="m">1</span><span class="w">   </span><span class="c1"># + 指向 pretrain_tiny.jsonl 的数据参数</span>
+<span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>python<span class="w"> </span>train_pretrain.py<span class="w"> </span>--epochs<span class="w"> </span><span class="m">1</span><span class="w"> </span>--batch_size<span class="w"> </span><span class="m">8</span><span class="w"> </span>--accumulation_steps<span class="w"> </span><span class="m">1</span><span class="w"> </span>--data_path<span class="w"> </span>../dataset/pretrain_tiny.jsonl
 
 <span class="c1"># ③ overfit 一个 batch：再截 8 行，训几十个 epoch，loss 必须压到 0.1 以下，并且用 eval 脚本在这 8 条上生成能复现原文（10.1）</span>
 head<span class="w"> </span>-n<span class="w"> </span><span class="m">8</span><span class="w"> </span>../dataset/pretrain_t2t_mini.jsonl<span class="w"> </span>&gt;<span class="w"> </span>../dataset/pretrain_8.jsonl
@@ -1360,7 +1360,7 @@ head<span class="w"> </span>-n<span class="w"> </span><span class="m">8</span><s
 <span class="c1"># ④ SFT 同样做一遍：打印 1 条样本的 token / labels 对齐图；训完的模型在训练样本上会停（10.4.2）、推理模板与训练一致（10.4.3）</span>
 
 <span class="c1"># ⑤ 上 8 卡：先用 tiny 数据，对比「1 卡 × accumulation_steps 8」和「8 卡 × accumulation_steps 1」的前 50 步 loss，应基本重合（10.8.4）</span>
-torchrun<span class="w"> </span>--nproc_per_node<span class="w"> </span><span class="m">8</span><span class="w"> </span>train_pretrain.py<span class="w"> </span>--epochs<span class="w"> </span><span class="m">1</span><span class="w"> </span>--batch_size<span class="w"> </span><span class="m">8</span><span class="w"> </span>--accumulation_steps<span class="w"> </span><span class="m">1</span>
+torchrun<span class="w"> </span>--nproc_per_node<span class="w"> </span><span class="m">8</span><span class="w"> </span>train_pretrain.py<span class="w"> </span>--epochs<span class="w"> </span><span class="m">1</span><span class="w"> </span>--batch_size<span class="w"> </span><span class="m">8</span><span class="w"> </span>--accumulation_steps<span class="w"> </span><span class="m">1</span><span class="w"> </span>--data_path<span class="w"> </span>../dataset/pretrain_tiny.jsonl
 <span class="c1"># 卡住时：NCCL_DEBUG=INFO TORCH_DISTRIBUTED_DEBUG=DETAIL torchrun ...；用 nvidia-smi 看 8 张卡是否都在算，py-spy dump 看各 rank 停在哪</span>
 </code></pre>
 <p>全部通过之后，再换全量数据、按显存峰值把 <code>--batch_size</code> 调大（H20 每卡 96GB 显存，算力偏弱，更适合大 batch、长序列）。</p>

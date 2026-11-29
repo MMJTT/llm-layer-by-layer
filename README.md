@@ -2,6 +2,8 @@
 
 一套从零动手学大模型的中文教程。从 PyTorch 张量和 Tokenizer 开始，逐行读 MiniMind 的模型结构，在 CPU 上亲手跑完预训练、SFT、LoRA、DPO、PPO / GRPO，再到调参排错、面试手撕代码、Agent 后训练、分布式训练与推理，以及 MoE、MLA、MTP、DeepSeek-R1、线性注意力这些进阶专题。
 
+在线学习站：<https://mmjtt.github.io/llm-layer-by-layer/>，打开就能按阶段读全部章节、看动画和视频，第一次打开会有一段新手引导。
+
 每一章都是一本已经执行过的 Jupyter 笔记本，带完整的输出和图，在 GitHub 上直接打开就能读。大部分章节只需要 CPU，几分钟就能从头跑一遍；配套的分步动画和 Manim 讲解视频把每一步的张量变化画出来。
 
 ## 学习顺序
@@ -39,13 +41,13 @@ cd minimind-tutorial && jupyter lab
 
 每个教程要在自己的目录里启动 Jupyter，笔记本会 import 同目录下的辅助模块。图里的中文需要系统装有中文字体（Noto Sans CJK、文泉驿或微软雅黑）。Agent 后训练第 4 章、分布式教程的多卡部分和 `gpu-runbook/` 需要 GPU，具体要求写在各自的 README 里。
 
-学习站要通过本地服务器打开，因为页面会用 fetch 读取章节数据：
+想在本地打开学习站，要用本地服务器，因为页面会用 fetch 读取章节数据：
 
 ```bash
 python3 -m http.server 8000 -d docs
 ```
 
-然后访问 `http://localhost:8000`。也可以在仓库设置的 Pages 里选择 `main` 分支的 `/docs` 目录，直接发布成网页。
+然后访问 `http://localhost:8000`。在线版由 GitHub Pages 从 `main` 分支的 `docs/` 目录发布。
 
 ## 许可
 

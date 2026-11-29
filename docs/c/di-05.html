@@ -421,23 +421,23 @@ DeepSeek-V3 (MLA)          68.6KB         0.27GB         2.14GB         8.58GB  
 <li>预分配的形状是 <code>[L=4, B=1, max_len=115, n_kv=2, d_h=32]</code>，fp32 下 K+V 共 230 KB，与公式 <span class="mjx">\(2\times L\times n_{kv}\times d_h\times 4\text{B}\times \text{max\_len}\)</span> 完全吻合。</li>
 <li>这个 cache 的问题是：<code>max_len</code> 必须事先定死，而且整批序列共用一个长度——这就是下一节 PagedAttention 要解决的。</li>
 </ul></div><div class="md"><hr />
-<h2 id="di-05-s13">5.3 PagedAttention（vLLM）</h2></div><figure class="vid" data-vid="kvcache"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>KV cache 与 PagedAttention</b><span class="vid-meta">2:46 · 3.6 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：KV cache 与 PagedAttention"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="di-05-s14">预分配带来的三种浪费</h3>
+<h2 id="di-05-s13">5.3 PagedAttention（vLLM）</h2></div><figure class="vid" data-vid="kvcache"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>KV cache 与 PagedAttention</b><span class="vid-meta">2:46 · 3.1 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：KV cache 与 PagedAttention"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="di-05-s14">预分配带来的三种浪费</h3>
 <p>静态 cache 简单，但一个服务同时有几百个请求，每个请求<strong>事先不知道会生成多长</strong>。如果每个请求都按 <code>max_len</code> 预分配一段连续显存：</p>
 <ol>
 <li><strong>预留浪费（reservation）</strong>：请求才生成到第 100 个 token，后面 1900 个位置已经被占住，别人用不了。</li>
 <li><strong>内部碎片（internal fragmentation）</strong>：请求最终只生成了 300 个 token 就结束了，剩下的永远是空的。</li>
 <li><strong>外部碎片（external fragmentation）</strong>：不同请求的 <code>max_len</code> 不一样，释放后留下大小不一的空洞，新请求需要「一整段连续」空间时可能放不下，虽然总空闲量够。</li>
 </ol>
-<p>vLLM 论文（Kwon et al., 2023）统计，当时的系统里只有约 20%～40% 的 KV cache 显存真正存了 token 状态。</p>
+<p>vLLM 论文（Kwon et al., 2023，arXiv:2309.06180 §1、图 2）统计，当时的系统里只有 20.4%～38.2% 的 KV cache 显存真正存了 token 状态。</p>
 <h3 id="di-05-s15">分页：block + block table</h3>
 <p>借鉴操作系统的<strong>虚拟内存分页</strong>：</p>
 <ul>
-<li>把整块 KV 显存切成固定大小的 <strong>block</strong>（物理块），每块存 <code>block_size</code> 个 token 的 K、V。vLLM 默认 <code>block_size=16</code>。</li>
+<li>把整块 KV 显存切成固定大小的 <strong>block</strong>（物理块），每块存 <code>block_size</code> 个 token 的 K、V。vLLM 论文选的默认值是 <code>block_size=16</code>，vLLM 在 CUDA 上一直沿用到 v0.33.0，v0.34.0 起默认改成 64（<code>vllm/config/cache.py</code> 的 <code>DEFAULT_BLOCK_SIZE</code>）。</li>
 <li>每条序列维护一个 <strong>block table</strong>（页表）：第 <span class="mjx">\(i\)</span> 个逻辑块 → 物理块号。逻辑上连续，物理上可以散落在任何地方。</li>
 <li>token <span class="mjx">\(p\)</span> 存在逻辑块 <span class="mjx">\(\lfloor p / \text{bs}\rfloor\)</span> 的第 <span class="mjx">\(p \bmod \text{bs}\)</span> 个槽位。只有当前块写满了才分配新块，所以<strong>每条序列最多浪费不到一个块</strong>（平均半块）；没有外部碎片，因为所有块一样大。</li>
 <li><strong>PagedAttention kernel</strong>：做注意力时按 block table 去各个物理块里取 K、V。真实 kernel 直接在块上算，不拼成连续张量；我们的教学版先 gather 再算，数学上等价。</li>
 </ul>
-<p><strong>block_size 的权衡</strong>：块越小，最后一个块浪费越少；但块越小，kernel 每次读的连续数据越短、block table 越长、管理开销越大，GPU 访存效率下降。vLLM 论文里 16 左右是较好的折中。</p>
+<p><strong>block_size 的权衡</strong>：块越小，最后一个块浪费越少；但块越小，kernel 每次读的连续数据越短、block table 越长、管理开销越大，GPU 访存效率下降。vLLM 论文 §7.2 的实验里，16 在多数负载上既能用满 GPU 又不会有明显的内部碎片，所以当时把默认块大小定为 16。</p>
 <h3 id="di-05-s16">共享：引用计数 + copy-on-write</h3>
 <p>物理块带<strong>引用计数</strong>（ref count）。几条序列可以在 block table 里指向同一个物理块：</p>
 <ul>
@@ -597,7 +597,7 @@ block_size=256: 利用率 79.21%
 block_size=512: 利用率 65.23%</pre></div></div><div class="md"><p><strong>怎么读这组结果（本次实际运行的数字）：</strong></p>
 <ul>
 <li><strong>单条序列</strong>：paged cache 生成的 100 个 token 与官方完全一致，logits 误差 2.38e-06（与静态 cache 相同，说明 gather 不引入误差）。长度 114 的序列占 8 个块、128 个槽位，最后一块只用了 2/16。把空闲队列打乱后，block table 变成 <code>[22, 12, 52, 3, 19, 5, 60, 58]</code> 这样散落的物理块，输出依然一致——逻辑连续、物理不连续，正是页表的意义。</li>
-<li><strong>利用率</strong>：这批请求平均长度 482、中位数 462、最长 1488。每个请求预留 <code>max_model_len=2048</code> 时只有 23.5% 的槽位存了真实 token（浪费 76.5%）；按 <code>prompt+max_tokens</code> 预留好一些，也只有 37.3%。这和 vLLM 论文统计的「只有约 20%～40% 的 KV 显存存了 token 状态」是同一个量级。分页（block_size=16）后利用率 98.5%，浪费只剩每条序列最后一块的空位。</li>
+<li><strong>利用率</strong>：这批请求平均长度 482、中位数 462、最长 1488。每个请求预留 <code>max_model_len=2048</code> 时只有 23.5% 的槽位存了真实 token（浪费 76.5%）；按 <code>prompt+max_tokens</code> 预留好一些，也只有 37.3%。这和 vLLM 论文统计的「只有 20.4%～38.2% 的 KV 显存存了 token 状态」是同一个量级。分页（block_size=16）后利用率 98.5%，浪费只剩每条序列最后一块的空位。</li>
 <li><strong>换成并发数</strong>：一个 40GB 的 KV 池（Llama-3-8B，每 token 128 KB，共 327680 个槽位），按 2048 预留只能同时跑 160 个请求，分页可以跑约 669 个，约 4 倍。更大的 batch 意味着更高的 decode 吞吐（5.1 节）。</li>
 <li><strong>block_size 的权衡</strong>（右图）：16 时 98.46%，32 时 96.86%，128 时 88.28%，512 时只剩 65.23%。块越大，最后一块平均浪费约 block_size/2 个 token；但 block_size=1 的 100% 并不划算，因为真实 kernel 读太短的连续内存效率很差、block table 也太长。</li>
 </ul></div><div class="md"><h3 id="di-05-s18">共享前缀：prefix caching</h3>
@@ -864,17 +864,17 @@ continuous: 吞吐     927 token/s | 平均端到端延迟   1.70s | P99  10.68s
 </ul>
 <hr />
 <h2 id="di-05-s26">5.5 GPU 上的真实做法：vLLM</h2>
-<p>【需要 GPU，本次未运行】以下参数名来自 vLLM 官方文档（Engine Arguments / OpenAI-Compatible Server），不同版本的默认值可能不同，以你安装版本的 <code>vllm serve --help</code> 为准。</p>
+<p>【需要 GPU】以下参数名来自 vLLM 官方文档（Engine Arguments / OpenAI-Compatible Server），在 v0.11.0 和 v0.34.0 的 <code>vllm/engine/arg_utils.py</code> 里写法相同；两版之间变的是默认值，代码注释里写了。</p>
 <pre class="hl"><code><span class="kn">from</span><span class="w"> </span><span class="nn">vllm</span><span class="w"> </span><span class="kn">import</span> <span class="n">LLM</span><span class="p">,</span> <span class="n">SamplingParams</span>
 
 <span class="n">llm</span> <span class="o">=</span> <span class="n">LLM</span><span class="p">(</span>
     <span class="n">model</span><span class="o">=</span><span class="s2">"Qwen/Qwen2.5-7B-Instruct"</span><span class="p">,</span>
     <span class="n">tensor_parallel_size</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>          <span class="c1"># 张量并行，用 2 张卡切分权重（第 2 章的 TP）</span>
-    <span class="n">gpu_memory_utilization</span><span class="o">=</span><span class="mf">0.90</span><span class="p">,</span>     <span class="c1"># 允许 vLLM 用多少比例的显存（权重 + 激活 + KV cache 池），默认 0.9</span>
+    <span class="n">gpu_memory_utilization</span><span class="o">=</span><span class="mf">0.90</span><span class="p">,</span>     <span class="c1"># 允许 vLLM 用多少比例的显存（权重 + 激活 + KV cache 池）；默认值 v0.19 及以前是 0.9，v0.20～v0.33 是 0.92，v0.34 起不设时按 1.0（extensible KV cache）或 0.92</span>
     <span class="n">max_model_len</span><span class="o">=</span><span class="mi">8192</span><span class="p">,</span>              <span class="c1"># 单条请求的最大上下文（prompt + 输出）</span>
     <span class="n">max_num_seqs</span><span class="o">=</span><span class="mi">256</span><span class="p">,</span>                <span class="c1"># 一个 batch 里最多同时跑多少条序列（连续批处理的并发上限）</span>
     <span class="n">enable_prefix_caching</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>      <span class="c1"># 自动前缀缓存（按 block 哈希复用 KV）</span>
-    <span class="n">block_size</span><span class="o">=</span><span class="mi">16</span><span class="p">,</span>                   <span class="c1"># PagedAttention 的块大小，CUDA 上默认 16</span>
+    <span class="n">block_size</span><span class="o">=</span><span class="mi">16</span><span class="p">,</span>                   <span class="c1"># PagedAttention 的块大小；CUDA 上 v0.33 及以前默认 16，v0.34 起默认 64</span>
     <span class="n">dtype</span><span class="o">=</span><span class="s2">"bfloat16"</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="n">params</span> <span class="o">=</span> <span class="n">SamplingParams</span><span class="p">(</span><span class="n">temperature</span><span class="o">=</span><span class="mf">0.7</span><span class="p">,</span> <span class="n">top_p</span><span class="o">=</span><span class="mf">0.9</span><span class="p">,</span> <span class="n">max_tokens</span><span class="o">=</span><span class="mi">512</span><span class="p">,</span> <span class="n">n</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
@@ -895,7 +895,7 @@ continuous: 吞吐     927 token/s | 平均端到端延迟   1.70s | P99  10.68s
 curl<span class="w"> </span>http://localhost:8000/v1/chat/completions<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{"model": "Qwen/Qwen2.5-7B-Instruct", "messages": [{"role": "user", "content": "你好"}]}'</span>
 </code></pre>
-<p><strong>vLLM 怎么决定 KV 池有多大</strong>：启动时用最大 batch 做一次 profiling 前向，测出权重和激活峰值，然后 <code>总显存 × gpu_memory_utilization − 权重 − 激活峰值</code> 全部分成 KV block。日志里会打印能放多少个 block / 多少 token（如 "GPU KV cache size: ... tokens"）。所以 <code>gpu_memory_utilization</code> 越大、<code>max_model_len</code> 与模型越小，能并发的请求越多。</p>
+<p><strong>vLLM 怎么决定 KV 池有多大</strong>：启动时用最大 batch 做一次 profiling 前向，测出权重和激活峰值，然后 <code>总显存 × gpu_memory_utilization − 权重 − 激活峰值</code> 全部分成 KV block。日志里会打印能放多少个 block / 多少 token（如 "GPU KV cache size: ... tokens"）。所以 <code>gpu_memory_utilization</code> 越大、<code>max_model_len</code> 与模型越小，能并发的请求越多。v0.34.0 在 CUDA 和 ROCm 上默认打开 extensible KV cache：先用虚拟内存预留 KV cache 的地址范围，等 CUDA graph 捕获完再按实际剩余的显存提交物理页，这时不设 <code>gpu_memory_utilization</code> 就按 1.0 算。</p>
 <p><strong>其他框架一句话</strong>：</p>
 <ul>
 <li><strong>SGLang</strong>：RadixAttention 用一棵基数树（radix tree）按 token 序列组织所有请求的 KV cache，任意公共前缀（多轮对话、few-shot、树状的 agent 调用）都能自动复用，LRU 驱逐；配合高效的调度器和结构化输出，在多轮/agent 场景很快。</li>
@@ -922,9 +922,9 @@ prefill 一次处理整个 prompt，矩阵乘的 M 维 = token 数，算术强�
 <p><strong>Q5：7B 模型 bf16 在 A100 上单请求 decode 最快多少 token/s？</strong>
 权重约 14 GB，每 token 至少读一遍，A100 带宽约 2 TB/s，所以每 token ≥ 7 ms，上限约 140 token/s（H100-SXM 约 3.35 TB/s，约 240 token/s）。实际还要读 KV、有 kernel 开销，一般达到上限的六七成。要更快就量化（int4 权重 3.5 GB，上限提高约 4 倍）或投机解码。</p>
 <p><strong>Q6：PagedAttention 解决了什么问题？</strong>
-解决 KV cache 的显存浪费：按 max_len 连续预分配会产生预留浪费、内部碎片和外部碎片，vLLM 论文统计当时系统只有约 20%～40% 的 KV 显存在存真实 token。PagedAttention 把 KV 切成固定大小的 block，每条序列用 block table 把逻辑块映射到任意物理块，按需分配，每条序列最多浪费不到一个块；同时支持块级共享（引用计数 + copy-on-write），用于并行采样、beam search 和前缀缓存。省下的显存变成更大的 batch，从而提高吞吐（论文报告 2～4 倍）。</p>
+解决 KV cache 的显存浪费：按 max_len 连续预分配会产生预留浪费、内部碎片和外部碎片，vLLM 论文统计当时系统只有 20.4%～38.2% 的 KV 显存在存真实 token。PagedAttention 把 KV 切成固定大小的 block，每条序列用 block table 把逻辑块映射到任意物理块，按需分配，每条序列最多浪费不到一个块；同时支持块级共享（引用计数 + copy-on-write），用于并行采样、beam search 和前缀缓存。省下的显存变成更大的 batch，从而提高吞吐：论文摘要报告在相同延迟水平下，vLLM 的吞吐是 FasterTransformer、Orca 的 2～4 倍。</p>
 <p><strong>Q7：block size 怎么选？大了小了有什么问题？</strong>
-vLLM 在 CUDA 上默认 16。块越大，每条序列最后一个块的平均浪费（约 block_size/2 个 token）越大，前缀缓存的命中粒度也越粗（只有满块才能共享）；块越小，kernel 每次读的连续内存越短、访存效率下降，block table 更长、管理和 gather 开销更大。本章模拟里 block_size=16 时利用率 98.5%，256 时降到 79%，说明 16 已经足够小。</p>
+vLLM 论文选 16（§7.2），vLLM 在 CUDA 上默认 16 一直到 v0.33.0，v0.34.0 起默认 64。块越大，每条序列最后一个块的平均浪费（约 block_size/2 个 token）越大，前缀缓存的命中粒度也越粗（只有满块才能共享）；块越小，kernel 每次读的连续内存越短、访存效率下降，block table 更长、管理和 gather 开销更大。本章模拟里 block_size=16 时利用率 98.5%，256 时降到 79%，说明 16 已经足够小。</p>
 <p><strong>Q8：continuous batching 为什么能提升吞吐？</strong>
 静态批处理要等一批里最长的请求结束，输出长度长尾时大部分槽位在空转，新请求还要排队等整批结束。连续批处理（Orca 的 iteration-level scheduling）每个 decode 步都重新调度：结束的立刻离开、新请求立刻加入，batch 始终保持满，GPU 不空转。结合 decode 时「增大 batch 几乎免费」，吞吐就上去了；同时新请求不用等整批，TTFT 和平均延迟也大幅下降。</p>
 <p><strong>Q9：什么是 prefix caching？怎么实现？</strong>

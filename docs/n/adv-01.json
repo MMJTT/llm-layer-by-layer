@@ -1791,7 +1791,7 @@
     "**Q11：MoE 训练不稳定（loss spike）的常见来源和对策？**\n",
     "<details><summary>参考答案</summary>\n",
     "\n",
-    "路由器 logits 过大导致数值问题、路由突变、负载坍缩。对策：路由器在 fp32 下计算（Switch 的 selective precision）；ST-MoE 的 router z-loss 惩罚 logits 的 logsumexp（未核对具体系数）；更小的初始化；负载均衡（辅助损失或 bias）。V3 论文称训练全程没有不可恢复的 loss spike、没有回滚。\n",
+    "路由器 logits 过大导致数值问题、路由突变、负载坍缩。对策：路由器在 fp32 下计算（Switch 的 selective precision）；ST-MoE（arXiv 2202.08906 §3.3）的 router z-loss $L_z=\\frac1B\\sum_{i=1}^B\\big(\\log\\sum_{j=1}^N e^{x^{(i)}_j}\\big)^2$ 惩罚路由 logits 的 logsumexp 的平方，论文按超参搜索取系数 $c_z=0.001$ 加进总损失；更小的初始化；负载均衡（辅助损失或 bias）。V3 论文称训练全程没有不可恢复的 loss spike、没有回滚。\n",
     "</details>"
    ]
   },

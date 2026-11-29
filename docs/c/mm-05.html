@@ -10,7 +10,7 @@
 <li>读 <code>DPODataset</code> 和 <code>dpo_loss</code> 源码</li>
 <li>玩具实验：离线偏好对 vs 模型自己的错误（on-policy）、学习率的敏感性、和「继续 SFT」做对照</li>
 </ol></div><div class="md"><hr />
-<h2 id="mm-05-s1">5.0 理论：从 RLHF 目标推出 DPO</h2></div><figure class="anim" data-anim="dpo"><div class="anim-bar"><span class="anim-tag">交互动画</span><b>DPO 直接偏好优化</b><button type="button" class="anim-full" aria-label="全屏查看动画">全屏</button></div><div class="anim-box"><div class="anim-ph">动画加载中…</div></div></figure><div class="md"><h3 id="mm-05-s2">第一步：RLHF 想优化什么</h3>
+<h2 id="mm-05-s1">5.0 理论：从 RLHF 目标推出 DPO</h2></div><figure class="vid" data-vid="dpo"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>DPO：从 RLHF 目标到一行 loss</b><span class="vid-meta">2:47 · 2.5 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：DPO：从 RLHF 目标到一行 loss"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><figure class="anim" data-anim="dpo"><div class="anim-bar"><span class="anim-tag">交互动画</span><b>DPO 直接偏好优化</b><button type="button" class="anim-full" aria-label="全屏查看动画">全屏</button></div><div class="anim-box"><div class="anim-ph">动画加载中…</div></div></figure><div class="md"><h3 id="mm-05-s2">第一步：RLHF 想优化什么</h3>
 <p>给定奖励函数 <span class="mjx">\(r(x,y)\)</span>（<span class="mjx">\(x\)</span> 是 prompt，<span class="mjx">\(y\)</span> 是回答），RLHF 的目标是：奖励尽量高，同时别离 SFT 模型（参考模型 <span class="mjx">\(\pi_{ref}\)</span>）太远：</p>
 <p><span class="mjx d">\[\max_{\pi}\ \mathbb E_{x,\ y\sim\pi(\cdot|x)}\big[r(x,y)\big]-\beta\,\mathrm{KL}\big(\pi(\cdot|x)\,\|\,\pi_{ref}(\cdot|x)\big)\]</span></p>
 <p><span class="mjx">\(\beta\)</span> 越大，越不敢偏离参考模型。</p>

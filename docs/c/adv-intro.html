@@ -68,7 +68,7 @@
 <h2 id="adv-intro-s5">准确性说明</h2>
 <ul>
 <li>公式、配置和论文数字核对过原文：DeepSeekMoE（arXiv 2401.06066）、DeepSeek-V2（2405.04434）、DeepSeek-V3（2412.19437）、DeepSeek-R1（2501.12948，v1 和 v2）、Kimi Linear（2510.26692）、Gated DeltaNet（2412.06464），以及 HuggingFace 上 Kimi-Linear-48B-A3B 和 DeepSeek-V3 的 config。R1 论文 v1 和 v2 有几处数字不同（例如 R1-Zero 的 AIME 终值 71.0% 和 77.9%），教程里两个都写了并注明版本。</li>
-<li>没核对到的内容在教程里标了「未核对」，主要有：V3 报告里 MTP 投机解码的接受率原文（教程用的是另一篇论文核对过的 80%～90%）、Kimi 的 dt_bias 初始化、ST-MoE z-loss 系数、MLA 在各推理框架里的具体计算顺序。</li>
+<li>另外对照过的来源：ST-MoE（2202.08906）的 router z-loss 和系数，DeepSeek-V2 附录 D 的注意力消融，HuggingFace 上 DeepSeek-V3 的 <code>modeling_deepseek.py</code>，FLA 仓库里 KDA 层的初始化和门控 kernel，vLLM 的 MLA 实现，SGLang v0.4 发布博客里的 DP attention。MTP 第二个 token 的接受率，V3 报告 §5.4.3 写的是 85%～90%，<em>Insights into DeepSeek-V3</em>（2505.09343）写的是 80%～90%，教程两个都写了。</li>
 <li>玩具实验只在很小的规模上跑，有几处没复现出论文的效果，教程里如实写了：MoE 三种均衡方法在不限容量时 loss 差别在种子噪声内；MTP 在小模型上没有提升（和 Gloeckle 论文里小模型的结论一致）；R1 玩具里没有出现「aha」式反思；KDA 的覆写任务对三种 delta 系模型都太简单，区分不出 GDN 和 KDA。</li>
 <li>没有跑任何真实规模的模型，也没有下载官方权重或数据。</li>
 </ul></div></article>

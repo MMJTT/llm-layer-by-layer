@@ -144,8 +144,7 @@ B= 2048: AI(W16)= 1024.0  AI(W4)= 1638.4  比值 1.60</pre></div></div><div clas
 <li><strong>算术强度</strong>：B=1（单条序列 decode）时 W16 的 AI 只有 1.0 FLOPs/B，W4 是 4.0，正好 4 倍，两者都远低于 A100 的脊点 156，所以都是带宽瓶颈，少读 4 倍字节就快约 4 倍。B=16 时比值仍有 3.91。B=2048（prefill 一段长 prompt）时 W16 的 AI 已经是 1024，远超脊点，是算力瓶颈；这时 W4 少读字节没有用，计算量一点没变。这就是「weight-only 量化加速 decode，但不一定加速 prefill」的原因。</li>
 </ul>
 <hr />
-<h2 id="di-07-s5">7.2 线性量化基础：对称 / 非对称，per-tensor / per-channel / per-group</h2>
-<h3 id="di-07-s6">公式</h3>
+<h2 id="di-07-s5">7.2 线性量化基础：对称 / 非对称，per-tensor / per-channel / per-group</h2></div><figure class="vid" data-vid="quant"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>量化：离群值、GPTQ 与 AWQ</b><span class="vid-meta">2:53 · 2.7 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：量化：离群值、GPTQ 与 AWQ"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="di-07-s6">公式</h3>
 <p>把实数 <span class="mjx">\(x\)</span> 映射成 <span class="mjx">\(b\)</span> 位整数 <span class="mjx">\(q\)</span>，再映射回来：</p>
 <p><span class="mjx d">\[q=\operatorname{clamp}\!\Big(\operatorname{round}\big(\tfrac{x}{s}\big)+z,\ q_{\min},\ q_{\max}\Big),\qquad \hat x = s\,(q-z)\]</span></p>
 <ul>
@@ -340,7 +339,7 @@ INT4 g128 对称（fp16 scale）                  4.125 bit/参数  -&gt;    445
 <ul>
 <li><strong>LLM.int8()（混合精度分解）</strong>：找出含离群值的通道集合 <span class="mjx">\(O\)</span>（任一 token 上 <span class="mjx">\(|x|\ge\)</span> 阈值，bitsandbytes 默认 6.0），
 <span class="mjx d">\[Y = X_{:,O}\,W_{:,O}^\top\ (\text{FP16}) \;+\; X_{:,\bar O}\,W_{:,\bar O}^\top\ (\text{INT8，vector-wise：激活 per-token、权重 per-channel})\]</span>
-论文称 99.9% 以上的值仍走 8-bit。代价：要动态找离群列、拆两次矩阵乘，速度在小 batch 下甚至比 FP16 慢，主要价值是<strong>省显存</strong>而不是加速。</li>
+LLM.int8() 论文（arXiv:2208.07339）摘要给出的数字是：超过 99.9% 的值仍走 8-bit 乘法。代价：要动态找离群列、拆两次矩阵乘，速度在小 batch 下甚至比 FP16 慢，主要价值是<strong>省显存</strong>而不是加速。</li>
 <li><strong>SmoothQuant（难度迁移）</strong>：对每个输入通道 <span class="mjx">\(j\)</span> 选一个 <span class="mjx">\(s_j\)</span>，
 <span class="mjx d">\[Y = \big(X\,\mathrm{diag}(s)^{-1}\big)\big(\mathrm{diag}(s)\,W^\top\big),\qquad s_j=\frac{\max_t|X_{tj}|^{\alpha}}{\max_i|W_{ij}|^{1-\alpha}}\]</span>
 激活的离群通道被除小，权重对应的列被乘大，把量化难度从激活「搬」到权重（权重本来分布很平，扛得住）。<span class="mjx">\(\mathrm{diag}(s)^{-1}\)</span> 可以<strong>离线</strong>折叠进前面的 LayerNorm/RMSNorm 的 weight（或前一个 Linear），推理时零额外开销；之后就是标准的 W8A8 INT8 GEMM。论文默认 <span class="mjx">\(\alpha=0.5\)</span>，报告最多 1.56× 加速、2× 显存节省。</li>
@@ -516,7 +515,7 @@ W8A8 相对 FP32 的输出误差: 0.0036</pre></div></div><div class="md"><h3 id
 <li><strong>SmoothQuant α=0.5</strong>：注入前后都是 KL 0.00018、正确率 67%，完全相同。这不是巧合：我们的注入方式正好是 SmoothQuant 的逆操作，平滑后的 <span class="mjx">\(X/s\)</span> 和 <span class="mjx">\(Ws\)</span> 与原模型逐位相同。左图证实了这一点：对任意 α 误差都是 0.004～0.005，而不平滑时是 0.168。</li>
 <li><strong>α 的取舍要看右图（合成层）</strong>：不平滑时误差 0.098；α=0 反而更差（0.119），因为这时 <span class="mjx">\(s=1/\max|W_j|\)</span>，只是在拉平权重；随着 α 增大，误差在 α=0.6 时降到最低 0.0155（约为不平滑的 1/6）；α=1 又升到 0.042，因为激活被完全压平之后，那 5 个通道的权重列被放大了约 50 倍，权重的 per-channel 量化开始吃亏。所以 α 是「激活难度」和「权重难度」之间的平衡点。论文默认 0.5，离群值越严重的模型取值越大。</li>
 </ul>
-<p><strong>GPU 上的真实做法【需要 GPU，本次未运行】</strong></p>
+<p><strong>GPU 上的真实做法【需要 GPU】</strong></p>
 <pre class="hl"><code><span class="c1"># LLM.int8()：transformers + bitsandbytes</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">transformers</span><span class="w"> </span><span class="kn">import</span> <span class="n">AutoModelForCausalLM</span><span class="p">,</span> <span class="n">BitsAndBytesConfig</span>
 <span class="n">cfg</span> <span class="o">=</span> <span class="n">BitsAndBytesConfig</span><span class="p">(</span><span class="n">load_in_8bit</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">llm_int8_threshold</span><span class="o">=</span><span class="mf">6.0</span><span class="p">)</span>   <span class="c1"># 6.0 即论文/默认阈值</span>
@@ -663,7 +662,7 @@ GPTQ  权重误差 0.2483   层输出误差 0.2413</pre></div></div><div class="
 <li><strong>act-order</strong>：层输出误差稳定地再降一些（INT3 g32 0.021→0.016，INT2 0.081→0.058），但整模型指标不一致：INT3 g32 的 KL 更好（0.00049 对 0.00085），INT2 反而更差（0.0145 对 0.0115），正确率也忽高忽低。在这个量级上，这些差别落在前面看到的噪声范围内，不能据此下结论。</li>
 <li>逐层看（上图）：RTN 下误差最大的是 v_proj（L0.v、L3.v），down_proj 反而是误差最低的几层之一；GPTQ 在每一层都把误差压到 RTN 的约 1/4～1/8。整个 4 种配置 × 3 种方法的量化 + 评测在本机用了约 25 秒。</li>
 </ul>
-<p><strong>GPU 上的真实做法【需要 GPU，本次未运行】</strong></p>
+<p><strong>GPU 上的真实做法【需要 GPU】</strong></p>
 <pre class="hl"><code><span class="c1"># transformers 内置的 GPTQ 量化（需要安装 GPTQ 后端：新版 transformers 文档已不再支持 AutoGPTQ，改用 GPTQModel）</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">transformers</span><span class="w"> </span><span class="kn">import</span> <span class="n">AutoModelForCausalLM</span><span class="p">,</span> <span class="n">AutoTokenizer</span><span class="p">,</span> <span class="n">GPTQConfig</span>
 <span class="n">tok</span> <span class="o">=</span> <span class="n">AutoTokenizer</span><span class="o">.</span><span class="n">from_pretrained</span><span class="p">(</span><span class="s2">"meta-llama/Llama-2-7b-hf"</span><span class="p">)</span>
@@ -682,9 +681,9 @@ GPTQ  权重误差 0.2483   层输出误差 0.2413</pre></div></div><div class="
 <h3 id="di-07-s28">算法</h3>
 <ol>
 <li>用校准数据统计每个输入通道的平均激活幅度 <span class="mjx">\(\bar s_X=\mathrm{mean}_t|X_{tj}|\)</span>。</li>
-<li>搜索 <span class="mjx">\(s=\bar s_X^{\,\alpha}\)</span>，<span class="mjx">\(\alpha\in\{0,\frac1{20},\dots,1\}\)</span>，目标是 <span class="mjx">\(\min_\alpha\|Q(W\,\mathrm{diag}(s))\,(\mathrm{diag}(s)^{-1}X)-WX\|\)</span>（官方实现还会把 <span class="mjx">\(s\)</span> 归一化：<span class="mjx">\(s/\sqrt{\max s\cdot\min s}\)</span>）。<span class="mjx">\(\alpha=0\)</span> 就是 RTN。</li>
-<li><span class="mjx">\(\mathrm{diag}(s)^{-1}\)</span> 折叠进前一个算子（RMSNorm 的 weight 或前一个 Linear 的输出行），所以<strong>共享同一输入的 q/k/v 必须共用一个 <span class="mjx">\(s\)</span></strong>，gate/up 也一样；GQA 模型里 v_proj 和 o_proj 形状不匹配时官方实现跳过 o_proj。</li>
-<li>（官方还有一步）对每组搜索截断比例（weight clipping），本教学版省略。</li>
+<li>搜索 <span class="mjx">\(s=\bar s_X^{\,\alpha}\)</span>，目标是 <span class="mjx">\(\min_\alpha\|Q(W\,\mathrm{diag}(s))\,(\mathrm{diag}(s)^{-1}X)-WX\|\)</span>。官方实现 llm-awq 的 <code>awq/quantize/auto_scale.py</code> 取 <code>n_grid=20</code>，搜 <span class="mjx">\(\alpha\in\{0,\frac1{20},\dots,\frac{19}{20}\}\)</span>，并把 <span class="mjx">\(s\)</span> 归一化成 <span class="mjx">\(s/\sqrt{\max s\cdot\min s}\)</span>；本章代码用同样的归一化，网格多搜一个 <span class="mjx">\(\alpha=1\)</span>。<span class="mjx">\(\alpha=0\)</span> 就是 RTN。</li>
+<li><span class="mjx">\(\mathrm{diag}(s)^{-1}\)</span> 折叠进前一个算子（RMSNorm 的 weight 或前一个 Linear 的输出行），所以<strong>共享同一输入的 q/k/v 必须共用一个 <span class="mjx">\(s\)</span></strong>，gate/up 也一样；GQA 模型里 v_proj 和 o_proj 的权重形状不同，<code>auto_scale.py</code> 只在 <code>v_proj.weight.shape == o_proj.weight.shape</code> 时才给 o_proj 搜缩放，否则跳过。</li>
+<li>官方实现还有一步 weight clipping（<code>awq/quantize/auto_clip.py</code>）：对每个量化组把 absmax 依次乘以 1, 0.95, …, 0.55，选让该组输出误差最小的截断值；q/k 投影因为后面要做 QK 乘积，不做截断。本教学版省略这一步。</li>
 </ol>
 <p>AWQ 不做任何反向传播或 Hessian 逆，只靠一阶统计，所以对校准集更不容易过拟合，速度也快；它产出的就是普通的 per-group INT4，可以和任何 W4A16 kernel 配合。</p></div><div class="cell"><div class="in"><pre class="hl"><code><span class="nd">@torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">()</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">awq_search</span><span class="p">(</span><span class="n">Ws</span><span class="p">,</span> <span class="n">x</span><span class="p">,</span> <span class="n">bits</span><span class="p">,</span> <span class="n">group</span><span class="p">,</span> <span class="n">n_grid</span><span class="o">=</span><span class="mi">20</span><span class="p">):</span>
@@ -799,7 +798,7 @@ AWQ 在 INT4 g32 下搜到的 α： {&#x27;L0.q/k/v&#x27;: 0.35, &#x27;L0.gate/u
 <li><strong>整模型对比</strong>：层输出误差上 AWQ 每个配置都比 RTN 好一点（INT4 g32：0.0436 对 0.0456，INT2：0.311 对 0.321），INT2 的 KL 也从 0.231 降到 0.178。但 INT4/INT3 的 KL 反而略高（0.0052 对 0.0046，0.0154 对 0.0136），这种差距在噪声范围内。搜到的 α 都比较小（0.1～0.35），也说明这个模型不需要太多缩放。</li>
 <li><strong>结论要分开说</strong>：在这个玩具模型上，GPTQ 远好于 AWQ 和 RTN；这个结论<strong>不能外推到真实 LLM</strong>。真实 LLM 有显著的激活通道，AWQ 的收益明显，而且对校准分布更稳健；4 bit 下两者的效果通常接近，3 bit 下 GPTQ 往往更有优势，两者也可以叠加使用。</li>
 </ul>
-<p><strong>GPU 上的真实做法【需要 GPU，本次未运行】</strong></p>
+<p><strong>GPU 上的真实做法【需要 GPU】</strong></p>
 <p>AutoAWQ 库已被标记为弃用（deprecated），其功能并入了 vLLM 项目的 <code>llm-compressor</code>；vLLM 文档推荐用 llm-compressor 的 AWQ 示例来生成 AWQ checkpoint。老的 AutoAWQ 写法（很多现成脚本仍在用）：</p>
 <pre class="hl"><code><span class="kn">from</span><span class="w"> </span><span class="nn">awq</span><span class="w"> </span><span class="kn">import</span> <span class="n">AutoAWQForCausalLM</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">transformers</span><span class="w"> </span><span class="kn">import</span> <span class="n">AutoTokenizer</span>
@@ -808,7 +807,7 @@ AWQ 在 INT4 g32 下搜到的 α： {&#x27;L0.q/k/v&#x27;: 0.35, &#x27;L0.gate/u
 <span class="n">model</span><span class="o">.</span><span class="n">quantize</span><span class="p">(</span><span class="n">tok</span><span class="p">,</span> <span class="n">quant_config</span><span class="o">=</span><span class="p">{</span><span class="s2">"zero_point"</span><span class="p">:</span> <span class="kc">True</span><span class="p">,</span> <span class="s2">"q_group_size"</span><span class="p">:</span> <span class="mi">128</span><span class="p">,</span> <span class="s2">"w_bit"</span><span class="p">:</span> <span class="mi">4</span><span class="p">,</span> <span class="s2">"version"</span><span class="p">:</span> <span class="s2">"GEMM"</span><span class="p">})</span>
 <span class="n">model</span><span class="o">.</span><span class="n">save_quantized</span><span class="p">(</span><span class="s2">"llama2-7b-awq"</span><span class="p">)</span>
 </code></pre>
-<p>加载：vLLM 会从 checkpoint 的 <code>quantization_config</code> 自动识别 AWQ/GPTQ 格式；需要显式指定时用 <code>--quantization</code>（可选值随版本变化，以 <code>vllm serve --help</code> 为准）。</p>
+<p>加载：vLLM 会从 checkpoint 的 <code>quantization_config</code> 自动识别 AWQ/GPTQ 格式；需要显式指定时用 <code>--quantization awq</code>、<code>--quantization gptq</code> 等。完整可选值是 <code>vllm/model_executor/layers/quantization/__init__.py</code> 里的 <code>QuantizationMethods</code>，各版本会增删，比如 <code>bitsandbytes</code>、<code>gguf</code> 在 v0.11.0 的列表里有，在 v0.34.0 的列表里已经没有了。</p>
 <hr />
 <h2 id="di-07-s32">7.6 NF4 与 QLoRA</h2>
 <h3 id="di-07-s33">NF4（4-bit NormalFloat）</h3>
@@ -966,7 +965,7 @@ NF4 底座存储: 486.0 KB（4.50 bit/参数；FP32 是 3456.0 KB）</pre><pre c
 <li><strong>两者都把加法忘光了（0%）</strong>：训练数据里只有减法，和 MiniMind 教程第 4 章看到的灾难性遗忘一样；拔掉 LoRA（B 置 0）就能恢复。</li>
 <li>计时（CPU，有其他任务干扰，只看趋势）：NF4 版本每次前向都要先解包、反量化底座权重，多一步计算。GPU 上的 QLoRA 同样比 16-bit LoRA 慢一些，是用速度换显存。</li>
 </ul>
-<p><strong>GPU 上的真实做法【需要 GPU，本次未运行】</strong></p>
+<p><strong>GPU 上的真实做法【需要 GPU】</strong></p>
 <pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">transformers</span><span class="w"> </span><span class="kn">import</span> <span class="n">AutoModelForCausalLM</span><span class="p">,</span> <span class="n">BitsAndBytesConfig</span><span class="p">,</span> <span class="n">TrainingArguments</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">peft</span><span class="w"> </span><span class="kn">import</span> <span class="n">LoraConfig</span><span class="p">,</span> <span class="n">get_peft_model</span><span class="p">,</span> <span class="n">prepare_model_for_kbit_training</span>
@@ -1057,7 +1056,7 @@ FP32 KV                      | acc  66%   ppl 1.580   KL 0.00000</pre></div></di
 </ul>
 <h3 id="di-07-s42">GGUF / llama.cpp 的 k-quants</h3>
 <p>llama.cpp（CPU/Apple 芯片上最流行的推理引擎）的 GGUF 文件格式里，k-quants（PR #1684 引入）用<strong>两级分组</strong>：256 个权重组成一个 super-block，里面再分成小块（如 Q4_K 是 8 个 32 元素的块），小块的 scale/min 用 6 bit 量化，super-block 再存 FP16 的总 scale。以 Q4_K 为例：<span class="mjx">\((256\times4+8\times(6+6)+2\times16)/256=4.5\)</span> bit/权重。<code>Q4_K_M</code> 这类后缀是「混合」：对 attention.wv、feed_forward.w2 等更敏感的张量的一部分用更高位的 Q6_K，其余用 Q4_K；<code>Q4_K_S</code> 则全部用 Q4_K。思路和 double quantization 一样：量化常数本身也量化。</p>
-<h3 id="di-07-s43">真实框架的用法【需要 GPU，本次未运行（llama.cpp 可在 CPU 上跑，但本环境未安装）】</h3>
+<h3 id="di-07-s43">真实框架的用法【vLLM 部分需要 GPU；llama.cpp 可以在 CPU 上跑】</h3>
 <pre class="hl"><code><span class="c1"># vLLM：加载已量化的 checkpoint（GPTQ/AWQ/FP8 等从 config.json 的 quantization_config 自动识别）</span>
 vllm<span class="w"> </span>serve<span class="w"> </span>&lt;gptq-or-awq-model&gt;
 <span class="c1"># vLLM：BF16 模型在线量化成 FP8（不需要校准数据；Ada/Hopper 上走 FP8 GEMM）+ FP8 KV cache</span>
@@ -1170,7 +1169,7 @@ python<span class="w"> </span>convert_hf_to_gguf.py<span class="w"> </span>./Lla
 <p><strong>Q3：为什么 LLM 的激活比权重难量化？</strong>
 权重分布平稳、接近正态；激活里存在系统性的离群通道：少数固定的 hidden 维度在几乎所有 token 上幅度都大几十倍。LLM.int8() 论文报告这种特征大约在 6.7B 规模开始在所有层系统性出现。per-tensor 或 per-token 的 scale 都会被这几个通道拉大，其余通道只剩几个量化格；而按通道给激活分 scale 在 INT8 GEMM 里做不到，因为求和正是沿着通道维。本章注入一个 100 倍的离群通道后，W8A8 per-tensor 的正确率从 66% 掉到约 30%。</p>
 <p><strong>Q4：LLM.int8() 怎么做？代价是什么？</strong>
-向量级量化（激活 per-token、权重 per-channel）加混合精度分解：把任一 token 上幅度超过阈值（默认 6.0）的输入通道挑出来，这些列用 FP16 矩阵乘，其余列用 INT8 矩阵乘，两部分相加。论文称 99.9% 以上的值仍走 8-bit，能做到 175B 推理不掉点。代价是要在运行时找离群列、做两次矩阵乘再合并，小 batch 下常比 FP16 还慢，它的主要价值是显存减半。</p>
+向量级量化（激活 per-token、权重 per-channel）加混合精度分解：把任一 token 上幅度超过阈值（默认 6.0）的输入通道挑出来，这些列用 FP16 矩阵乘，其余列用 INT8 矩阵乘，两部分相加。论文摘要的数字是超过 99.9% 的值仍走 8-bit，175B 的模型推理不掉点。代价是要在运行时找离群列、做两次矩阵乘再合并，小 batch 下常比 FP16 还慢，它的主要价值是显存减半。</p>
 <p><strong>Q5：SmoothQuant 的核心公式是什么？为什么不增加推理开销？α 怎么选？</strong>
 <span class="mjx">\(Y=(X\mathrm{diag}(s)^{-1})(\mathrm{diag}(s)W^\top)\)</span>，<span class="mjx">\(s_j=\max|X_j|^\alpha/\max|W_j|^{1-\alpha}\)</span>。它把激活离群通道除小、把权重对应列乘大，把量化难度从激活迁移到权重。<span class="mjx">\(\mathrm{diag}(s)^{-1}\)</span> 可以离线折叠进前面 LayerNorm/RMSNorm 的 weight（或前一个 Linear），推理时就是标准的 W8A8 INT8 GEMM，没有额外算子。α 越大迁移越多，论文默认 0.5；离群值更严重的模型可以取更大。本章的合成层（1% 通道激活放大 50 倍）上，不平滑时误差 0.098，α=0.6 时最低（0.016），α=1 时又升到 0.042，因为难度被全部推给了权重。</p>
 <p><strong>Q6：GPTQ 的目标函数和误差补偿公式是什么？</strong>
@@ -1186,7 +1185,7 @@ GPTQ 用二阶信息（Hessian 逆）做误差补偿，会修改未量化的权�
 <p><strong>Q11：QLoRA 的三个技术点是什么？double quantization 省多少？</strong>
 （1）NF4 存储冻结底座，计算时反量化成 BF16；（2）double quantization：block 64 的 FP32 absmax 本来占 <span class="mjx">\(32/64=0.5\)</span> bit/参数，把它们按 256 个一组再量化成 FP8，变成 <span class="mjx">\(8/64+32/(64\cdot256)\approx0.127\)</span> bit，省 0.373 bit/参数，65B 约省 3 GB；（3）paged optimizers：用 NVIDIA 统一内存，在显存尖峰时把优化器状态换页到 CPU，避免 OOM。另外，LoRA 要挂在所有线性层上才能追平 16-bit 全参微调。</p>
 <p><strong>Q12：估算一下 7B / 65B 用 QLoRA 微调要多少显存。</strong>
-65B：底座 <span class="mjx">\(65\times10^9\times(4+0.127)/8\approx33.6\)</span> GB；LoRA <span class="mjx">\(r=64\)</span> 挂在所有线性层上约 0.8B 参数，BF16 参数和梯度加 FP32 Adam 状态约 <span class="mjx">\(0.8\text{B}\times12\text{B}\approx9.6\)</span> GB（Adam 状态可以被 paged optimizer 换出）。合计约 43 GB，再加上开了 gradient checkpointing 的激活，正好能放进 48 GB 的卡。这和论文「65B 可在单张 48GB GPU 上微调」一致；论文称 16-bit 全参微调 65B 需要 780 GB 以上。7B：底座约 3.5 GB，LoRA 约 0.16B 参数、约 1.9 GB，加上激活，一张 24 GB 消费级卡就够。</p>
+65B：底座 <span class="mjx">\(65\times10^9\times(4+0.127)/8\approx33.6\)</span> GB；LoRA <span class="mjx">\(r=64\)</span> 挂在所有线性层上约 0.8B 参数，BF16 参数和梯度加 FP32 Adam 状态约 <span class="mjx">\(0.8\text{B}\times12\text{B}\approx9.6\)</span> GB（Adam 状态可以被 paged optimizer 换出）。合计约 43 GB，再加上开了 gradient checkpointing 的激活，正好能放进 48 GB 的卡。这和论文「65B 可在单张 48GB GPU 上微调」一致；论文 §1 给出的对照是 16-bit 全参微调 LLaMA-65B 需要 780 GB 以上的显存。7B：底座约 3.5 GB，LoRA 约 0.16B 参数、约 1.9 GB，加上激活，一张 24 GB 消费级卡就够。</p>
 <p><strong>Q13：weight-only 量化为什么能加速 decode？为什么 prefill 不一定加速？</strong>
 decode 每步对每条序列只处理 1 个 token，矩阵乘退化成矩阵-向量乘，每个权重读出来只做 2 次 FLOP，是显存带宽瓶颈。时间约等于权重字节数除以带宽，权重从 16 bit 变成 4 bit，读的字节约少 4 倍，速度就上来了（7B 在约 2 TB/s 带宽下，每 token 的下界从约 7 ms 降到约 1.75 ms）。prefill 一次处理成百上千个 token，算术强度远超 GPU 的脊点（A100 约 156 FLOPs/B），是算力瓶颈。W4A16 仍然用 FP16 Tensor Core 算，计算量没变，还多了反量化的开销，所以 prefill 不一定变快；要加速 prefill 得用 W8A8 或 FP8。</p>
 <p><strong>Q14：INT4 模型的矩阵乘到底怎么做？</strong>

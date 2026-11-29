@@ -814,8 +814,7 @@ final norm    |μ|/σ 中位数 0.090   95% 分位 0.185   平均 cos(LN,RMS) 0.
 输入 RMS=30000 （最大分量  61133.0）  fp16 直接算 → 输出 RMS 0.000    先转 fp32 → 1.000</pre></div></div><div class="md"><p><strong>怎么读：</strong> 左图每条曲线在「输入 RMS ≈ √eps」处拐弯：比它大，输出 RMS 稳定在 1；比它小，输出随输入线性变小。MiniMind 的 eps=1e-6 对应拐点在输入 RMS≈1e-3，正常的隐藏状态远大于这个值（4.4 节玩具 MiniMind 里最小的 norm 输入 RMS 也有 0.05），所以 eps 只在「几乎全零」的病态输入上起作用。右图：输入 RMS=120 时（最大分量 245）fp16 直接算还对；RMS=130 时最大分量 265，超过了 256，<span class="mjx">\(x^2\)</span> 溢出成 inf，<strong>整个 token 的输出都变成 0</strong>，更大就更不用说；先 <code>.float()</code> 的 MiniMind 写法全部正确。这种错误不会报错、不会 NaN，只是悄悄把某些 token 的表示抹成 0，最难查。</p>
 <p><strong>实战提醒：</strong> ① 改 eps 一般不会救一个本来就坏的训练，它只是防 NaN；② bf16 指数范围和 fp32 一样，不会溢出，但只有 8 位有效位（约 2～3 位十进制精度），在 bf16 里求 mean(x²) 会丢精度，所以 norm 里依旧建议 fp32 计算（MiniMind 就这么写；HF transformers 里 Llama 等模型的 RMSNorm 也是先转 fp32）；③ 自己写 kernel 或改模型时，最常见的 bug 是把 <code>.float()</code> 删了、或者把 eps 加在 sqrt 外面（<code>x / (sqrt(mean(x²)) + eps)</code>），两者在 x≈0 时行为不同。</p>
 <hr />
-<h2 id="tc-01-s20">5 Pre-LN vs Post-LN：norm 放在残差的哪一边</h2>
-<h3 id="tc-01-s21">5.1 两种写法</h3>
+<h2 id="tc-01-s20">5 Pre-LN vs Post-LN：norm 放在残差的哪一边</h2></div><figure class="vid" data-vid="prenorm"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>残差流：Pre-LN、Post-LN 与初始化</b><span class="vid-meta">2:56 · 2.7 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：残差流：Pre-LN、Post-LN 与初始化"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="tc-01-s21">5.1 两种写法</h3>
 <p>原版 Transformer（Vaswani et al. 2017 §3.1）：每个子层的输出是 <code>LayerNorm(x + Sublayer(x))</code>——<strong>norm 在残差相加之后</strong>，叫 Post-LN。GPT-2 之后的 LLM 几乎都改成了 Pre-LN：<code>x + Sublayer(LN(x))</code>——<strong>norm 在子层的入口</strong>，残差主干上没有 norm。MiniMind 的 <code>MiniMindBlock.forward</code> 就是 Pre-Norm（<code>mm_lite.py</code>）：</p>
 <pre class="hl"><code><span class="n">residual</span> <span class="o">=</span> <span class="n">hidden_states</span>
 <span class="n">hidden_states</span><span class="p">,</span> <span class="n">present_key_value</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">self_attn</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">input_layernorm</span><span class="p">(</span><span class="n">hidden_states</span><span class="p">),</span> <span class="o">...</span><span class="p">)</span>   <span class="c1"># norm 在入口</span>
@@ -1083,7 +1082,7 @@ Pre-LN，无 warmup       1.063        0.988        1.239</pre></div></div><div 
 <td>DeepSeek-V3</td>
 <td>RMSNorm</td>
 <td>MLA 的压缩潜向量后还额外加了 RMSNorm</td>
-<td>V3 技术报告（arXiv 2412.19437）§4.2；块级 Pre-Norm 结构报告里没有逐字写，以开源代码为准</td>
+<td>V3 技术报告（arXiv 2412.19437）§4.2；块级 Pre-Norm 见官方仓库 <code>inference/model.py</code> 的 <code>Block.forward</code>：<code>x = x + self.attn(self.attn_norm(x), …)</code>、<code>x = x + self.ffn(self.ffn_norm(x))</code></td>
 </tr>
 <tr>
 <td>ViT-22B</td>
@@ -1176,14 +1175,14 @@ final norm         1.392    1.075    1.094</pre></div></div><div class="md"><p><
 </tbody>
 </table></div>
 <p>一个容易忽略的点：按 <code>minimind-tutorial</code> 第 2 章对 <code>train_pretrain.py</code> 的精读，MiniMind 直接 <code>AdamW(model.parameters(), lr=...)</code>，<strong>所有参数（包括 RMSNorm 的 γ）都吃默认 <code>weight_decay</code></strong>（PyTorch AdamW 默认 0.01，可以 <code>inspect.signature(torch.optim.AdamW)</code> 确认）。很多大模型训练代码会把 norm 的 γ、bias 从 weight decay 里排除（理由：γ 的「正确值」在 1 附近，衰减把它往 0 拉没有意义）。在 H20 上做对比的思路：</p>
-<pre class="hl"><code><span class="c1"># 【需要 GPU，本次未运行】把 norm 参数、bias 放进 weight_decay=0 的参数组</span>
+<pre class="hl"><code><span class="c1"># 【需要 GPU】把 norm 参数、bias 放进 weight_decay=0 的参数组</span>
 <span class="n">decay</span><span class="p">,</span> <span class="n">no_decay</span> <span class="o">=</span> <span class="p">[],</span> <span class="p">[]</span>
 <span class="k">for</span> <span class="n">n</span><span class="p">,</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">model</span><span class="o">.</span><span class="n">named_parameters</span><span class="p">():</span>
     <span class="p">(</span><span class="n">no_decay</span> <span class="k">if</span> <span class="p">(</span><span class="n">p</span><span class="o">.</span><span class="n">ndim</span> <span class="o">==</span> <span class="mi">1</span> <span class="ow">or</span> <span class="n">n</span><span class="o">.</span><span class="n">endswith</span><span class="p">(</span><span class="s2">"norm.weight"</span><span class="p">))</span> <span class="k">else</span> <span class="n">decay</span><span class="p">)</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">p</span><span class="p">)</span>
 <span class="n">optimizer</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">AdamW</span><span class="p">([{</span><span class="s2">"params"</span><span class="p">:</span> <span class="n">decay</span><span class="p">,</span> <span class="s2">"weight_decay"</span><span class="p">:</span> <span class="mf">0.1</span><span class="p">},</span>
                                <span class="p">{</span><span class="s2">"params"</span><span class="p">:</span> <span class="n">no_decay</span><span class="p">,</span> <span class="s2">"weight_decay"</span><span class="p">:</span> <span class="mf">0.0</span><span class="p">}],</span> <span class="n">lr</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">learning_rate</span><span class="p">)</span>
 </code></pre>
-<pre class="hl"><code><span class="c1"># 【需要 GPU，本次未运行】8 卡跑官方预训练，两组各跑一次，对比 loss 曲线和 norm_probe 日志</span>
+<pre class="hl"><code><span class="c1"># 【需要 GPU】8 卡跑官方预训练，两组各跑一次，对比 loss 曲线和 norm_probe 日志</span>
 <span class="nb">cd</span><span class="w"> </span>trainer<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>torchrun<span class="w"> </span>--nproc_per_node<span class="w"> </span><span class="m">8</span><span class="w"> </span>train_pretrain.py<span class="w">           </span><span class="c1"># 参数名见 minimind-tutorial 第 2 章 2.4 节</span>
 </code></pre>
 <p>做 norm 相关的消融（LN vs RMSNorm、有无 QK-Norm、Pre vs Post）时：<strong>只改一处、固定种子、至少 2 个种子</strong>——4.3 节已经看到，在小规模上种子之间的差别可能比被比较的东西还大。</p>

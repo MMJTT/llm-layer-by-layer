@@ -364,8 +364,7 @@ s= 512: SDPA  40.33 MB, 手写  56.29 MB, 差 15.969 MB, 理论 L·a·s²·4B = 
 <li><strong>lm_head + 交叉熵不能忽略</strong>：整模型每 token 激活约 82445 字节，其中 4 个 block 约 56320，剩下约 25600 字节来自 logits（<code>logits[..., :-1].contiguous()</code> 的拷贝 + <code>log_softmax</code> 的输出，都是 <span class="mjx">\(V=6400\)</span> 宽的 fp32）。玩具模型 <span class="mjx">\(V/h=50\)</span> 是极端情况，但真实模型也有同样的问题：Qwen 系列词表约 15 万，<span class="mjx">\(b\cdot s\cdot V\)</span> 的 fp32 logits 能到十几 GB，所以有了分块计算交叉熵（chunked / fused cross entropy）的做法。</li>
 </ul>
 <hr />
-<h2 id="di-01-s13">1.3 浮点格式：为什么 16 位训练会坏，坏在哪</h2>
-<h3 id="di-01-s14">位分配</h3>
+<h2 id="di-01-s13">1.3 浮点格式：为什么 16 位训练会坏，坏在哪</h2></div><figure class="vid" data-vid="mixprec"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>浮点格式、混合精度与 NaN</b><span class="vid-meta">2:57 · 3.1 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：浮点格式、混合精度与 NaN"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="di-01-s14">位分配</h3>
 <p>浮点数 = 符号位 <span class="mjx">\(S\)</span> + 指数位 <span class="mjx">\(E\)</span> + 尾数位 <span class="mjx">\(M\)</span>，值为 <span class="mjx">\((-1)^S\times 1.M\times 2^{E-\text{bias}}\)</span>。<strong>指数位决定范围（能表示多大多小），尾数位决定精度（相邻两个数隔多远）。</strong></p>
 <div class="scroll tbl"><table>
 <thead>
@@ -528,7 +527,7 @@ bf16 + fp32 主权重  1000 步后 = 1.10156
 <li><strong>强制 fp32 的算子</strong>：数值敏感的规约和超越函数。CUDA 上包括 <code>softmax / log_softmax / layer_norm / exp / log / pow / sum / cumsum / norm</code> 以及各种 loss（<code>cross_entropy / nll_loss / mse_loss</code> 等）。</li>
 <li><strong>其余算子</strong>：按输入类型「提升」（promote），比如 bf16 + fp32 → fp32。</li>
 </ul>
-<p>CPU 的 autocast 表比 CUDA 的短一些。下面直接实测本机 CPU 上 bf16 autocast 时各算子的输出 dtype。MiniMind 的 <code>RMSNorm.forward</code> 里显式写了 <code>x.float()</code>，就是为了不依赖 autocast 表、保证归一化在 fp32 里算。</p></div><div class="cell"><div class="in"><pre class="hl"><code><span class="n">x</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">randn</span><span class="p">(</span><span class="mi">4</span><span class="p">,</span> <span class="mi">64</span><span class="p">);</span> <span class="n">w</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">randn</span><span class="p">(</span><span class="mi">64</span><span class="p">,</span> <span class="mi">64</span><span class="p">)</span>
+<p>这两张表出自 PyTorch AMP 文档的 Autocast Op Reference 一节（pytorch.org/docs/stable/amp.html，「CUDA Ops that can autocast to float16 / float32」），上面列出的 fp32 算子都在 CUDA 的 fp32 名单里。<code>scaled_dot_product_attention</code> 不在文档的 CUDA 列表里，但在 PyTorch 源码 <code>aten/src/ATen/autocast_mode.h</code> 的 <code>AT_FORALL_LOWER_PRECISION_FP</code> 里，所以 CUDA 上它同样降到 16 位。CPU 的表和 CUDA 的不一样：CPU 的 fp32 名单以各种 loss、线性代数和 FFT 算子为主，没有 <code>softmax / layer_norm / exp / sum</code>。下面直接实测本机 CPU 上 bf16 autocast 时各算子的输出 dtype。MiniMind 的 <code>RMSNorm.forward</code> 里显式写了 <code>x.float()</code>，就是为了不依赖 autocast 表、保证归一化在 fp32 里算。</p></div><div class="cell"><div class="in"><pre class="hl"><code><span class="n">x</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">randn</span><span class="p">(</span><span class="mi">4</span><span class="p">,</span> <span class="mi">64</span><span class="p">);</span> <span class="n">w</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">randn</span><span class="p">(</span><span class="mi">64</span><span class="p">,</span> <span class="mi">64</span><span class="p">)</span>
 <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">autocast</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bfloat16</span><span class="p">):</span>
     <span class="n">y</span> <span class="o">=</span> <span class="n">x</span> <span class="o">@</span> <span class="n">w</span>                                     <span class="c1"># y 是 bf16</span>
     <span class="n">tests</span> <span class="o">=</span> <span class="p">{</span>
@@ -957,7 +956,7 @@ k=8: 保存   33.5 MB, block 前向 16 次, 前向+反向    228 ms</pre></div><
 </tbody>
 </table></div>
 <hr />
-<h2 id="di-01-s31">GPU 上的真实做法【需要 GPU，本次未运行】</h2>
+<h2 id="di-01-s31">GPU 上的真实做法【需要 GPU】</h2>
 <pre class="hl"><code><span class="c1"># 1) PyTorch 原生 AMP（bf16：不需要 GradScaler）</span>
 <span class="n">model</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">cuda</span><span class="p">()</span>
 <span class="n">opt</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">AdamW</span><span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">parameters</span><span class="p">(),</span> <span class="n">lr</span><span class="o">=</span><span class="mf">3e-4</span><span class="p">,</span> <span class="n">fused</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>     <span class="c1"># fused=True: CUDA 上的融合 AdamW kernel</span>

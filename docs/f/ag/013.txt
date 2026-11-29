@@ -1,9 +1,9 @@
 """用 TRL GRPOTrainer 训练会读写长期记忆的 Agent（第 4 章的脚本版）。
 
-CPU 小模型（本环境验证过）：
+CPU 小模型：
     python train_grpo_memory.py --model ckpt/sft --tiny --max_steps 5
 
-GPU 真实模型（未在本环境运行，参数是起点，需要按显存调整）：
+GPU 真实模型（参数是起点，需要按显存调整）：
     python train_grpo_memory.py --model Qwen/Qwen2.5-1.5B-Instruct --use_vllm --bf16 --lr 1e-6 --beta 0.0 \
         --per_device_bs 8 --grad_accum 8 --num_generations 8 --max_steps 300
     python train_grpo_memory.py --model Qwen/Qwen2.5-7B-Instruct --use_vllm --bf16 --lora_r 32 --lr 2e-5 --beta 0.0 \

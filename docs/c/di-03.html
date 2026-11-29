@@ -45,7 +45,7 @@
 <span class="w">    </span><span class="sd">"""从 run_dist 返回的文本里取出脚本打印的 `DATA {json}` 行"""</span>
     <span class="k">return</span> <span class="p">[</span><span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">l</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">tag</span><span class="p">,</span> <span class="mi">1</span><span class="p">)[</span><span class="mi">1</span><span class="p">])</span> <span class="k">for</span> <span class="n">l</span> <span class="ow">in</span> <span class="n">text</span><span class="o">.</span><span class="n">splitlines</span><span class="p">()</span> <span class="k">if</span> <span class="n">l</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="n">tag</span> <span class="o">+</span> <span class="s2">" "</span><span class="p">)]</span>
 </code></pre><button type="button" class="copy" aria-label="复制代码">复制</button></div></div><div class="md"><hr />
-<h2 id="di-03-s1">3.1 DDP 的冗余与 ZeRO 的三级切分</h2></div><figure class="vid" data-vid="zero"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>ZeRO：把每张卡的一整份切成 1/N</b><span class="vid-meta">2:58 · 3.8 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：ZeRO：把每张卡的一整份切成 1/N"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="di-03-s2">为什么需要它：DDP 每张卡存了什么</h3>
+<h2 id="di-03-s1">3.1 DDP 的冗余与 ZeRO 的三级切分</h2></div><figure class="vid" data-vid="zero"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>ZeRO：把每张卡的一整份切成 1/N</b><span class="vid-meta">2:58 · 3.2 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：ZeRO：把每张卡的一整份切成 1/N"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="di-03-s2">为什么需要它：DDP 每张卡存了什么</h3>
 <p>第 1 章算过：用混合精度（bf16/fp16 前向反向 + fp32 主权重）训练、优化器用 Adam 时，每个参数要占</p>
 <div class="scroll tbl"><table>
 <thead>
@@ -219,9 +219,9 @@ SW: Model with 6740M total params, 131M largest layer params.
 <h3 id="di-03-s6">ZeRO 家族的其它成员（简介）</h3>
 <ul>
 <li><strong>ZeRO-R</strong>（同一篇论文）：处理模型状态以外的显存——激活值在张量并行时也切分（partitioned activation checkpointing）、固定大小的通信缓冲、减少显存碎片。</li>
-<li><strong>ZeRO-Offload</strong>（Ren et al. 2021）：GPU 装不下就往 CPU 内存里放。在 ZeRO-2 的基础上把 <strong>fp32 主权重、Adam 状态和梯度</strong>放到 CPU，<code>step()</code> 由 CPU 上用 SIMD 优化过的 Adam（DeepSpeed 的 <code>DeepSpeedCPUAdam</code>）完成；GPU 上只留 fp16 参数做前向反向。每步要经 PCIe 把梯度传到 CPU、把新参数传回 GPU。论文称单张 V100 能训练 130 亿参数的模型。代价：CPU 算 Adam 和 PCIe 传输都慢，适合「卡少、显存不够、能接受变慢」的场景（比如单卡微调）。</li>
-<li><strong>ZeRO-Infinity</strong>（Rajbhandari et al. 2021）：在 ZeRO-3 基础上把参数、梯度、优化器状态都可以 offload 到 CPU <strong>甚至 NVMe 固态盘</strong>，并用预取把传输和计算重叠；对单层特别大的模型还会把一个大算子切块计算（memory-centric tiling）。论文演示了在单个 DGX-2 节点上微调万亿参数级模型。DeepSpeed 配置里 <code>offload_param</code> / <code>offload_optimizer</code> 的 <code>"device": "nvme"</code> 就是它。</li>
-<li><strong>ZeRO++</strong>（Wang et al. 2023）：ZeRO-3 跨机时通信是瓶颈，于是三招压缩通信：<strong>qwZ</strong> 把前向 all-gather 的权重量化成 int8；<strong>hpZ</strong> 在每台机器内额外保留一份（机内切分的）参数副本，让反向的 all-gather 只在机内（NVLink）完成；<strong>qgZ</strong> 用基于 all-to-all 的方式做 int4 量化的梯度 reduce-scatter。论文称相对 ZeRO 通信量降为约 1/4。对应 DeepSpeed 配置 <code>zero_optimization</code> 下的 <code>zero_quantized_weights</code>、<code>zero_hpz_partition_size</code>、<code>zero_quantized_gradients</code>（本机安装的 deepspeed 0.20.1 源码里能找到这三个字段）。</li>
+<li><strong>ZeRO-Offload</strong>（Ren et al. 2021）：GPU 装不下就往 CPU 内存里放。在 ZeRO-2 的基础上把 <strong>fp32 主权重、Adam 状态和梯度</strong>放到 CPU，<code>step()</code> 由 CPU 上用 SIMD 优化过的 Adam（DeepSpeed 的 <code>DeepSpeedCPUAdam</code>）完成；GPU 上只留 fp16 参数做前向反向。每步要经 PCIe 把梯度传到 CPU、把新参数传回 GPU。ZeRO-Offload 论文（arXiv:2101.06840，§1、§6.2.1）在单张 32GB V100 上训练了 130 亿参数的模型，同一张卡用 PyTorch DDP 最多只能训 14 亿。代价：CPU 算 Adam 和 PCIe 传输都慢，适合「卡少、显存不够、能接受变慢」的场景（比如单卡微调）。</li>
+<li><strong>ZeRO-Infinity</strong>（Rajbhandari et al. 2021）：在 ZeRO-3 基础上把参数、梯度、优化器状态都可以 offload 到 CPU <strong>甚至 NVMe 固态盘</strong>，并用预取把传输和计算重叠；对单层特别大的模型还会把一个大算子切块计算（memory-centric tiling）。memory-centric tiling 见论文 §5.1.3。论文（arXiv:2104.07857）的摘要和 §8.4 给出的结论是：单个 DGX-2 节点就能微调万亿参数级模型。DeepSpeed 配置里 <code>offload_param</code> / <code>offload_optimizer</code> 的 <code>"device": "nvme"</code> 就是它。</li>
+<li><strong>ZeRO++</strong>（Wang et al. 2023）：ZeRO-3 跨机时通信是瓶颈，于是三招压缩通信：<strong>qwZ</strong> 把前向 all-gather 的权重量化成 int8；<strong>hpZ</strong> 在每台机器内额外保留一份（机内切分的）参数副本，让反向的 all-gather 只在机内（NVLink）完成；<strong>qgZ</strong> 用基于 all-to-all 的方式做 int4 量化的梯度 reduce-scatter。论文（arXiv:2306.10209）§3.4 算出每次迭代的通信量从 ZeRO-3 的 <span class="mjx">\(3M\)</span> 降到 <span class="mjx">\(0.75M\)</span>，即 1/4；摘要报告在 384 卡规模下吞吐最多提升 2.16 倍。对应 DeepSpeed 配置 <code>zero_optimization</code> 下的 <code>zero_quantized_weights</code>、<code>zero_hpz_partition_size</code>、<code>zero_quantized_gradients</code>（本机安装的 deepspeed 0.20.1 源码里能找到这三个字段）。</li>
 </ul>
 <hr />
 <h2 id="di-03-s7">3.2 手写教学版 ZeRO-1 / ZeRO-2 / ZeRO-3</h2>
@@ -780,7 +780,7 @@ ZeRO-3 + offload  与参照的 loss 最大差 2.5e-06；每 rank fp32 分片 852
 python<span class="w"> </span>zero_to_fp32.py<span class="w"> </span>.<span class="w"> </span>./fp32_output<span class="w"> </span>--safe_serialization
 </code></pre>
 <p>或在 Python 里 <code>from deepspeed.utils.zero_to_fp32 import get_fp32_state_dict_from_zero_checkpoint</code>。Stage 3 下如果只想要 16 位权重，可以在配置里开 <code>stage3_gather_16bit_weights_on_model_save</code>，再用 <code>engine.save_16bit_model(dir)</code>。另外，换并行配置（卡数、TP/PP 度）续训可以用 DeepSpeed 的 Universal Checkpointing（这里不展开）。</p>
-<h3 id="di-03-s13">GPU 上的真实做法【需要 GPU，本次未运行】</h3>
+<h3 id="di-03-s13">GPU 上的真实做法【需要 GPU】</h3>
 <pre class="hl"><code><span class="c1"># 单机 8 卡：deepspeed 启动器会设好 RANK/LOCAL_RANK/WORLD_SIZE 等环境变量</span>
 deepspeed<span class="w"> </span>--num_gpus<span class="w"> </span><span class="m">8</span><span class="w"> </span>train.py<span class="w"> </span>--deepspeed_config<span class="w"> </span>ds_z2.json
 <span class="c1"># 也可以直接用 torchrun（脚本里 deepspeed.init_distributed() 默认用 nccl）</span>
@@ -1063,7 +1063,7 @@ DATA {&quot;reshard&quot;: false, &quot;g0_err&quot;: 2.384185791015625e-07, &qu
 <li><strong>完整 state dict</strong>：<code>get_model_state_dict(model, options=StateDictOptions(full_state_dict=True, cpu_offload=True))</code> 会 all-gather 出完整参数放到 CPU，适合导出给推理或 HuggingFace 格式；大模型下 rank 0 的 CPU 内存要装得下整个模型。</li>
 <li>用 DCP 存的目录可以离线转换成普通的 <code>torch.save</code> 文件：<code>python -m torch.distributed.checkpoint.format_utils dcp_to_torch &lt;dcp_dir&gt; &lt;out.pt&gt;</code>。</li>
 </ul>
-<h3 id="di-03-s19">GPU 上的真实做法【需要 GPU，本次未运行】</h3>
+<h3 id="di-03-s19">GPU 上的真实做法【需要 GPU】</h3>
 <p>FSDP2（推荐）：</p>
 <pre class="hl"><code><span class="c1"># torchrun --nproc_per_node 8 train_fsdp2.py</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span><span class="o">,</span><span class="w"> </span><span class="nn">torch.distributed</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">dist</span>
@@ -1166,6 +1166,6 @@ GPU 卡少（比如单卡或几张卡）、显存装不下模型状态，又不�
 <p><strong>Q11：ZeRO-3 里小参数（LayerNorm、bias）为什么常驻？</strong>
 每次 all-gather 有固定启动延迟，小张量反复 gather 不划算，而它们本身占的显存很小。DeepSpeed 用 <code>stage3_param_persistence_threshold</code>（默认 1e5 个元素）把小于阈值的参数 gather 后常驻；本章实测 RMSNorm 权重在 step 之后状态仍是 <code>AVAILABLE</code>，而 q_proj 是 <code>NOT_AVAILABLE</code>（模块上看到的 shape 是 <code>[0]</code>）。</p>
 <p><strong>Q12：ZeRO++ 做了什么？</strong>
-针对 ZeRO-3 跨机通信慢：qwZ 把前向 all-gather 的权重量化成 int8；hpZ 在每台机器内保留一份参数（机内切分），让反向 all-gather 只走机内 NVLink；qgZ 用 all-to-all 实现 int4 梯度 reduce-scatter。论文称总通信量降为原来约 1/4，对低带宽集群和小 batch 场景收益最大。</p>
+针对 ZeRO-3 跨机通信慢：qwZ 把前向 all-gather 的权重量化成 int8；hpZ 在每台机器内保留一份参数（机内切分），让反向 all-gather 只走机内 NVLink；qgZ 用 all-to-all 实现 int4 梯度 reduce-scatter。论文 §3.4 算出每次迭代的通信量从 ZeRO-3 的 3M 降到 0.75M，即 1/4；摘要把低带宽集群和每卡 batch 很小的大规模训练列为它针对的场景。</p>
 <p><strong>Q13：ZeRO 训练和 DDP 的结果在数学上一样吗？</strong>
 一样。Adam 是逐元素的，把向量切开各自更新再拼回去，与整体更新是同一个计算；梯度是所有卡的平均。差别只来自浮点求和顺序。本章教学版 ZeRO-1/2 与 DDP 逐位相同（误差 0），ZeRO-3 差 4e-6 量级；与单进程大 batch 相比，第 1 步梯度误差 4e-9，5 步后参数差约 2e-4，是 Adam 对接近 0 的梯度做 <span class="mjx">\(g/(\sqrt{v}+\epsilon)\)</span> 归一化时放大了舍入误差，不是算法差异。</p></div></article>

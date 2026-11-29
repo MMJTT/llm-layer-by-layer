@@ -679,7 +679,7 @@ SiLU 最小值 -0.2785（z = -1.278）；导数最大值 1.0998（z = 2.40，超
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"toy_config: d = </span><span class="si">{</span><span class="n">cfg_toy</span><span class="o">.</span><span class="n">hidden_size</span><span class="si">}</span><span class="s2">, d_ff = </span><span class="si">{</span><span class="n">cfg_toy</span><span class="o">.</span><span class="n">intermediate_size</span><span class="si">}</span><span class="s2">, act = </span><span class="si">{</span><span class="n">cfg_toy</span><span class="o">.</span><span class="n">hidden_act</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 </code></pre><button type="button" class="copy" aria-label="复制代码">复制</button></div><div class="out"><pre class="o ">✔ 手写 SwiGLUFFN vs MiniMind FeedForward         最大误差 0.00e+00
 ✔ 融合 gate_up 一次 matmul 再 chunk                 最大误差 0.00e+00
-toy_config: d = 128, d_ff = 448, act = silu</pre></div></div><div class="md"><p>第二个 <code>check</code> 演示的是推理框架里常见的 <code>gate_up_proj</code> 融合：数学上完全等价，只是把两次 <code>[d → d_ff]</code> 的矩阵乘合并成一次 <code>[d → 2d_ff]</code>。读 vLLM 之类框架的模型代码时会经常看到这种写法（框架里具体的类名以源码为准）。</p>
+toy_config: d = 128, d_ff = 448, act = silu</pre></div></div><div class="md"><p>第二个 <code>check</code> 演示的是推理框架里常见的 <code>gate_up_proj</code> 融合：数学上完全等价，只是把两次 <code>[d → d_ff]</code> 的矩阵乘合并成一次 <code>[d → 2d_ff]</code>。读 vLLM 之类框架的模型代码时会经常看到这种写法（比如 vLLM 的 <code>vllm/model_executor/models/llama.py</code>：<code>LlamaMLP</code> 用 <code>MergedColumnParallelLinear</code> 建一个 <code>gate_up_proj</code>，后面接 <code>SiluAndMul</code>）。</p>
 <h3 id="tc-03-s20">5.3 动画：从激活函数到 SwiGLU FFN</h3>
 <p>下面的分步动画把第 2～5 节串起来：前 6 步在同一条坐标轴上依次画出 sigmoid → tanh → ReLU → GELU → SiLU 的<strong>函数和导数</strong>，一个输入点沿横轴移动，实时显示 <span class="mjx">\(f(z)\)</span>、<span class="mjx">\(f&#x27;(z)\)</span>，导数不到峰值 5% 的饱和区标红；第 7 步让一行 8 个 token 的 pre-activation 同时过 ReLU 和 SiLU，看负值怎么被「杀死」；第 8～13 步拆开一个真实的 SwiGLU FFN（4 个 token、<span class="mjx">\(d=3\)</span>、<span class="mjx">\(d_{ff}=8\)</span>，固定种子随机权重，<strong>每个格子都是 JS 里真实算出来的数</strong>）：两路矩阵乘、SiLU 门、逐元素相乘（哪些通道被门关掉）、乘 <span class="mjx">\(W_{down}\)</span> 回到 <span class="mjx">\(d\)</span>；最后一步是参数量柱状图。</p>
 <p>操作：点 ▶ 自动播放；← → 方向键或「上一步 / 下一步」翻页；拖动进度条跳到任意一步；鼠标悬停在格子上能看到精确数值。</p></div><figure class="anim" data-anim="act"><div class="anim-bar"><span class="anim-tag">交互动画</span><b>激活函数与 SwiGLU FFN</b><button type="button" class="anim-full" aria-label="全屏查看动画">全屏</button></div><div class="anim-box"><div class="anim-ph">动画加载中…</div></div></figure><div class="md"><h3 id="tc-03-s21">5.4 参数账：为什么是 8/3·d，MiniMind 为什么是 π·d</h3>
@@ -1008,7 +1008,7 @@ SiLU     第 30 层 RMS：g=1 → 2.45e-09    修正 gain → 91.008</pre></div>
 </tr>
 </tbody>
 </table></div>
-<p>一个总结：<strong>2020 年以前的 encoder / GPT 系多用 GELU 两矩阵 FFN，2022 年以后的主流开源 decoder LLM 基本都是 SwiGLU</strong>（DeepSeek、Mistral 等也是，本章未逐一核对 config）。MoE 模型的每个专家同样是一个 SwiGLU（见 <code>advanced-topics/01_MoE混合专家.ipynb</code>）。</p>
+<p>一个总结：<strong>2020 年以前的 encoder / GPT 系多用 GELU 两矩阵 FFN，2022 年以后的主流开源 decoder LLM 基本都是 SwiGLU</strong>（DeepSeek-V3 官方 <code>inference/model.py</code> 的 <code>MLP</code> / <code>Expert</code> 和 Mistral 官方 <code>mistral_inference/transformer_layers.py</code> 的 <code>FeedForward</code> 都是 <code>w2(silu(w1(x)) * w3(x))</code>）。MoE 模型的每个专家同样是一个 SwiGLU（见 <code>advanced-topics/01_MoE混合专家.ipynb</code>）。</p>
 <h3 id="tc-03-s30">7.2 训练时怎么监控 FFN：一个可以直接用的 hook</h3>
 <p>调参和 debug 时，FFN 里最值得盯的三个数：
 1. <strong>门关闭比例</strong>：<span class="mjx">\(|\mathrm{SiLU}(g)|&lt;0.01\)</span> 的比例（对 ReLU 就是「输出为 0 的比例」，再加一项「整批都为 0」的 dead 比例）。
@@ -1059,9 +1059,9 @@ SiLU     第 30 层 RMS：g=1 → 2.45e-09    修正 gain → 91.008</pre></div>
 <li><strong>FFN 输出 RMS / 输入 RMS</strong>：输入经过 RMSNorm，所以 RMS 稳定在 1 附近；FFN 输出 RMS 从 0.006 涨到 0.17～0.58，说明 FFN 在训练中开始「发声」，对残差流的贡献从几乎为 0 变成了可观的量级（第 4 章讲残差缩放时会再看这个数）。</li>
 </ul>
 <h3 id="tc-03-s31">7.3 在 8 卡 H20 上跑 MiniMind 官方脚本时：激活 / FFN 相关的具体做法</h3>
-<p>这一节需要 GPU。下面是思路和代码片段，具体参数名以 MiniMind 官方仓库当前版本为准。</p>
+<p>这一节需要 GPU。下面是思路和代码片段，<code>MiniMindConfig</code> 的参数名和默认值取自官方 <code>model/model_minimind.py</code>。</p>
 <p><strong>（1）想对比激活函数 / FFN 宽度时，只改 config，不改别的。</strong></p>
-<pre class="hl"><code><span class="c1"># 【需要 GPU，本次未运行】在训练脚本构造 MiniMindConfig 的地方</span>
+<pre class="hl"><code><span class="c1"># 【需要 GPU】在训练脚本构造 MiniMindConfig 的地方</span>
 <span class="n">lm_config</span> <span class="o">=</span> <span class="n">MiniMindConfig</span><span class="p">(</span><span class="n">hidden_size</span><span class="o">=</span><span class="mi">768</span><span class="p">,</span> <span class="n">num_hidden_layers</span><span class="o">=</span><span class="mi">8</span><span class="p">,</span>
                            <span class="n">hidden_act</span><span class="o">=</span><span class="s2">"silu"</span><span class="p">,</span>          <span class="c1"># 'silu' | 'gelu' | 'relu'（mm_lite / 官方 ACT2FN 里有的才能用）</span>
                            <span class="n">intermediate_size</span><span class="o">=</span><span class="mi">2048</span><span class="p">)</span>     <span class="c1"># 不传就是 ceil(768π/64)·64 = 2432；传 2048 就是严格的 8/3·d</span>
@@ -1171,9 +1171,9 @@ SiLU     第 30 层 RMS：g=1 → 2.45e-09    修正 gain → 91.008</pre></div>
 <li>Ramachandran, Zoph &amp; Le, <em>Searching for Activation Functions</em>, arXiv <a href="https://arxiv.org/abs/1710.05941">1710.05941</a>：Swish <span class="mjx">\(z\sigma(\beta z)\)</span>，<span class="mjx">\(\beta=1\)</span> 等价于 SiLU（§4）。</li>
 <li>Shazeer, <em>GLU Variants Improve Transformer</em>, arXiv <a href="https://arxiv.org/abs/2002.05202">2002.05202</a>：式 (6) 的 GLU 变体、<span class="mjx">\(d_{ff}\)</span> 缩小到 2/3（§2）、表 1 结果。</li>
 <li>Touvron et al., <em>LLaMA: Open and Efficient Foundation Language Models</em>, arXiv <a href="https://arxiv.org/abs/2302.13971">2302.13971</a>：§2 Pre-norm、SwiGLU（<span class="mjx">\(\frac23 4d\)</span>）、RoPE。</li>
-<li>Dauphin et al., <em>Language Modeling with Gated Convolutional Networks</em>（GLU 的出处）, arXiv <a href="https://arxiv.org/abs/1612.08083">1612.08083</a>（未逐节核对，只引用它提出了 GLU）。</li>
-<li>Clevert, Unterthiner &amp; Hochreiter, <em>Fast and Accurate Deep Network Learning by Exponential Linear Units (ELUs)</em>, arXiv <a href="https://arxiv.org/abs/1511.07289">1511.07289</a>（未逐节核对）。</li>
-<li>Montúfar et al., <em>On the Number of Linear Regions of Deep Neural Networks</em>, NeurIPS 2014, arXiv <a href="https://arxiv.org/abs/1402.1869">1402.1869</a>（未逐节核对，只引用其「线性区域数随深度指数增长」的主结论）。</li>
+<li>Dauphin et al., <em>Language Modeling with Gated Convolutional Networks</em>（GLU 的出处）, arXiv <a href="https://arxiv.org/abs/1612.08083">1612.08083</a>。</li>
+<li>Clevert, Unterthiner &amp; Hochreiter, <em>Fast and Accurate Deep Network Learning by Exponential Linear Units (ELUs)</em>, arXiv <a href="https://arxiv.org/abs/1511.07289">1511.07289</a>。</li>
+<li>Montúfar et al., <em>On the Number of Linear Regions of Deep Neural Networks</em>, NeurIPS 2014, arXiv <a href="https://arxiv.org/abs/1402.1869">1402.1869</a>（§3.2，Corollary 5：线性区域数的下界随层数 L 指数增长、随宽度 n 多项式增长）。</li>
 <li>LeCun, Bottou, Orr &amp; Müller, <em>Efficient BackProp</em>（1998，Neural Networks: Tricks of the Trade）：输入 / 激活零均值的论证。</li>
 <li>本套教程第 4 章（初始化 / 残差缩放 / Dropout）、第 9 章（NaN / 梯度爆炸 / 混合精度）；<code>distributed-inference-tutorial</code> 第 7 章 7.3 节（离群值）。</li>
 </ul></div><div class="cell"><div class="in"><pre class="hl"><code><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"整本 notebook 运行时间：</span><span class="si">{</span><span class="n">time</span><span class="o">.</span><span class="n">time</span><span class="p">()</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">T0</span><span class="si">:</span><span class="s2">.0f</span><span class="si">}</span><span class="s2"> 秒"</span><span class="p">)</span>

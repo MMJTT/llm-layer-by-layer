@@ -36,7 +36,7 @@
 <span class="n">torch</span><span class="o">.</span><span class="n">set_num_threads</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">copy</span>
 </code></pre><button type="button" class="copy" aria-label="复制代码">复制</button></div></div><div class="md"><hr />
-<h2 id="di-06-s1">6.1 FlashAttention</h2></div><figure class="vid" data-vid="flash"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>FlashAttention：分块 + online softmax</b><span class="vid-meta">2:53 · 2.9 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：FlashAttention：分块 + online softmax"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="di-06-s2">为什么标准注意力慢：不是算得多，是读写得多</h3>
+<h2 id="di-06-s1">6.1 FlashAttention</h2></div><figure class="vid" data-vid="flash"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>FlashAttention：分块 + online softmax</b><span class="vid-meta">2:53 · 2.5 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：FlashAttention：分块 + online softmax"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="di-06-s2">为什么标准注意力慢：不是算得多，是读写得多</h3>
 <p>GPU 的存储是分层的。以 A100 为例（FlashAttention 论文图 1 的数字）：</p>
 <div class="scroll tbl"><table>
 <thead>
@@ -280,7 +280,7 @@ dV: 分块反向 vs autograd 最大绝对误差 1.79e-06（梯度量级 3.68）
 <ul>
 <li>8 段各自算出 <span class="mjx">\((o_c, L_c)\)</span> 再按 logsumexp 加权合并，与一次性 softmax 的误差 6.33e-08。每段之间没有依赖，GPU 上可以分给不同的线程块并行，最后一个很小的归约 kernel 合并；序列越长、batch 越小，收益越大。</li>
 </ul></div><div class="md"><h3 id="di-06-s11">GPU 上的真实做法</h3>
-<p>【需要 GPU，本次未运行】</p>
+<p>【需要 GPU】</p>
 <pre class="hl"><code><span class="c1"># 1) PyTorch 自带：SDPA 会自动选 FlashAttention 后端（fp16/bf16、CUDA）</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch.nn.functional</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">F</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">torch.nn.attention</span><span class="w"> </span><span class="kn">import</span> <span class="n">sdpa_kernel</span><span class="p">,</span> <span class="n">SDPBackend</span>
@@ -617,7 +617,7 @@ TV(投机采样第一个 token, p) = 0.059 | TV(投机采样, q) = 0.599 | 对�
 <li><strong>CPU 上验证不是免费的</strong>：target 处理 1 个新 token 1.53 ms，3 个 ×1.09，5 个 ×1.32，9 个 ×1.50。这个玩具模型很小，耗时主要是 Python 和算子调用的固定开销，但多出来的计算仍然看得见。</li>
 <li><strong>draft 也不便宜</strong>：distill1 只有 1 层，c 却约 0.46，trunc2 约 0.66。原因是这个模型的词表投影（lm_head，6400×128，约 0.8M 参数）和 4 层 Transformer 的参数量差不多，draft 也得完整算一遍，再加上每次调用的固定开销。</li>
 <li><strong>代入公式</strong>：每轮成本 ≈ γ·c + 验证 5 个 token 的相对耗时 = 4×0.46 + 1.32 = 3.17（以 target 生成 1 个 token 为单位），每轮产出 2.85 token，预测加速 0.90×；实测墙钟 0.43s vs 0.48s，即 0.89×——<strong>在 CPU 上投机解码反而更慢</strong>，而且公式预测得很准。</li>
-<li><strong>换到 GPU 上</strong>：7B 级 target 的 decode 是 memory-bound，验证 5 个 token 的耗时 ≈ 生成 1 个；EAGLE 这类 draft 头的 c 只有百分之几。按同一个公式粗估：每轮成本 ≈ 4×0.05 + 1 = 1.2，若每轮产出仍是 2.85 token，加速约 2.4 倍。这只是估算（本次未在 GPU 上运行），但它说明了投机解码的收益完全来自 GPU 的「访存瓶颈」特性：同样的算法、同样的接受率，换一种硬件就从减速变成加速。</li>
+<li><strong>换到 GPU 上</strong>：7B 级 target 的 decode 是 memory-bound，验证 5 个 token 的耗时 ≈ 生成 1 个；EAGLE 这类 draft 头的 c 只有百分之几。按同一个公式粗估：每轮成本 ≈ 4×0.05 + 1 = 1.2，若每轮产出仍是 2.85 token，加速约 2.4 倍。这是按公式推出来的估算，它说明了投机解码的收益完全来自 GPU 的「访存瓶颈」特性：同样的算法、同样的接受率，换一种硬件就从减速变成加速。</li>
 </ul></div><div class="md"><hr />
 <h2 id="di-06-s20">6.3 投机解码的变体</h2>
 <div class="scroll tbl"><table>
@@ -676,7 +676,7 @@ TV(投机采样第一个 token, p) = 0.059 | TV(投机采样, q) = 0.599 | 对�
 <li>额外开销：draft 模型的显存和 KV cache、树状验证的 kernel 开销、和连续批处理/分页 cache 的整合复杂度。</li>
 </ol>
 <h3 id="di-06-s21">GPU 上的真实做法</h3>
-<p>【需要 GPU，本次未运行】参数名来自 vLLM 和 SGLang 官方文档；不同版本参数有变化，以安装版本的文档/<code>--help</code> 为准。</p>
+<p>【需要 GPU】vLLM 的写法对照 v0.34.0 的文档 <code>docs/features/speculative_decoding/</code> 和 <code>vllm/config/speculative.py</code>，SGLang 的参数对照 main 分支的 <code>python/sglang/srt/arg_groups/fields/spec.py</code>。</p>
 <pre class="hl"><code><span class="kn">from</span><span class="w"> </span><span class="nn">vllm</span><span class="w"> </span><span class="kn">import</span> <span class="n">LLM</span><span class="p">,</span> <span class="n">SamplingParams</span>
 
 <span class="c1"># 1) 独立 draft 模型</span>
@@ -687,10 +687,11 @@ TV(投机采样第一个 token, p) = 0.059 | TV(投机采样, q) = 0.599 | 对�
 <span class="n">llm</span> <span class="o">=</span> <span class="n">LLM</span><span class="p">(</span><span class="n">model</span><span class="o">=</span><span class="s2">"facebook/opt-6.7b"</span><span class="p">,</span>
           <span class="n">speculative_config</span><span class="o">=</span><span class="p">{</span><span class="s2">"method"</span><span class="p">:</span> <span class="s2">"ngram"</span><span class="p">,</span> <span class="s2">"num_speculative_tokens"</span><span class="p">:</span> <span class="mi">5</span><span class="p">,</span> <span class="s2">"prompt_lookup_max"</span><span class="p">:</span> <span class="mi">4</span><span class="p">})</span>
 
-<span class="c1"># 3) EAGLE draft 头（较新版本还要写 "method": "eagle" / "eagle3"）</span>
+<span class="c1"># 3) EAGLE draft 头：v0.34.0 文档的写法显式给出 "method": "eagle"（EAGLE-3 用 "eagle3"）；</span>
+<span class="c1">#    v0.11.0 还能从模型名里的 "eagle-" / "eagle3" 自动识别</span>
 <span class="n">llm</span> <span class="o">=</span> <span class="n">LLM</span><span class="p">(</span><span class="n">model</span><span class="o">=</span><span class="s2">"meta-llama/Meta-Llama-3-8B-Instruct"</span><span class="p">,</span> <span class="n">tensor_parallel_size</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span>
           <span class="n">speculative_config</span><span class="o">=</span><span class="p">{</span><span class="s2">"model"</span><span class="p">:</span> <span class="s2">"yuhuili/EAGLE-LLaMA3-Instruct-8B"</span><span class="p">,</span> <span class="s2">"draft_tensor_parallel_size"</span><span class="p">:</span> <span class="mi">1</span><span class="p">,</span>
-                              <span class="s2">"num_speculative_tokens"</span><span class="p">:</span> <span class="mi">2</span><span class="p">})</span>
+                              <span class="s2">"num_speculative_tokens"</span><span class="p">:</span> <span class="mi">2</span><span class="p">,</span> <span class="s2">"method"</span><span class="p">:</span> <span class="s2">"eagle"</span><span class="p">})</span>
 <span class="n">outs</span> <span class="o">=</span> <span class="n">llm</span><span class="o">.</span><span class="n">generate</span><span class="p">([</span><span class="s2">"The future of AI is"</span><span class="p">],</span> <span class="n">SamplingParams</span><span class="p">(</span><span class="n">temperature</span><span class="o">=</span><span class="mf">0.8</span><span class="p">,</span> <span class="n">max_tokens</span><span class="o">=</span><span class="mi">128</span><span class="p">))</span>
 </code></pre>
 <pre class="hl"><code><span class="c1"># vLLM OpenAI 兼容服务：所有投机解码配置都通过 --speculative-config 传 JSON</span>
@@ -701,7 +702,7 @@ python<span class="w"> </span>-m<span class="w"> </span>sglang.launch_server<spa
 <span class="w">    </span>--speculative-algorithm<span class="w"> </span>EAGLE<span class="w"> </span>--speculative-draft-model-path<span class="w"> </span>lmsys/sglang-EAGLE-llama2-chat-7B<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--speculative-num-steps<span class="w"> </span><span class="m">3</span><span class="w"> </span>--speculative-eagle-topk<span class="w"> </span><span class="m">4</span><span class="w"> </span>--speculative-num-draft-tokens<span class="w"> </span><span class="m">16</span>
 </code></pre>
-<p>vLLM 文档提醒：投机解码不一定总能降低 token 间延迟，要在自己的负载上测。</p>
+<p>vLLM 文档把投机解码定位为降低中低 QPS、memory-bound 负载下的 token 间延迟；QPS 高时收益变小，要在自己的负载上测。</p>
 <hr />
 <h2 id="di-06-s22">练习</h2>
 <ol>

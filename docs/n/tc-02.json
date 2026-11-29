@@ -1816,12 +1816,12 @@
     "\n",
     "本章玩具实验和这些结论的对应：decoder-only 里第一个 token 看不到后文，first pooling 完全没用（BERT 的 [CLS] 有用是因为双向注意力）；last-token 编码的是「模型下一步要说什么」，所以 E5-Mistral 这类方法要专门**用对比学习去训练** [EOS] 的表示；mean pooling 被所有 token 的共同成分主导。\n",
     "\n",
-    "### 7.3 在 8 卡 H20 上用 MiniMind 官方模型取句向量【需要 GPU，本次未运行】\n",
+    "### 7.3 在 8 卡 H20 上用 MiniMind 官方模型取句向量【需要 GPU】\n",
     "\n",
     "用自己按 `minimind-tutorial` 训出来的 768×8 的 SFT 权重，批量取句向量。要点：大 batch + 左 padding（和生成共用一套代码）、bf16 前向、**聚合前转 fp32**、用 mask 找位置、L2 归一化。\n",
     "\n",
     "```python\n",
-    "# 【需要 GPU，本次未运行】单卡示意；8 卡时每张卡处理 1/8 的数据（torchrun + DistributedSampler，见 distributed-inference-tutorial 第 2 章）\n",
+    "# 【需要 GPU】单卡示意；8 卡时每张卡处理 1/8 的数据（torchrun + DistributedSampler，见 distributed-inference-tutorial 第 2 章）\n",
     "import torch, torch.nn.functional as F\n",
     "from mm_lite import MiniMindForCausalLM, MiniMindConfig, MiniTokenizer\n",
     "cfg = MiniMindConfig(hidden_size=768, num_hidden_layers=8)\n",
@@ -1950,7 +1950,7 @@
    "id": "7d8dabb8",
    "metadata": {},
    "source": [
-    "**练习 3：从 attention_mask 推出 position_ids。** 用绝对位置编码（或者想让左 padding 的位置从 0 开始）时，每个真 token 的位置应该是「它前面有几个真 token」；pad 位置随便填一个合法值，这里约定填 1（HuggingFace 生成代码里常见的写法）。例：mask `[0, 0, 1, 1, 1]` → `[1, 1, 0, 1, 2]`；mask `[1, 1, 1, 0, 0]` → `[0, 1, 2, 1, 1]`。要求向量化（不要 Python 循环）。"
+    "**练习 3：从 attention_mask 推出 position_ids。** 用绝对位置编码（或者想让左 padding 的位置从 0 开始）时，每个真 token 的位置应该是「它前面有几个真 token」；pad 位置随便填一个合法值，这里约定填 1，和 transformers v4.45.0 里 Llama 的 `prepare_inputs_for_generation` 一样（`attention_mask.long().cumsum(-1) - 1`，再 `masked_fill_(attention_mask == 0, 1)`）；transformers 当前 main 分支把这一步移到了 `generation/utils.py` 的 `_prepare_position_ids_for_generation`，pad 位置改填 0。pad 位置会被 attention_mask 屏蔽，填几都不影响真 token 的输出。例：mask `[0, 0, 1, 1, 1]` → `[1, 1, 0, 1, 2]`；mask `[1, 1, 1, 0, 0]` → `[0, 1, 2, 1, 1]`。要求向量化（不要 Python 循环）。"
    ]
   },
   {

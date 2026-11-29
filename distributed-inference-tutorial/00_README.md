@@ -41,9 +41,9 @@ cd distributed-inference-tutorial && jupyter lab     # 必须在这个文件夹�
 - 第 3 章第一次开启 offload 时 DeepSpeed 会 JIT 编译 `cpu_adam`，要几十秒，之后有缓存。
 - 本次运行时机器同时有别的任务，部分章节开头把线程数降到了 1～2（单元里有注释），你自己机器空闲时可以改回 4。
 - 有几章开头有一个「环境小补丁」单元（每个单元执行前切回教程目录），是本次运行环境的挂载盘问题，在你电脑上无害，可以删掉。
-- **所有计时数字都只代表 CPU 上的相对趋势**，不代表 GPU。比如投机解码在 CPU 上反而慢（0.89×），因为 CPU 上「验证 5 个 token」比「生成 1 个 token」贵 1.3 倍；GPU 上 decode 被显存带宽卡住，这两者几乎一样快，这才是加速的来源。第 6 章专门讲了这一点。
+- 计时数字都是在 4 核 CPU 上测的，反映的是 CPU 上的相对快慢，GPU 上的比例不一样。比如投机解码在 CPU 上反而慢（0.89×），因为 CPU 上「验证 5 个 token」比「生成 1 个 token」贵 1.3 倍；GPU 上 decode 被显存带宽卡住，这两者几乎一样快，这才是加速的来源。第 6 章专门讲了这一点。
 
-## 没有跑的部分（都需要 GPU，正文里标了「需要 GPU，本次未运行」）
+## 只给代码、没有输出的部分（除 llama.cpp 外都需要 GPU，正文里标了「需要 GPU」）
 
 - NCCL、CUDA AMP、fused AdamW、显存快照等 CUDA 代码；多机 torchrun / deepspeed 启动命令。
 - Megatron-LM 命令行、DeepSpeed PipelineModule。
@@ -53,6 +53,5 @@ cd distributed-inference-tutorial && jupyter lab     # 必须在这个文件夹�
 
 ## 准确性说明
 
-- 公式、框架默认值（DeepSpeed、PyTorch 的部分直接读了本机安装的源码）、真实模型配置（HuggingFace config.json）、显卡带宽和算力、主要论文的关键数字都查证过。
-- 少数细节凭记忆写成，正文里用「约」「论文称」或「以你手上的版本为准」标注，主要有：CUDA autocast 的 fp32 算子清单、ZeRO-Offload / ZeRO-Infinity / ZeRO++ / Zero Bubble 的部分论文数字、vLLM 论文的 20%～40% 利用率和 2～4 倍吞吐、Megatron-LM 的命令行参数名、vLLM 部分参数在不同版本中的写法、AWQ 官方实现里的两个细节。面试时引用这些具体数字前，建议再翻一下原文。
+- 公式、框架默认值（DeepSpeed、PyTorch 的部分直接读了本机安装的源码）、真实模型配置（HuggingFace config.json）、显卡带宽和算力、主要论文的关键数字，以及 Megatron-LM、vLLM、SGLang、llm-awq 的参数名和实现细节，都对照过原文或源码，正文里给了出处。
 - 玩具模型很小，有些现象和真实大模型不同，正文都写明了。例如玩具模型没有激活离群值（第 7 章人为注入了一个来演示），GPTQ 在玩具模型上提升特别大，是因为玩具数据的激活高度相关，不能外推。

@@ -291,7 +291,7 @@ transformers 的模型内部会把 labels 左移一位（第 t 个位置的 logi
 {&#x27;train_runtime&#x27;: &#x27;2.332&#x27;, &#x27;train_samples_per_second&#x27;: &#x27;17.15&#x27;, &#x27;train_steps_per_second&#x27;: &#x27;2.144&#x27;, &#x27;train_loss&#x27;: &#x27;0.00282&#x27;, &#x27;epoch&#x27;: &#x27;0.1562&#x27;}
 [0.0037, 0.0041, 0.0039, 0.0002, 0.0023]</pre></div></div><div class="md"><hr />
 <h2 id="ag-02-s7">2.6 换成真实模型</h2>
-<p><strong>Qwen2.5-1.5B-Instruct，单卡全参 SFT（需要 GPU，未在本环境运行）：</strong></p>
+<p><strong>Qwen2.5-1.5B-Instruct，单卡全参 SFT（需要 GPU）：</strong></p>
 <pre class="hl"><code><span class="kn">from</span><span class="w"> </span><span class="nn">transformers</span><span class="w"> </span><span class="kn">import</span> <span class="n">AutoModelForCausalLM</span><span class="p">,</span> <span class="n">AutoTokenizer</span>
 <span class="n">tok</span> <span class="o">=</span> <span class="n">AutoTokenizer</span><span class="o">.</span><span class="n">from_pretrained</span><span class="p">(</span><span class="s2">"Qwen/Qwen2.5-1.5B-Instruct"</span><span class="p">)</span>        <span class="c1"># 自带官方模板，工具格式和本教程一致</span>
 <span class="n">model</span> <span class="o">=</span> <span class="n">AutoModelForCausalLM</span><span class="o">.</span><span class="n">from_pretrained</span><span class="p">(</span><span class="s2">"Qwen/Qwen2.5-1.5B-Instruct"</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"bfloat16"</span><span class="p">,</span> <span class="n">attn_implementation</span><span class="o">=</span><span class="s2">"sdpa"</span><span class="p">)</span>

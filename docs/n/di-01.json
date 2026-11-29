@@ -737,7 +737,7 @@
     "- **强制 fp32 的算子**：数值敏感的规约和超越函数。CUDA 上包括 `softmax / log_softmax / layer_norm / exp / log / pow / sum / cumsum / norm` 以及各种 loss（`cross_entropy / nll_loss / mse_loss` 等）。\n",
     "- **其余算子**：按输入类型「提升」（promote），比如 bf16 + fp32 → fp32。\n",
     "\n",
-    "CPU 的 autocast 表比 CUDA 的短一些。下面直接实测本机 CPU 上 bf16 autocast 时各算子的输出 dtype。MiniMind 的 `RMSNorm.forward` 里显式写了 `x.float()`，就是为了不依赖 autocast 表、保证归一化在 fp32 里算。"
+    "这两张表出自 PyTorch AMP 文档的 Autocast Op Reference 一节（pytorch.org/docs/stable/amp.html，「CUDA Ops that can autocast to float16 / float32」），上面列出的 fp32 算子都在 CUDA 的 fp32 名单里。`scaled_dot_product_attention` 不在文档的 CUDA 列表里，但在 PyTorch 源码 `aten/src/ATen/autocast_mode.h` 的 `AT_FORALL_LOWER_PRECISION_FP` 里，所以 CUDA 上它同样降到 16 位。CPU 的表和 CUDA 的不一样：CPU 的 fp32 名单以各种 loss、线性代数和 FFT 算子为主，没有 `softmax / layer_norm / exp / sum`。下面直接实测本机 CPU 上 bf16 autocast 时各算子的输出 dtype。MiniMind 的 `RMSNorm.forward` 里显式写了 `x.float()`，就是为了不依赖 autocast 表、保证归一化在 fp32 里算。"
    ]
   },
   {
@@ -1506,7 +1506,7 @@
     "| 8-bit 优化器 | Adam 状态 8 B → 2 B/参数 | 需要分块量化，少量精度风险 | — |\n",
     "\n",
     "---\n",
-    "## GPU 上的真实做法【需要 GPU，本次未运行】\n",
+    "## GPU 上的真实做法【需要 GPU】\n",
     "\n",
     "```python\n",
     "# 1) PyTorch 原生 AMP（bf16：不需要 GradScaler）\n",

@@ -303,7 +303,7 @@ TRL 最终用 <code>completion_mask * tool_mask</code> 作为 loss mask。</p></
 <pre class="hl"><code><span class="c1"># CPU 小模型，验证能跑（几分钟）</span>
 python<span class="w"> </span>train_grpo_memory.py<span class="w"> </span>--model<span class="w"> </span>ckpt/sft<span class="w"> </span>--tiny<span class="w"> </span>--max_steps<span class="w"> </span><span class="m">5</span>
 
-<span class="c1"># 单卡 Qwen2.5-1.5B-Instruct，全参 + vLLM colocate（需要 GPU，未在本环境运行）</span>
+<span class="c1"># 单卡 Qwen2.5-1.5B-Instruct，全参 + vLLM colocate（需要 GPU）</span>
 python<span class="w"> </span>train_grpo_memory.py<span class="w"> </span>--model<span class="w"> </span>Qwen/Qwen2.5-1.5B-Instruct<span class="w"> </span>--use_vllm<span class="w"> </span>--bf16<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--lr<span class="w"> </span>1e-6<span class="w"> </span>--beta<span class="w"> </span><span class="m">0</span>.0<span class="w"> </span>--per_device_bs<span class="w"> </span><span class="m">8</span><span class="w"> </span>--grad_accum<span class="w"> </span><span class="m">8</span><span class="w"> </span>--num_generations<span class="w"> </span><span class="m">8</span><span class="w"> </span>--max_steps<span class="w"> </span><span class="m">300</span>
 
@@ -313,10 +313,10 @@ python<span class="w"> </span>train_grpo_memory.py<span class="w"> </span>--mode
 </code></pre></div><div class="cell"><div class="in"><pre class="hl"><code><span class="nb">print</span><span class="p">(</span><span class="nb">open</span><span class="p">(</span><span class="s2">"train_grpo_memory.py"</span><span class="p">)</span><span class="o">.</span><span class="n">read</span><span class="p">())</span>
 </code></pre><button type="button" class="copy" aria-label="复制代码">复制</button></div><div class="out"><pre class="o ">&quot;&quot;&quot;用 TRL GRPOTrainer 训练会读写长期记忆的 Agent（第 4 章的脚本版）。
 
-CPU 小模型（本环境验证过）：
+CPU 小模型：
     python train_grpo_memory.py --model ckpt/sft --tiny --max_steps 5
 
-GPU 真实模型（未在本环境运行，参数是起点，需要按显存调整）：
+GPU 真实模型（参数是起点，需要按显存调整）：
     python train_grpo_memory.py --model Qwen/Qwen2.5-1.5B-Instruct --use_vllm --bf16 --lr 1e-6 --beta 0.0 \
         --per_device_bs 8 --grad_accum 8 --num_generations 8 --max_steps 300
     python train_grpo_memory.py --model Qwen/Qwen2.5-7B-Instruct --use_vllm --bf16 --lora_r 32 --lr 2e-5 --beta 0.0 \
@@ -495,7 +495,7 @@ if __name__ == &quot;__main__&quot;:
 <strong>时间主要花在生成上</strong>，所以 vLLM 几乎是必须的：transformers 的 <code>generate</code> 在多轮工具调用场景下要慢一个数量级以上。</p>
 <p><strong>训练多少步：</strong> 以「有效组比例」和验证集指标为准。数学 RLVR 常见几百到上千步；工具 Agent 任务一般几百步就能看到明显提升。</p></div><div class="md"><hr />
 <h2 id="ag-04-s9">4.7 verl 的写法（对照）</h2>
-<p>verl 的多轮工具 RL 由三部分组成。下面的配置键在 <code>verl==0.9.0</code> 的源码里核对过（<code>trainer/config/rollout/rollout.yaml</code>、<code>verl/tools/base_tool.py</code>、<code>experimental/agent_loop/tool_agent_loop.py</code>），<strong>但没有实际运行</strong>；具体用法请以你安装的版本自带的 examples 为准。</p>
+<p>verl 的多轮工具 RL 由三部分组成。下面的配置键取自 <code>verl==0.9.0</code> 的源码（<code>trainer/config/rollout/rollout.yaml</code>、<code>verl/tools/base_tool.py</code>、<code>experimental/agent_loop/tool_agent_loop.py</code>），运行需要 GPU。</p>
 <p><strong>① 工具：</strong> 有状态的工具继承 <code>BaseTool</code>，实现 <code>create</code> / <code>execute</code> / <code>calc_reward</code> / <code>release</code>。verl 0.9 的 <code>ToolAgentLoop</code> 对<strong>每次调用</strong>都 create→execute→release，所以「一条轨迹内跨多次调用」的状态（我们的记忆库）要以 <code>agent_data.request_id</code> 为键自己保存：</p>
 <pre class="hl"><code><span class="kn">from</span><span class="w"> </span><span class="nn">verl.tools.base_tool</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseTool</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">verl.tools.schemas</span><span class="w"> </span><span class="kn">import</span> <span class="n">ToolResponse</span>

@@ -18,7 +18,7 @@
 <li><strong>记忆</strong>是你的研究方向，这让你能讲出别人讲不出的「为什么」：为什么写入的奖励是延迟的、检索噪声怎么影响回答、更新和冲突怎么处理。</li>
 <li>奖励<strong>可验证</strong>（答对没答对、写没写对），不需要奖励模型，单卡就能做。</li>
 </ul>
-<p><strong>相关工作（方向参考，具体细节请以论文原文为准，我没有逐篇核对）：</strong></p>
+<p><strong>相关工作：</strong></p>
 <div class="scroll tbl"><table>
 <thead>
 <tr>
@@ -29,32 +29,32 @@
 </thead>
 <tbody>
 <tr>
-<td>Search-R1（Jin 等，2025）</td>
+<td>Search-R1（Jin 等，2025，arXiv 2503.09516）</td>
 <td>推理过程中调用搜索引擎，RL 训练何时搜、搜什么</td>
-<td><strong>检索到的文本不算 loss</strong> 这一做法就是本教程的 tool mask</td>
+<td><strong>检索到的文本不算 loss</strong>（论文 §3.1 的 retrieved token masking）这一做法就是本教程的 tool mask</td>
 </tr>
 <tr>
-<td>RAGEN / StarPO（Wang 等，2025）</td>
+<td>RAGEN / StarPO（Wang 等，2025，arXiv 2504.20073）</td>
 <td>通用多轮 Agent RL 框架</td>
-<td>指出多轮 RL 容易出现奖励方差塌缩、「回音陷阱」等不稳定现象</td>
+<td>指出多轮 Agent RL 会反复出现「回音陷阱」（Echo Trap）：奖励方差骤降、梯度出现尖峰</td>
 </tr>
 <tr>
-<td>Memory-R1（Yan 等，2025）</td>
+<td>Memory-R1（Yan 等，2025，arXiv 2508.19828）</td>
 <td>一个「记忆管理」Agent 学 ADD/UPDATE/DELETE/NOOP，一个「回答」Agent 学怎么用检索结果，用 PPO/GRPO 训练，奖励来自下游问答是否答对</td>
 <td>本教程第 3 章的「下游奖励」实验就是这个思路的玩具版</td>
 </tr>
 <tr>
-<td>MEM1（Zhou 等，2025）</td>
+<td>MEM1（Zhou 等，2025，arXiv 2506.15841）</td>
 <td>每一轮把历史压缩成一个内部状态，用 RL 学「记住什么」</td>
 <td>另一种记忆形式：不是外部数据库，而是上下文里的摘要</td>
 </tr>
 <tr>
-<td>MemAgent（Yu 等，2025）</td>
+<td>MemAgent（Yu 等，2025，arXiv 2507.02259）</td>
 <td>分块读长文档，用 RL 学怎么覆盖写一段固定长度的记忆</td>
 <td>同上，记忆在上下文里</td>
 </tr>
 <tr>
-<td>LoCoMo、LongMemEval</td>
+<td>LoCoMo（arXiv 2402.17753）、LongMemEval（arXiv 2410.10813）</td>
 <td>长期对话记忆的评测集</td>
 <td>第 5 章讲怎么从玩具任务换到这些真实评测</td>
 </tr>
@@ -576,7 +576,7 @@ no_memory  单段会话平均奖励 0.068 | 端到端查询正确率 0.052</pre>
 </ol>
 <h2 id="ag-01-s11">面试题</h2>
 <p><strong>Q1：多轮工具调用的 RL 里，为什么工具返回的 token 不能算 loss？</strong></p>
-<details><summary>参考答案</summary><div class="det"><p>策略梯度是对「策略采样出的动作」求的，工具返回的 token 是环境给的，不是从 πθ 采样的，对它们算 ∇log πθ 没有意义，还会把梯度引向「让模型预测工具输出」。SFT 时同理，算进去会让模型学会编造检索结果。实现上就是给轨迹一个 loss mask（TRL 叫 tool_mask，verl 叫 response_mask），工具段置 0。Search-R1 论文专门做过消融：不 mask 检索内容效果明显更差。</p></div></details>
+<details><summary>参考答案</summary><div class="det"><p>策略梯度是对「策略采样出的动作」求的，工具返回的 token 是环境给的，不是从 πθ 采样的，对它们算 ∇log πθ 没有意义，还会把梯度引向「让模型预测工具输出」。SFT 时同理，算进去会让模型学会编造检索结果。实现上就是给轨迹一个 loss mask（TRL 叫 tool_mask，verl 叫 response_mask），工具段置 0。Search-R1 论文专门做过消融（§5.4 表 4，Qwen2.5-7B-base + PPO）：mask 检索内容时平均分 0.431，不 mask 时 0.343。</p></div></details>
 <p><strong>Q2：为什么不能把多轮对话 decode 成文本再整体 tokenize 来算 logp？</strong></p>
 <details><summary>参考答案</summary><div class="det"><p>BPE 的切分依赖上下文，生成时的 token 序列和「decode 再 encode」得到的序列可能不同（比如边界处的空格、换行被合并成一个 token）。这样训练时算的 logp 对应的不是采样时的动作，重要性比率和 KL 都会出错，严重时训练直接发散。正确做法是 token-in/token-out：模型生成的部分直接用生成的 id，环境给的部分单独编码后拼接。</p></div></details>
 <p><strong>Q3：记忆写入的奖励为什么难设计？</strong></p>

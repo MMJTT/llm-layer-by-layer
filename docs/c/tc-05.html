@@ -361,8 +361,7 @@ GD η=0.07（1.1 节的最好）          f(θ_40)=9.634e-02   f(θ_80)=2.900e-0
 前 10 步：|g_x| 的平均 6.96，|(1−μ)b_x| 的平均 3.03</pre></div></div><div class="md"><p><strong>怎么读：</strong> 左图：<span class="mjx">\(x\)</span> 方向的 EMA 跟着梯度慢慢变（同号，不抵消）；中图：<span class="mjx">\(y\)</span> 方向梯度正负交替，EMA 的幅度明显小于梯度本身（前 10 步平均幅度见打印）。右图：<span class="mjx">\(\mu=0.9\)</span> 时 10 步以前的梯度权重只剩 <span class="mjx">\(0.9^{10}\approx0.35\)</span>。</p>
 <p>面试时怎么说：「动量是梯度的指数滑动平均：在梯度方向一致的维度上累积速度（有效学习率放大 <span class="mjx">\(1/(1-\mu)\)</span> 倍），在来回震荡的维度上互相抵消。代价是会过冲；Nesterov 用『下一步的速度』来更新，刹车更早。」</p>
 <hr />
-<h2 id="tc-05-s9">3 AdaGrad → RMSProp → Adam</h2>
-<h3 id="tc-05-s10">3.1 思路：给每个坐标一个自己的步长</h3>
+<h2 id="tc-05-s9">3 AdaGrad → RMSProp → Adam</h2></div><figure class="vid" data-vid="adamw"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>从 SGD 到 AdamW，再到学习率调度</b><span class="vid-meta">2:50 · 2.9 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：从 SGD 到 AdamW，再到学习率调度"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="tc-05-s10">3.1 思路：给每个坐标一个自己的步长</h3>
 <p>动量没有改变「所有坐标共用一个学习率」这件事。另一条路是<strong>对角预条件</strong>：如果某个坐标的梯度一直很大（陡方向），就给它小步长；一直很小（平缓方向），就给它大步长。用什么估计「梯度一直多大」？用梯度平方的累积：</p>
 <div class="scroll tbl"><table>
 <thead>
@@ -1153,7 +1152,7 @@ Adam           状态元素数 / 参数元素数 = 2
 AdamW          状态元素数 / 参数元素数 = 2
 Muon           状态元素数 / 参数元素数 = 1</pre></div></div><div class="md"><hr />
 <h2 id="tc-05-s34">8 真实训练里怎么做（8×H20 上跑 MiniMind 官方脚本）</h2>
-<p>下面的命令和代码需要 GPU，参数名以 <code>minimind-tutorial/02_预训练.ipynb</code> 2.4 节的官方参数表为准。</p>
+<p>下面的命令和代码需要 GPU，参数名和默认值见 <code>minimind-tutorial/02_预训练.ipynb</code> 2.4 节的官方参数表。</p>
 <p><strong>1. 先跑一个短的 lr 扫描，而不是直接全量训练。</strong> 固定其他一切，只改 <code>--learning_rate</code>，每个值跑几百步，看 loss 曲线和梯度范数：</p>
 <pre class="hl"><code><span class="nb">cd</span><span class="w"> </span>minimind/trainer
 <span class="k">for</span><span class="w"> </span>lr<span class="w"> </span><span class="k">in</span><span class="w"> </span>2e-4<span class="w"> </span>5e-4<span class="w"> </span>1e-3<span class="w"> </span>2e-3<span class="p">;</span><span class="w"> </span><span class="k">do</span>
@@ -1161,7 +1160,7 @@ Muon           状态元素数 / 参数元素数 = 1</pre></div></div><div class
 <span class="w">      </span>--epochs<span class="w"> </span><span class="m">1</span><span class="w"> </span>--batch_size<span class="w"> </span><span class="m">32</span><span class="w"> </span>--accumulation_steps<span class="w"> </span><span class="m">1</span><span class="w"> </span>--grad_clip<span class="w"> </span><span class="m">1</span>.0<span class="w"> </span>--use_wandb<span class="w">   </span><span class="c1"># 只看前几百步</span>
 <span class="k">done</span>
 </code></pre>
-<p>8 卡数据并行时全局 batch 是单卡的 8 倍（DDP 见 <code>distributed-inference-tutorial</code> 第 2 章）。如果你从单卡的配置迁移过来、把 batch 放大了，学习率通常也要跟着往上试（Adam 下常见的经验是按 <span class="mjx">\(\sqrt{\text{batch 倍数}}\)</span> 放大，当作扫描的起点而不是结论）。</p>
+<p>8 卡数据并行时全局 batch 是单卡的 8 倍（DDP 见 <code>distributed-inference-tutorial</code> 第 2 章）。如果你从单卡的配置迁移过来、把 batch 放大了，学习率通常也要跟着往上试（Adam 下按 <span class="mjx">\(\sqrt{\text{batch 倍数}}\)</span> 放大，即 Malladi et al. 2022 的平方根缩放规则，arXiv 2205.10287 第 5 节，见第 6 章；当作扫描的起点而不是结论）。</p>
 <p><strong>2. 训练时盯这几样东西（每 log_interval 步打到 wandb / swanlab）：</strong></p>
 <pre class="hl"><code><span class="c1"># 放在 train_epoch 里 optimizer.step() 前后（官方脚本已有 loss 和 lr 的日志）</span>
 <span class="n">gnorm</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">utils</span><span class="o">.</span><span class="n">clip_grad_norm_</span><span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">parameters</span><span class="p">(),</span> <span class="n">args</span><span class="o">.</span><span class="n">grad_clip</span><span class="p">)</span>       <span class="c1"># 返回的是裁剪前的范数</span>

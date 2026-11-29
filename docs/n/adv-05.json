@@ -881,7 +881,7 @@
     "| 输出门 | `g_a_proj/g_b_proj` 低秩，`o_norm = FusedRMSNormGated(head_dim, activation='sigmoid')` | |\n",
     "| L2Norm | kernel 调用带 `use_qk_l2norm_in_kernel=True` | |\n",
     "\n",
-    "门控公式 $-\\exp(A_{\\log})\\cdot\\mathrm{softplus}(\\cdot+b_{dt})$ 是 `fused_kda_gate` 的行为（来自 AMD Primus 对照文档的描述，官方 kernel 源码本章没有逐行核对）。`dt_bias` 在 HF 文件里只是 `torch.empty` 创建，这里按 Mamba2 / FLA 常见做法初始化成 $\\mathrm{softplus}^{-1}(dt)$、$dt\\sim\\mathrm{LogUniform}[10^{-3},10^{-1}]$（**未核对**官方初始化）。\n",
+    "门控公式 $-\\exp(A_{\\log})\\cdot\\mathrm{softplus}(\\cdot+b_{dt})$ 是 `fused_kda_gate` 的行为：HF 代码从 FLA 的 `fla/ops/kda/gate.py` 导入这个函数，其中的 Triton kernel 先加 `dt_bias`、过 softplus，再乘 $-\\exp(A_{\\log})$。`dt_bias` 在 HF 文件里只是 `torch.empty` 创建，`_init_weights` 也不处理它；这里按 FLA 的 KDA 层（`fla/layers/kda.py`）的做法初始化成 $\\mathrm{softplus}^{-1}(dt)$、$dt\\sim\\mathrm{LogUniform}[10^{-3},10^{-1}]$，`A_log` 两边都是 $\\log U[1,16]$。\n",
     "\n",
     "下面的实现支持三种算法：`recurrent`（逐 token 递推）、`chunk`（5.7 节的分块并行）、以及**逐 token 解码**（带短卷积缓存和固定大小的递推状态）。"
    ]
