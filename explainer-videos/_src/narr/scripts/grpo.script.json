@@ -1,0 +1,1178 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "GRPO：组内比较的优势、裁剪与 KL｜从策略梯度到 PPO 再到 GRPO，每一步都用真实数字算一遍",
+   "chunks": [
+    {
+     "zh": "GRPO：组内比较的优势、裁剪与 KL",
+     "say": "GRPO：组内比较的优势、裁剪与 KL。",
+     "en": "GRPO: group-relative advantage, clipping, and KL"
+    },
+    {
+     "zh": "从策略梯度到 PPO 再到 GRPO，",
+     "say": "从策略梯度到 PPO，再到 GRPO，",
+     "en": "From policy gradient to PPO to GRPO,"
+    },
+    {
+     "zh": "每一步都用真实数字算一遍",
+     "say": "每一步都用真实数字算一遍。",
+     "en": "every step worked out with real numbers"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "三个答案「7」「6」「8」，softmax 后概率是 0.51、0.31、0.19",
+   "chunks": [
+    {
+     "zh": "三个答案「7」「6」「8」，",
+     "say": "三个答案，7、6、8，",
+     "en": "Three answers: \"7\", \"6\", \"8\";"
+    },
+    {
+     "zh": "softmax 后概率是 0.51、0.31、0.19",
+     "say": "softmax 后概率是零点五一、零点三一、零点一九。",
+     "en": "after softmax, the probabilities are 0.51, 0.31, 0.19"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "目标是期望奖励 J = Σ π·r。r 来自打分器，对参数不可导",
+   "chunks": [
+    {
+     "zh": "目标是期望奖励 J = Σ π·r。r 来自打分器，",
+     "say": "目标是期望奖励，J 等于 派 乘 r 的求和。r 来自打分器，",
+     "en": "The objective is expected reward J = Σ π·r. r comes from a scorer,"
+    },
+    {
+     "zh": "对参数不可导",
+     "say": "对参数不可导。",
+     "en": "so it's not differentiable w.r.t. the parameters"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "用 ∇π = π·∇log π 一换，梯度变成期望，能采样估；loss 就是交叉熵乘奖励",
+   "chunks": [
+    {
+     "zh": "用 ∇π = π·∇log π 一换，梯度变成期望，",
+     "say": "用梯度 派 等于 派 乘梯度 log 派 一换，梯度就变成了期望，",
+     "en": "Using ∇π = π·∇log π, the gradient becomes an expectation"
+    },
+    {
+     "zh": "能采样估；loss 就是交叉熵乘奖励",
+     "say": "可以采样来估；loss 就是交叉熵乘以奖励。",
+     "en": "estimable by sampling; the loss is cross-entropy times reward"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "对 logit 求导是 onehot − π。采到「7」、r = 1：「7」+0.49，其余被压低",
+   "chunks": [
+    {
+     "zh": "对 logit 求导是 onehot − π。",
+     "say": "对 logit 求导，结果是 onehot 减 派。",
+     "en": "The gradient w.r.t. the logits is onehot − π."
+    },
+    {
+     "zh": "采到「7」、r = 1：「7」+0.49，其余被压低",
+     "say": "采到 7、r 等于 1 时，7 加零点四九，其余的被压低。",
+     "en": "Sample \"7\" with r = 1: \"7\" gets +0.49, the others are pushed down"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "奖励都加 10，变成 11、10、10：采到错的「6」，也被猛推 +6.93",
+   "chunks": [
+    {
+     "zh": "奖励都加 10，变成 11、10、10：采到错的「6」，",
+     "say": "奖励都加 10，变成 11、10、10：这时采到错的 6，",
+     "en": "Add 10 to every reward, giving 11, 10, 10: sampling the wrong \"6\""
+    },
+    {
+     "zh": "也被猛推 +6.93",
+     "say": "也会被猛推，加六点九三。",
+     "en": "still pushes it up hard, by +6.93"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "梯度期望不变，但单次估计的方差是 65.3；减去基线只剩 0.060",
+   "chunks": [
+    {
+     "zh": "梯度期望不变，但单次估计的方差是 65.3；",
+     "say": "梯度的期望不变，但单次估计的方差是六十五点三；",
+     "en": "The expected gradient is unchanged, but single-sample variance is 65.3;"
+    },
+    {
+     "zh": "减去基线只剩 0.060",
+     "say": "减去基线后，只剩零点零六零。",
+     "en": "subtracting a baseline cuts it to 0.060"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "基线 b = E[r] = 10.51，A = r − b：「6」的 A = −0.51，反过来被压低",
+   "chunks": [
+    {
+     "zh": "基线 b = E[r] = 10.51，A = r − b：",
+     "say": "基线 b 等于 r 的期望，也就是十点五一，A 等于 r 减 b：",
+     "en": "Baseline b = E[r] = 10.51, advantage A = r − b:"
+    },
+    {
+     "zh": "「6」的 A = −0.51，反过来被压低",
+     "say": "6 的 A 等于负零点五一，反过来被压低。",
+     "en": "\"6\" gets A = −0.51 and is pushed down instead"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "基线项的期望是 b·∇Σπ = b·∇1 = 0：减掉它不改方向，只去噪声",
+   "chunks": [
+    {
+     "zh": "基线项的期望是 b·∇Σπ = b·∇1 = 0：",
+     "say": "基线项的期望是 b 乘 派 求和的梯度，也就是 b 乘 1 的梯度，等于 0：",
+     "en": "The baseline term's expectation is b·∇Σπ = b·∇1 = 0:"
+    },
+    {
+     "zh": "减掉它不改方向，只去噪声",
+     "say": "所以减掉它不改方向，只去掉噪声。",
+     "en": "removing it keeps the direction and only cuts noise"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：基线不改期望、只降方差。PPO 用 Critic 估，GRPO 用组均值",
+   "chunks": [
+    {
+     "zh": "面试：基线不改期望、只降方差。PPO 用 Critic 估，",
+     "say": "面试要点：基线不改期望，只降方差。PPO 用 Critic 来估，",
+     "en": "Interview: baselines keep the mean, cut variance. PPO uses a Critic,"
+    },
+    {
+     "zh": "GRPO 用组均值",
+     "say": "GRPO 用组均值。",
+     "en": "GRPO uses the group mean"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "PPO 在策略梯度上加了四个零件：ρ 和 clip 留到第 4 节，KL 到第 5 节",
+   "chunks": [
+    {
+     "zh": "PPO 在策略梯度上加了四个零件：",
+     "say": "PPO 在策略梯度上加了四个零件：",
+     "en": "PPO adds four parts on top of policy gradient:"
+    },
+    {
+     "zh": "ρ 和 clip 留到第 4 节，KL 到第 5 节",
+     "say": "柔，还有 clip，留到第 4 节，KL 留到第 5 节。",
+     "en": "ρ and clip come in Section 4, KL in Section 5"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "③ Critic：V(s_t) 预测从第 t 个 token 往后还能拿多少分",
+   "chunks": [
+    {
+     "zh": "③ Critic：",
+     "say": "第三个是 Critic：",
+     "en": "③ Critic:"
+    },
+    {
+     "zh": "V(s_t) 预测从第 t 个 token 往后还能拿多少分",
+     "say": "V s t 预测从第 t 个 token 往后还能拿多少分。",
+     "en": "V(s_t) predicts how much reward remains from token t onward"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "奖励只在最后给 1。逐 token 算 TD 误差：δ_t = r_t + V(s_t+1) − V(s_t)",
+   "chunks": [
+    {
+     "zh": "奖励只在最后给 1。逐 token 算 TD 误差：",
+     "say": "奖励只在最后给 1。逐个 token 算 TD 误差：",
+     "en": "Reward 1 comes only at the end. Per-token TD error:"
+    },
+    {
+     "zh": "δ_t = r_t + V(s_t+1) − V(s_t)",
+     "say": "德尔塔 t 等于 r t，加上 V s t 加 1，减去 V s t。",
+     "en": "δ_t = r_t + V(s_t+1) − V(s_t)"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "λ = 0 时 A = δ：让 V 从 0.3 跳到 0.8 的第 3 个 token 功劳最大",
+   "chunks": [
+    {
+     "zh": "λ = 0 时 A = δ：",
+     "say": "兰姆达等于 0 时，A 就等于德尔塔：",
+     "en": "With λ = 0, A = δ:"
+    },
+    {
+     "zh": "让 V 从 0.3 跳到 0.8 的第 3 个 token 功劳最大",
+     "say": "让 V 从零点三跳到零点八的第 3 个 token，功劳最大。",
+     "en": "token 3, which lifts V from 0.3 to 0.8, gets the most credit"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "λ = 1 时 A = 1 − V，不靠 Critic 但方差大；λ = 0.95 介于两者",
+   "chunks": [
+    {
+     "zh": "λ = 1 时 A = 1 − V，不靠 Critic 但方差大；",
+     "say": "兰姆达等于 1 时，A 等于 1 减 V，不靠 Critic，但方差大；",
+     "en": "With λ = 1, A = 1 − V: no reliance on the Critic, but high variance;"
+    },
+    {
+     "zh": "λ = 0.95 介于两者",
+     "say": "兰姆达等于零点九五，介于两者之间。",
+     "en": "λ = 0.95 sits in between"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代价：四个模型同时在显存里。训练的每参数 16 字节，冻结的 2 字节",
+   "chunks": [
+    {
+     "zh": "代价：四个模型同时在显存里。",
+     "say": "代价是：四个模型同时在显存里。",
+     "en": "The cost: four models in GPU memory at once."
+    },
+    {
+     "zh": "训练的每参数 16 字节，冻结的 2 字节",
+     "say": "训练的模型每个参数 16 字节，冻结的 2 字节。",
+     "en": "Trained ones take 16 bytes per parameter, frozen ones 2"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "7B 的 PPO 共 252 GB；删掉 112 GB 的 Critic，就是 140 GB",
+   "chunks": [
+    {
+     "zh": "7B 的 PPO 共 252 GB；删掉 112 GB 的 Critic，",
+     "say": "7B 的 PPO 一共 252 G B；删掉 112 G B 的 Critic，",
+     "en": "7B PPO totals 252 GB; drop the 112 GB Critic"
+    },
+    {
+     "zh": "就是 140 GB",
+     "say": "就是 140 G B。",
+     "en": "and it's 140 GB"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：PPO 贵在 Critic，和策略一样大、要训练要预热，只为估基线",
+   "chunks": [
+    {
+     "zh": "面试：PPO 贵在 Critic，",
+     "say": "面试要点：PPO 贵在 Critic，",
+     "en": "Interview: PPO's cost is the Critic,"
+    },
+    {
+     "zh": "和策略一样大、要训练要预热，只为估基线",
+     "say": "它和策略一样大，要训练、要预热，只为了估基线。",
+     "en": "as big as the policy, trained and warmed up, just to estimate a baseline"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GRPO：同一道题采 G = 6 条回答，互相比较，Critic 直接删掉",
+   "chunks": [
+    {
+     "zh": "GRPO：同一道题采 G = 6 条回答，互相比较，",
+     "say": "GRPO：同一道题采 G 等于 6 条回答，互相比较，",
+     "en": "GRPO: sample G = 6 answers to the same prompt and compare them,"
+    },
+    {
+     "zh": "Critic 直接删掉",
+     "say": "Critic 直接删掉。",
+     "en": "dropping the Critic entirely"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "规则奖励：恰好输出「3+4=7」得 1。只有第 1 条拿分",
+   "chunks": [
+    {
+     "zh": "规则奖励：恰好输出「3+4=7」得 1。只有第 1 条拿分",
+     "say": "规则奖励：恰好输出 3 加 4 等于 7，就得 1 分。只有第 1 条拿到了分。",
+     "en": "Rule-based reward: exactly \"3+4=7\" scores 1. Only answer 1 scores"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "均值 1/6 ≈ 0.167 当基线；总体标准差 √(1/6×5/6) = 0.3727",
+   "chunks": [
+    {
+     "zh": "均值 1/6 ≈ 0.167 当基线；",
+     "say": "均值六分之一，约等于零点一六七，当作基线；",
+     "en": "The mean 1/6 ≈ 0.167 is the baseline;"
+    },
+    {
+     "zh": "总体标准差 √(1/6×5/6) = 0.3727",
+     "say": "总体标准差是根号下六分之一乘六分之五，等于零点三七二七。",
+     "en": "population std √(1/6×5/6) = 0.3727"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "答对的 A = (1 − 0.167)/0.3727 = +2.24，答错的各 −0.45，总和为 0",
+   "chunks": [
+    {
+     "zh": "答对的 A = (1 − 0.167)/0.3727 = +2.24，",
+     "say": "答对的 A 等于 1 减零点一六七，再除以零点三七二七，得正二点二四，",
+     "en": "Correct: A = (1 − 0.167)/0.3727 = +2.24,"
+    },
+    {
+     "zh": "答错的各 −0.45，总和为 0",
+     "say": "答错的各是负零点四五，总和为 0。",
+     "en": "wrong ones −0.45 each; they sum to 0"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "除以 std 把每组拉到同一尺度：只差 0.1 的奖励，也被放大成 ±1",
+   "chunks": [
+    {
+     "zh": "除以 std 把每组拉到同一尺度：只差 0.1 的奖励，",
+     "say": "除以 std，把每组拉到同一尺度：只差零点一的奖励，",
+     "en": "Dividing by std puts every group on one scale: rewards 0.1 apart"
+    },
+    {
+     "zh": "也被放大成 ±1",
+     "say": "也被放大成正负 1。",
+     "en": "are amplified to ±1"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Dr. GRPO 认为这会放大太易、太难的题，只减均值：+0.83、−0.17",
+   "chunks": [
+    {
+     "zh": "Dr. GRPO 认为这会放大太易、太难的题，只减均值：",
+     "say": "Dr GRPO 认为这会放大太容易和太难的题，所以只减均值：",
+     "en": "Dr. GRPO says it inflates too-easy/too-hard prompts; just subtract the mean:"
+    },
+    {
+     "zh": "+0.83、−0.17",
+     "say": "正零点八三、负零点一七。",
+     "en": "+0.83, −0.17"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "全对或全错：std = 0，A 全是 0，这一组没有梯度，算力白花",
+   "chunks": [
+    {
+     "zh": "全对或全错：std = 0，A 全是 0，这一组没有梯度，",
+     "say": "全对或全错时，std 等于 0，A 全是 0，这一组没有梯度，",
+     "en": "All right or all wrong: std = 0, every A is 0, the group gives no gradient,"
+    },
+    {
+     "zh": "算力白花",
+     "say": "算力就白花了。",
+     "en": "and the compute is wasted"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "答对率 20% 时一组全相同的概率：G=2 是 68%，G=6 是 26%，G=16 是 3%",
+   "chunks": [
+    {
+     "zh": "答对率 20% 时一组全相同的概率：G=2 是 68%，",
+     "say": "答对率百分之二十时，一组全相同的概率：G 等于 2 是百分之六十八，",
+     "en": "At 20% accuracy, chance a group is all-identical: G=2 → 68%,"
+    },
+    {
+     "zh": "G=6 是 26%，G=16 是 3%",
+     "say": "G 等于 6 是百分之二十六，G 等于 16 是百分之三。",
+     "en": "G=6 → 26%, G=16 → 3%"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：组均值当基线，整条回答共享一个 A，省掉 Critic；代价是每题采 G 条",
+   "chunks": [
+    {
+     "zh": "面试：组均值当基线，整条回答共享一个 A，",
+     "say": "面试要点：组均值当基线，整条回答共享一个 A，",
+     "en": "Interview: the group mean is the baseline, one A shared by the whole answer,"
+    },
+    {
+     "zh": "省掉 Critic；代价是每题采 G 条",
+     "say": "省掉了 Critic；代价是每道题要采 G 条。",
+     "en": "no Critic needed; the cost is G samples per prompt"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个 token 一个比值 ρ = π_θ/π_old：「4」从 0.55 涨到 0.77，ρ = 1.40",
+   "chunks": [
+    {
+     "zh": "每个 token 一个比值 ρ = π_θ/π_old：",
+     "say": "每个 token 有一个比值柔，等于 派 西塔除以 派 old：",
+     "en": "Each token has a ratio ρ = π_θ/π_old:"
+    },
+    {
+     "zh": "「4」从 0.55 涨到 0.77，ρ = 1.40",
+     "say": "4 从零点五五涨到零点七七，柔等于一点四零。",
+     "en": "\"4\" rises from 0.55 to 0.77, so ρ = 1.40"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "目标 min(ρA, clip(ρ)·A)，ε = 0.2。按 A 正负、ρ 涨跌分四种情况",
+   "chunks": [
+    {
+     "zh": "目标 min(ρA, clip(ρ)·A)，ε = 0.2。",
+     "say": "目标是 min，括号里柔乘 A，和 clip 后的柔乘 A，艾普西龙等于零点二。",
+     "en": "Objective min(ρA, clip(ρ)·A), with ε = 0.2."
+    },
+    {
+     "zh": "按 A 正负、ρ 涨跌分四种情况",
+     "say": "按 A 的正负、柔的涨跌，分四种情况。",
+     "en": "Four cases by the sign of A and whether ρ rises or falls"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "好回答、ρ = 1.40：ρA = 3.14 比裁剪项 2.69 大，min 取到常数 2.69，梯度 0",
+   "chunks": [
+    {
+     "zh": "好回答、ρ = 1.40：",
+     "say": "好回答，柔等于一点四零：",
+     "en": "Good answer, ρ = 1.40:"
+    },
+    {
+     "zh": "ρA = 3.14 比裁剪项 2.69 大，",
+     "say": "柔乘 A 等于三点一四，比裁剪项二点六九大，",
+     "en": "ρA = 3.14 exceeds the clipped term 2.69,"
+    },
+    {
+     "zh": "min 取到常数 2.69，梯度 0",
+     "say": "min 取到常数二点六九，梯度为 0。",
+     "en": "so min takes the constant 2.69: zero gradient"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "好回答、ρ = 0.60：ρA = 1.34 更小，取它，梯度照常，把它拉回来",
+   "chunks": [
+    {
+     "zh": "好回答、ρ = 0.60：ρA = 1.34 更小，取它，",
+     "say": "好回答，柔等于零点六零：柔乘 A 等于一点三四，更小，就取它，",
+     "en": "Good answer, ρ = 0.60: ρA = 1.34 is smaller, so it's taken,"
+    },
+    {
+     "zh": "梯度照常，把它拉回来",
+     "say": "梯度照常，把它拉回来。",
+     "en": "gradient flows as usual and pulls it back up"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "坏回答、ρ = 0.60：裁剪项 −0.36 更小，取到常数，梯度 0：已经压够了",
+   "chunks": [
+    {
+     "zh": "坏回答、ρ = 0.60：裁剪项 −0.36 更小，",
+     "say": "坏回答，柔等于零点六零：裁剪项负零点三六更小，",
+     "en": "Bad answer, ρ = 0.60: the clipped term −0.36 is smaller,"
+    },
+    {
+     "zh": "取到常数，梯度 0：已经压够了",
+     "say": "取到常数，梯度为 0：已经压够了。",
+     "en": "a constant, so zero gradient: it's been pushed down enough"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "坏回答、ρ = 1.40：ρA = −0.63 更小，取未裁剪项，梯度照常，继续往下压",
+   "chunks": [
+    {
+     "zh": "坏回答、ρ = 1.40：ρA = −0.63 更小，",
+     "say": "坏回答，柔等于一点四零：柔乘 A 等于负零点六三，更小，",
+     "en": "Bad answer, ρ = 1.40: ρA = −0.63 is smaller,"
+    },
+    {
+     "zh": "取未裁剪项，梯度照常，继续往下压",
+     "say": "取未裁剪项，梯度照常，继续往下压。",
+     "en": "the unclipped term is taken; gradient flows, pushing it further down"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "画成曲线：A > 0 时 ρ 过 1.2 变平，A < 0 时 ρ 低于 0.8 变平，平处梯度 0",
+   "chunks": [
+    {
+     "zh": "画成曲线：A > 0 时 ρ 过 1.2 变平，",
+     "say": "画成曲线：A 大于 0 时，柔超过一点二就变平，",
+     "en": "As curves: for A > 0, flat once ρ passes 1.2;"
+    },
+    {
+     "zh": "A < 0 时 ρ 低于 0.8 变平，平处梯度 0",
+     "say": "A 小于 0 时，柔低于零点八变平，平的地方梯度为 0。",
+     "en": "for A < 0, flat once ρ drops below 0.8; zero gradient where flat"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "取 min 是悲观下界：只裁对目标有利的方向，不利的一侧照常惩罚",
+   "chunks": [
+    {
+     "zh": "取 min 是悲观下界：只裁对目标有利的方向，",
+     "say": "取 min 是一个悲观下界：只裁对目标有利的方向，",
+     "en": "min is a pessimistic lower bound: it clips only the favorable direction,"
+    },
+    {
+     "zh": "不利的一侧照常惩罚",
+     "say": "不利的一侧照常惩罚。",
+     "en": "while the unfavorable side is still penalized"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：clip 限制的是奖励。其实它限的是这一步概率比能走多远",
+   "chunks": [
+    {
+     "zh": "常见误解：clip 限制的是奖励。",
+     "say": "常见误解：clip 限制的是奖励。",
+     "en": "Misconception: clip limits the reward."
+    },
+    {
+     "zh": "其实它限的是这一步概率比能走多远",
+     "say": "其实它限的是这一步概率比能走多远。",
+     "en": "It actually limits how far the probability ratio moves in one step"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "只更新一次时 π_θ = π_old，ρ ≡ 1，clip 不触发；多次更新或权重落后才起作用",
+   "chunks": [
+    {
+     "zh": "只更新一次时 π_θ = π_old，ρ ≡ 1，",
+     "say": "只更新一次时，派 西塔等于 派 old，柔恒等于 1，",
+     "en": "With a single update, π_θ = π_old and ρ ≡ 1,"
+    },
+    {
+     "zh": "clip 不触发；多次更新或权重落后才起作用",
+     "say": "clip 不会触发；多次更新或者权重落后时才起作用。",
+     "en": "so clip never fires; it matters with multiple updates or stale weights"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "KL 项把 π_θ 拴在冻结的 SFT 参考模型附近，防止为刷奖励练坏",
+   "chunks": [
+    {
+     "zh": "KL 项把 π_θ 拴在冻结的 SFT 参考模型附近，",
+     "say": "KL 项把 派 西塔拴在冻结的 SFT 参考模型附近，",
+     "en": "The KL term tethers π_θ to the frozen SFT reference model,"
+    },
+    {
+     "zh": "防止为刷奖励练坏",
+     "say": "防止它为了刷奖励被练坏。",
+     "en": "so chasing reward doesn't wreck it"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：GRPO 没有参考模型。删掉的是 Critic，参考模型还在算 KL",
+   "chunks": [
+    {
+     "zh": "常见误解：GRPO 没有参考模型。删掉的是 Critic，",
+     "say": "常见误解：GRPO 没有参考模型。删掉的是 Critic，",
+     "en": "Misconception: GRPO has no reference model. It drops the Critic;"
+    },
+    {
+     "zh": "参考模型还在算 KL",
+     "say": "参考模型还在，用来算 KL。",
+     "en": "the reference model stays, for computing KL"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "记 r = π_ref/π_θ：KL 就是 −log r 在 π_θ 下的期望，k1 直接用它，可能为负",
+   "chunks": [
+    {
+     "zh": "记 r = π_ref/π_θ：",
+     "say": "记 r 等于 派 ref 除以 派 西塔：",
+     "en": "Let r = π_ref/π_θ:"
+    },
+    {
+     "zh": "KL 就是 −log r 在 π_θ 下的期望，k1 直接用它，",
+     "say": "KL 就是负 log r 在 派 西塔下的期望，k1 直接用它，",
+     "en": "KL is the expectation of −log r under π_θ; k1 uses it directly,"
+    },
+    {
+     "zh": "可能为负",
+     "say": "可能为负。",
+     "en": "and can be negative"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "加一项 r − 1：在 π_θ 下约掉分母，剩 Σπ_ref − 1 = 0，期望为 0",
+   "chunks": [
+    {
+     "zh": "加一项 r − 1：在 π_θ 下约掉分母，",
+     "say": "加一项 r 减 1：在 派 西塔下约掉分母，",
+     "en": "Add r − 1: under π_θ the denominator cancels,"
+    },
+    {
+     "zh": "剩 Σπ_ref − 1 = 0，期望为 0",
+     "say": "剩下 派 ref 求和减 1，等于 0，所以期望为 0。",
+     "en": "leaving Σπ_ref − 1 = 0, so its expectation is 0"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以 k3 = (r − 1) − log r，期望和 k1 一样，仍然无偏",
+   "chunks": [
+    {
+     "zh": "所以 k3 = (r − 1) − log r，期望和 k1 一样，",
+     "say": "所以 k3 等于 r 减 1，再减 log r，期望和 k1 一样，",
+     "en": "So k3 = (r − 1) − log r has the same expectation as k1,"
+    },
+    {
+     "zh": "仍然无偏",
+     "say": "仍然无偏。",
+     "en": "and is still unbiased"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "又因为 log r ≤ r − 1，切线永远在曲线上方：k3 每一项都 ≥ 0",
+   "chunks": [
+    {
+     "zh": "又因为 log r ≤ r − 1，切线永远在曲线上方：",
+     "say": "又因为 log r 小于等于 r 减 1，切线永远在曲线上方：",
+     "en": "And since log r ≤ r − 1, the tangent always lies above the curve:"
+    },
+    {
+     "zh": "k3 每一项都 ≥ 0",
+     "say": "k3 的每一项都大于等于 0。",
+     "en": "every k3 term is ≥ 0"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "算三个 token：第 2 个 r = 1.5，k1 = −0.405 为负，k3 = 0.095 仍为正",
+   "chunks": [
+    {
+     "zh": "算三个 token：第 2 个 r = 1.5，",
+     "say": "算三个 token：第 2 个的 r 等于一点五，",
+     "en": "Three tokens: for the 2nd, r = 1.5,"
+    },
+    {
+     "zh": "k1 = −0.405 为负，k3 = 0.095 仍为正",
+     "say": "k1 等于负零点四零五，为负；k3 等于零点零九五，仍然为正。",
+     "en": "k1 = −0.405 is negative, k3 = 0.095 stays positive"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两万个样本：k1 标准差 0.31、会为负；k3 均值 0.0506、标准差 0.032",
+   "chunks": [
+    {
+     "zh": "两万个样本：k1 标准差 0.31、会为负；",
+     "say": "两万个样本：k1 的标准差是零点三一，会为负；",
+     "en": "Over 20,000 samples: k1 has std 0.31 and goes negative;"
+    },
+    {
+     "zh": "k3 均值 0.0506、标准差 0.032",
+     "say": "k3 的均值是零点零五零六，标准差零点零三二。",
+     "en": "k3 has mean 0.0506, std 0.032"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "KL 放在哪：PPO-RLHF 扣进奖励再走 GAE；GRPO 直接把 β·k3 加在 loss 上",
+   "chunks": [
+    {
+     "zh": "KL 放在哪：PPO-RLHF 扣进奖励再走 GAE；",
+     "say": "KL 放在哪：PPO RLHF 把它扣进奖励，再走 GAE；",
+     "en": "Where KL goes: PPO-RLHF subtracts it from the reward, then runs GAE;"
+    },
+    {
+     "zh": "GRPO 直接把 β·k3 加在 loss 上",
+     "say": "GRPO 直接把贝塔乘 k3 加在 loss 上。",
+     "en": "GRPO adds β·k3 straight to the loss"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：GRPO 的 KL 也在奖励里。其实在 loss 里，不进组内优势",
+   "chunks": [
+    {
+     "zh": "常见误解：GRPO 的 KL 也在奖励里。",
+     "say": "常见误解：GRPO 的 KL 也在奖励里。",
+     "en": "Misconception: GRPO's KL is also in the reward."
+    },
+    {
+     "zh": "其实在 loss 里，不进组内优势",
+     "say": "其实它在 loss 里，不进入组内优势。",
+     "en": "It's in the loss, not in the group advantage"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一组回答长短不一，逐 token 的 loss 有两种平均法",
+   "chunks": [
+    {
+     "zh": "一组回答长短不一，逐 token 的 loss 有两种平均法",
+     "say": "一组回答长短不一，逐 token 的 loss 有两种平均方法。",
+     "en": "Answers in a group vary in length; per-token loss can be averaged two ways"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "例子：G = 2，短的 20 token 答对 A = +1，长的 100 token 答错 A = −1",
+   "chunks": [
+    {
+     "zh": "例子：G = 2，短的 20 token 答对 A = +1，",
+     "say": "举个例子：G 等于 2，短的 20 个 token，答对，A 等于正 1，",
+     "en": "Example: G = 2; the short 20-token answer is right, A = +1,"
+    },
+    {
+     "zh": "长的 100 token 答错 A = −1",
+     "say": "长的 100 个 token，答错，A 等于负 1。",
+     "en": "the long 100-token answer is wrong, A = −1"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "按句平均：先除自己的长度，短的每 token 1/40，长的只有 1/200",
+   "chunks": [
+    {
+     "zh": "按句平均：先除自己的长度，短的每 token 1/40，",
+     "say": "按句平均：先除以自己的长度，短的每个 token 占四十分之一，",
+     "en": "Per-sequence mean: divide by own length; short gets 1/40 per token,"
+    },
+    {
+     "zh": "长的只有 1/200",
+     "say": "长的只有两百分之一。",
+     "en": "long only 1/200"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "乘上 A：短的每 token 推高 0.025，长而错的每 token 只压 0.005",
+   "chunks": [
+    {
+     "zh": "乘上 A：短的每 token 推高 0.025，",
+     "say": "乘上 A：短的每个 token 推高零点零二五，",
+     "en": "Times A: each short token is pushed up 0.025,"
+    },
+    {
+     "zh": "长而错的每 token 只压 0.005",
+     "say": "长而错的每个 token 只压零点零零五。",
+     "en": "each long, wrong token pushed down only 0.005"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "错了就写长，惩罚被摊薄，模型越写越长：这就是长度偏置",
+   "chunks": [
+    {
+     "zh": "错了就写长，惩罚被摊薄，模型越写越长：",
+     "say": "错了就写长，惩罚被摊薄，模型越写越长：",
+     "en": "Write long when wrong, the penalty is diluted, outputs keep growing:"
+    },
+    {
+     "zh": "这就是长度偏置",
+     "say": "这就是长度偏置。",
+     "en": "this is length bias"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "按 token 平均：每个 token 都是 1/120，长而错的整条被压 −0.83",
+   "chunks": [
+    {
+     "zh": "按 token 平均：每个 token 都是 1/120，",
+     "say": "按 token 平均：每个 token 都是一百二十分之一，",
+     "en": "Per-token mean: every token gets 1/120,"
+    },
+    {
+     "zh": "长而错的整条被压 −0.83",
+     "say": "长而错的整条被压负零点八三。",
+     "en": "the long wrong answer is pushed down −0.83 in total"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Dr. GRPO 再去掉除以 std。面试要说清两处偏置：长度和难度",
+   "chunks": [
+    {
+     "zh": "Dr. GRPO 再去掉除以 std。面试要说清两处偏置：",
+     "say": "Dr GRPO 再去掉除以 std 这一步。面试时要说清两处偏置：",
+     "en": "Dr. GRPO also drops the std division. In interviews, name both biases:"
+    },
+    {
+     "zh": "长度和难度",
+     "say": "长度和难度。",
+     "en": "length and difficulty"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "多轮 Agent：生成工具调用 → 工具返回结果 → 再生成回答",
+   "chunks": [
+    {
+     "zh": "多轮 Agent：",
+     "say": "多轮 Agent：",
+     "en": "Multi-turn agent:"
+    },
+    {
+     "zh": "生成工具调用 → 工具返回结果 → 再生成回答",
+     "say": "先生成工具调用，然后工具返回结果，再生成回答。",
+     "en": "generate a tool call → tool returns a result → generate the answer"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "补全 70 个 token：模型生成的 48 个 mask 记 1，工具返回的 22 个记 0",
+   "chunks": [
+    {
+     "zh": "补全 70 个 token：模型生成的 48 个 mask 记 1，",
+     "say": "补全一共 70 个 token：模型生成的 48 个，mask 记 1，",
+     "en": "A 70-token completion: the 48 model-generated tokens get mask 1,"
+    },
+    {
+     "zh": "工具返回的 22 个记 0",
+     "say": "工具返回的 22 个记 0。",
+     "en": "the 22 tool-output tokens get 0"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "工具返回不是策略采样的，训它等于教模型编造结果：不算 loss、不算 KL",
+   "chunks": [
+    {
+     "zh": "工具返回不是策略采样的，训它等于教模型编造结果：",
+     "say": "工具返回不是策略采样出来的，训它就等于教模型编造结果：",
+     "en": "Tool output isn't sampled from the policy; training on it teaches fabrication:"
+    },
+    {
+     "zh": "不算 loss、不算 KL",
+     "say": "所以不算 loss，也不算 KL。",
+     "en": "no loss and no KL on it"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "但它留在上下文里，后面每个 token 都以它为条件",
+   "chunks": [
+    {
+     "zh": "但它留在上下文里，后面每个 token 都以它为条件",
+     "say": "但它留在上下文里，后面每个 token 都以它为条件。",
+     "en": "But it stays in context; every later token is conditioned on it"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "实现时会错一位：位置 t 的 logits，预测的是第 t+1 个 token，所以 mask 要前移",
+   "chunks": [
+    {
+     "zh": "实现时会错一位：位置 t 的 logits，",
+     "say": "实现时容易错一位：位置 t 的 logits，",
+     "en": "An off-by-one trap: the logits at position t"
+    },
+    {
+     "zh": "预测的是第 t+1 个 token，所以 mask 要前移",
+     "say": "预测的是第 t 加 1 个 token，所以 mask 要前移。",
+     "en": "predict token t+1, so the mask must be shifted"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "G 条轨迹各带一份环境副本。实测 8 条 7 条对：A = +0.35 和 −2.47",
+   "chunks": [
+    {
+     "zh": "G 条轨迹各带一份环境副本。实测 8 条 7 条对：",
+     "say": "G 条轨迹各带一份环境副本。实测 8 条里 7 条对：",
+     "en": "Each of G trajectories has its own env copy. Measured: 7 of 8 correct:"
+    },
+    {
+     "zh": "A = +0.35 和 −2.47",
+     "say": "A 分别是正零点三五和负二点四七。",
+     "en": "A = +0.35 and −2.47"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：多轮 RL 要做三件事，mask 工具输出、环境可复制重置、按 token 平均",
+   "chunks": [
+    {
+     "zh": "面试：多轮 RL 要做三件事，",
+     "say": "面试要点：多轮 RL 要做三件事，",
+     "en": "Interview: multi-turn RL needs three things:"
+    },
+    {
+     "zh": "mask 工具输出、环境可复制重置、按 token 平均",
+     "say": "mask 掉工具输出，环境可复制、可重置，按 token 平均。",
+     "en": "mask tool output, copyable/resettable envs, per-token averaging"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练时盯这几条：奖励、KL、长度、熵、有效组比例。看一次 300 步的实验",
+   "chunks": [
+    {
+     "zh": "训练时盯这几条：奖励、KL、长度、熵、有效组比例。",
+     "say": "训练时盯这几条：奖励、KL、长度、熵、有效组比例。",
+     "en": "Watch these in training: reward, KL, length, entropy, valid-group ratio."
+    },
+    {
+     "zh": "看一次 300 步的实验",
+     "say": "来看一次 300 步的实验。",
+     "en": "Here is a 300-step run"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "奖励 0.154 → 0.285、有效组 61% → 84% 在升；KL 0.020 → 0.043，小而平稳",
+   "chunks": [
+    {
+     "zh": "奖励 0.154 → 0.285、有效组 61% → 84% 在升；",
+     "say": "奖励从零点一五四到零点二八五，有效组从百分之六十一到百分之八十四，都在升；",
+     "en": "Reward 0.154 → 0.285 and valid groups 61% → 84% both rise;"
+    },
+    {
+     "zh": "KL 0.020 → 0.043，小而平稳",
+     "say": "KL 从零点零二零到零点零四三，小而平稳。",
+     "en": "KL 0.020 → 0.043, small and steady"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "学习率放大 10 倍：KL 冲到约 1，系统性抄错题，奖励几乎全 0，爬不回来",
+   "chunks": [
+    {
+     "zh": "学习率放大 10 倍：KL 冲到约 1，系统性抄错题，",
+     "say": "学习率放大 10 倍：KL 冲到大约 1，模型系统性地抄错题，",
+     "en": "10× learning rate: KL jumps to ~1, the model systematically miscopies the problem,"
+    },
+    {
+     "zh": "奖励几乎全 0，爬不回来",
+     "say": "奖励几乎全是 0，再也爬不回来。",
+     "en": "reward is almost all 0 and never recovers"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "长度持续上涨是钻空子或长度偏置；熵掉到 0 是塌缩，组内答案一样、A 全 0",
+   "chunks": [
+    {
+     "zh": "长度持续上涨是钻空子或长度偏置；熵掉到 0 是塌缩，",
+     "say": "长度持续上涨，说明在钻空子或者有长度偏置；熵掉到 0 是塌缩，",
+     "en": "Ever-rising length = hacking or length bias; entropy hitting 0 = collapse:"
+    },
+    {
+     "zh": "组内答案一样、A 全 0",
+     "say": "组内答案都一样，A 全是 0。",
+     "en": "identical answers in a group, all A = 0"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试问 PPO 和 GRPO 的区别，可以按这张表一行一行答",
+   "chunks": [
+    {
+     "zh": "面试问 PPO 和 GRPO 的区别，",
+     "say": "面试问 PPO 和 GRPO 的区别，",
+     "en": "Asked how PPO and GRPO differ in an interview,"
+    },
+    {
+     "zh": "可以按这张表一行一行答",
+     "say": "可以按这张表一行一行地答。",
+     "en": "answer row by row from this table"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "核心是优势怎么估；GRPO 省掉 Critic，代价是每题采 G 条",
+   "chunks": [
+    {
+     "zh": "核心是优势怎么估；GRPO 省掉 Critic，",
+     "say": "核心是优势怎么估；GRPO 省掉了 Critic，",
+     "en": "The core is how advantage is estimated; GRPO drops the Critic,"
+    },
+    {
+     "zh": "代价是每题采 G 条",
+     "say": "代价是每道题要采 G 条。",
+     "en": "at the cost of G samples per prompt"
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "策略梯度 = 奖励 × ∇log π；基线不改期望，只降方差",
+   "chunks": [
+    {
+     "zh": "策略梯度 = 奖励 × ∇log π；基线不改期望，",
+     "say": "策略梯度等于奖励乘以梯度 log 派；基线不改期望，",
+     "en": "Policy gradient = reward × ∇log π; a baseline keeps the expectation"
+    },
+    {
+     "zh": "只降方差",
+     "say": "只降方差。",
+     "en": "and only lowers variance"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "PPO 用 Critic + GAE 估优势，四个模型同时占显存",
+   "chunks": [
+    {
+     "zh": "PPO 用 Critic + GAE 估优势，四个模型同时占显存",
+     "say": "PPO 用 Critic 加 GAE 估优势，四个模型同时占着显存。",
+     "en": "PPO estimates advantage with Critic + GAE; four models occupy GPU memory"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "GRPO 用组内均值和 std 当基线；奖励全相同就没有梯度",
+   "chunks": [
+    {
+     "zh": "GRPO 用组内均值和 std 当基线；",
+     "say": "GRPO 用组内均值和 std 当基线；",
+     "en": "GRPO uses the group mean and std as the baseline;"
+    },
+    {
+     "zh": "奖励全相同就没有梯度",
+     "say": "奖励全相同，就没有梯度。",
+     "en": "identical rewards give no gradient"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "clip 限的是概率比，被裁的 token 梯度为 0，min 取悲观",
+   "chunks": [
+    {
+     "zh": "clip 限的是概率比，被裁的 token 梯度为 0，",
+     "say": "clip 限的是概率比，被裁的 token 梯度为 0，",
+     "en": "clip limits the probability ratio; clipped tokens get zero gradient,"
+    },
+    {
+     "zh": "min 取悲观",
+     "say": "min 取悲观值。",
+     "en": "and min takes the pessimistic value"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "k3 = r − 1 − log r 无偏且 ≥ 0；GRPO 把 KL 放进 loss",
+   "chunks": [
+    {
+     "zh": "k3 = r − 1 − log r 无偏且 ≥ 0；",
+     "say": "k3 等于 r 减 1 减 log r，无偏，而且大于等于 0；",
+     "en": "k3 = r − 1 − log r is unbiased and ≥ 0;"
+    },
+    {
+     "zh": "GRPO 把 KL 放进 loss",
+     "say": "GRPO 把 KL 放进 loss 里。",
+     "en": "GRPO puts KL in the loss"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "按 token 平均避免长度偏置；多轮要 mask 掉工具输出",
+   "chunks": [
+    {
+     "zh": "按 token 平均避免长度偏置；",
+     "say": "按 token 平均，避免长度偏置；",
+     "en": "Per-token averaging avoids length bias;"
+    },
+    {
+     "zh": "多轮要 mask 掉工具输出",
+     "say": "多轮要把工具输出 mask 掉。",
+     "en": "multi-turn training must mask out tool output"
+    }
+   ]
+  }
+ ]
+}

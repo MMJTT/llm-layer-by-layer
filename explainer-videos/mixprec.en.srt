@@ -1,0 +1,540 @@
+1
+00:00:00,050 --> 00:00:02,522
+Float Formats, Mixed Precision & NaN
+
+2
+00:00:02,542 --> 00:00:05,584
+Where fp16 and bf16 each break,
+
+3
+00:00:05,604 --> 00:00:10,754
+what loss scaling and fp32 master weights fix, how to count memory,
+
+4
+00:00:10,774 --> 00:00:12,804
+and how to debug NaN
+
+5
+00:00:13,650 --> 00:00:19,874
+value = sign × 1.mantissa × 2^exponent;
+
+6
+00:00:19,894 --> 00:00:23,817
+the three formats just split the bits differently.
+
+7
+00:00:24,750 --> 00:00:30,362
+bf16 = top 16 bits of fp32, rounded: exponent stays 8 bits,
+
+8
+00:00:30,382 --> 00:00:32,822
+mantissa cut to 7 bits.
+
+9
+00:00:33,983 --> 00:00:41,371
+Decoding 1/3: bf16 exponent bits = 125, minus bias 127,
+
+10
+00:00:41,391 --> 00:00:44,169
+gives 2⁻².
+
+11
+00:00:44,817 --> 00:00:51,376
+Mantissa bits = 43; add the implicit 1: 1 + 43/128,
+
+12
+00:00:51,396 --> 00:00:56,724
+times 2⁻² gives 0.33398.
+
+13
+00:00:57,083 --> 00:01:03,614
+fp16: 5 exponent bits, 3 more mantissa bits: it stores 0.33325,
+
+14
+00:01:03,634 --> 00:01:05,806
+an 8× smaller error.
+
+15
+00:01:07,750 --> 00:01:16,303
+Range comes from the exponent: fp16 max 65504, min normal 6.1e−5,
+
+16
+00:01:16,323 --> 00:01:22,572
+below that is subnormal; under 6e−8 it becomes 0.
+
+17
+00:01:24,517 --> 00:01:29,711
+Precision comes from the mantissa: near 1, fp16's step is 2⁻¹⁰,
+
+18
+00:01:29,731 --> 00:01:34,864
+bf16's step is 2⁻⁷, 8× coarser.
+
+19
+00:01:35,417 --> 00:01:42,097
+Misconception: bf16 is more precise. It's the reverse: coarser, but wins on range.
+
+20
+00:01:42,117 --> 00:01:46,432
+Interview: exponent sets range, mantissa sets precision.
+
+21
+00:01:49,350 --> 00:01:58,285
+Overflow: exp(12) = 162755 > 65504, stored as inf.
+
+22
+00:01:58,617 --> 00:02:03,698
+The threshold is ln 65504 ≈ 11.09;
+
+23
+00:02:03,718 --> 00:02:07,730
+fp32 and bf16 hold out until 88.7.
+
+24
+00:02:07,750 --> 00:02:13,447
+inf / inf = NaN. So softmax first subtracts the row max,
+
+25
+00:02:13,467 --> 00:02:16,109
+making the largest term 1.
+
+26
+00:02:16,350 --> 00:02:21,760
+Underflow: 1e−3 and 1e−5 survive in fp16,
+
+27
+00:02:21,780 --> 00:02:26,163
+but 1e−7 becomes 1.19e−7.
+
+28
+00:02:26,183 --> 00:02:34,768
+Below 6.1e−5 the step is 6e−8: 1e−7 can only be 2 steps,
+
+29
+00:02:34,788 --> 00:02:40,113
+a 19% error; 1e−8 becomes 0.
+
+30
+00:02:40,650 --> 00:02:45,509
+bf16 has 8 exponent bits, so all of these fit.
+
+31
+00:02:45,750 --> 00:02:51,106
+Real gradients from one backward pass: main peak at 2⁻¹¹,
+
+32
+00:02:51,126 --> 00:02:54,763
+and another peak at 2⁻²³.
+
+33
+00:02:54,783 --> 00:03:03,382
+Cast straight to fp16: 3.9% become 0, 50.2% fall into the subnormal range.
+
+34
+00:03:04,417 --> 00:03:09,913
+Interview: fp16's weakness is range; it breaks at both ends.
+
+35
+00:03:12,250 --> 00:03:17,160
+Multiply the loss by S first: the chain rule scales every gradient by S,
+
+36
+00:03:17,180 --> 00:03:20,050
+shifting the whole histogram right.
+
+37
+00:03:20,383 --> 00:03:29,078
+S = 2¹⁶: no zeros, only 0.1% subnormal; S = 2²⁴:
+
+38
+00:03:29,098 --> 00:03:32,283
+6.0% become inf.
+
+39
+00:03:32,817 --> 00:03:40,430
+Follow one gradient: g = 1e−8 stored directly in fp16 is 0.
+
+40
+00:03:40,450 --> 00:03:48,119
+Multiply by 65536 first: 6.55e−4 lands in the normal range,
+
+41
+00:03:48,139 --> 00:03:52,030
+stored as 6.5517e−4.
+
+42
+00:03:52,050 --> 00:03:58,633
+Before the step, divide by S in fp32: 9.997e−9,
+
+43
+00:03:58,653 --> 00:04:01,530
+off by only 0.03%.
+
+44
+00:04:01,550 --> 00:04:04,533
+Misconception: loss scaling increases the learning rate.
+
+45
+00:04:04,553 --> 00:04:09,074
+After dividing by S, the update is the same.
+
+46
+00:04:09,317 --> 00:04:12,463
+Order: unscale first, then clip,
+
+47
+00:04:12,483 --> 00:04:16,151
+otherwise clipping sees a norm S times too large.
+
+48
+00:04:16,883 --> 00:04:21,888
+S is adjusted dynamically: gradient 1.5 × 65536 exceeds the max,
+
+49
+00:04:21,908 --> 00:04:25,628
+so skip this step and halve S.
+
+50
+00:04:27,083 --> 00:04:33,382
+Measured trace: N = 3; steps 4 and 5 hit inf and are skipped,
+
+51
+00:04:33,402 --> 00:04:36,215
+S drops to 512.
+
+52
+00:04:39,450 --> 00:04:47,841
+And bf16? 1e−8 is stored as 1.0012e−8; it never underflows,
+
+53
+00:04:47,861 --> 00:04:50,063
+so no S is needed.
+
+54
+00:04:50,083 --> 00:04:57,335
+Interview: for fp16, multiply by S, divide back; on inf, skip and halve S.
+
+55
+00:04:58,083 --> 00:05:05,197
+Above 1, bf16's step is 0.0078; addition rounds to the nearest grid point.
+
+56
+00:05:05,550 --> 00:05:12,867
+1 + 0.001: fp16 gives 1.000977; bf16 rounds back to 1,
+
+57
+00:05:12,887 --> 00:05:14,763
+and the update is lost.
+
+58
+00:05:14,783 --> 00:05:23,003
+1 + 0.004 passes half a step: it jumps to 1.0078, adding 95% too much.
+
+59
+00:05:23,250 --> 00:05:31,129
+Add 1e−4 per step for 1000 steps: fp32 reaches 1.10002.
+
+60
+00:05:32,683 --> 00:05:39,889
+Adding directly in bf16 or fp16: stays at 1, since 1e−4 is under half a step.
+
+61
+00:05:40,050 --> 00:05:47,130
+Misconception: fp16's longer mantissa means no master weights. It didn't move either.
+
+62
+00:05:47,150 --> 00:05:52,822
+Fix: apply updates to fp32 master weights, then cast to bf16:
+
+63
+00:05:52,842 --> 00:05:55,707
+1.10156.
+
+64
+00:05:55,950 --> 00:06:03,797
+One AdamW step on a real model: at lr = 1e−5, no norm gain moved at all,
+
+65
+00:06:03,817 --> 00:06:07,015
+and only 16% of weights changed.
+
+66
+00:06:07,250 --> 00:06:16,997
+v stores g²: with g = 1e−4 that's 1e−8, which fp16 stores as 0.
+
+67
+00:06:17,017 --> 00:06:21,972
+Interview: updates that are too small get rounded away in 16 bits.
+
+68
+00:06:24,217 --> 00:06:31,497
+autocast leaves weights alone; each op looks up its precision on entry.
+
+69
+00:06:31,517 --> 00:06:35,942
+Matmuls drop to 16 bits: they are most of the FLOPs,
+
+70
+00:06:35,962 --> 00:06:38,863
+with fp32 accumulation inside.
+
+71
+00:06:38,883 --> 00:06:44,795
+Why accumulate in fp32: sum ten thousand 1e−3 values,
+
+72
+00:06:44,815 --> 00:06:52,797
+bf16 reaches 0.5, the step becomes 0.0039, and the rest is rounded away.
+
+73
+00:06:53,350 --> 00:06:58,930
+Ops forced to fp32 are exponentials and large reductions.
+
+74
+00:06:58,950 --> 00:07:05,675
+E.g. norm: 4096 values ≈ 4, Σx² = 65536,
+
+75
+00:07:05,695 --> 00:07:08,097
+which fp16 can't hold.
+
+76
+00:07:08,117 --> 00:07:15,456
+Cross-entropy takes a log: p = e⁻²⁰ ≈ 2.1e−9,
+
+77
+00:07:15,476 --> 00:07:20,230
+which is 0 in fp16, and log 0 = −∞.
+
+78
+00:07:20,250 --> 00:07:26,165
+Interview: matmuls in 16 bits; reductions and loss stay in fp32.
+
+79
+00:07:27,450 --> 00:07:29,754
+Mixed precision + AdamW:
+
+80
+00:07:29,774 --> 00:07:34,230
+bf16 weights 2 bytes, gradients 2 bytes.
+
+81
+00:07:34,250 --> 00:07:41,697
+Plus fp32 master weights, m and v at 4 bytes each: 16 bytes total.
+
+82
+00:07:41,717 --> 00:07:49,586
+Plug in 7B: 104.3 GiB total, too much for one 80GB GPU.
+
+83
+00:07:50,017 --> 00:07:55,661
+Pure fp32 training: 4 + 4 + 8, also 16 bytes;
+
+84
+00:07:55,681 --> 00:08:02,305
+MiniMind measures 243.8 MB each, exactly 16.00.
+
+85
+00:08:02,550 --> 00:08:09,230
+Pure bf16 needs only 8 bytes, but without master weights updates get swallowed.
+
+86
+00:08:09,250 --> 00:08:15,749
+Misconception: mixed precision halves memory. It saves activations and compute.
+
+87
+00:08:15,983 --> 00:08:24,339
+Activations count separately: per layer ≈ sbh(34 + 5as/h) bytes,
+
+88
+00:08:24,359 --> 00:08:27,597
+the second term is the s² matrix.
+
+89
+00:08:27,617 --> 00:08:34,413
+Plug in s = 2048, h = 4096, a = 32:
+
+90
+00:08:34,433 --> 00:08:37,330
+0.89 GiB per layer.
+
+91
+00:08:37,350 --> 00:08:43,265
+32 layers: 28.5 GiB; FlashAttention skips the s² term,
+
+92
+00:08:43,285 --> 00:08:45,263
+cutting it to 8.5.
+
+93
+00:08:45,283 --> 00:08:51,023
+Interview: 16 bytes per parameter; activations scale with b and s.
+
+94
+00:08:52,517 --> 00:08:55,236
+Gradient accumulation: split a big batch into K micro-batches,
+
+95
+00:08:55,256 --> 00:09:00,363
+backprop each, accumulate gradients, then step once.
+
+96
+00:09:00,383 --> 00:09:04,782
+Divide each loss by K; memory holds only one micro-batch's activations,
+
+97
+00:09:04,802 --> 00:09:07,054
+at the cost of running serially.
+
+98
+00:09:07,317 --> 00:09:09,447
+Pitfall: averaging per token.
+
+99
+00:09:09,467 --> 00:09:16,730
+The 4 micro-batches have 248, 25, 111 and 125 valid tokens.
+
+100
+00:09:16,750 --> 00:09:19,890
+The naive way weights each one 1/4:
+
+101
+00:09:19,910 --> 00:09:23,563
+those 25 tokens get amplified 5×.
+
+102
+00:09:23,583 --> 00:09:29,467
+Gradient error 35%; use sum(loss) / 509 per micro-batch,
+
+103
+00:09:29,487 --> 00:09:33,461
+and the error drops to 7.8e−8.
+
+104
+00:09:33,917 --> 00:09:40,663
+Activation checkpointing: forward saves only each layer's input; backward recomputes it.
+
+105
+00:09:40,683 --> 00:09:47,821
+8-layer toy model: saved tensors 144.8 → 33.5 MB,
+
+106
+00:09:47,841 --> 00:09:50,930
+saving 13.9 MB per layer.
+
+107
+00:09:50,950 --> 00:09:56,085
+Cost: per-layer compute goes from 3 units to 4, +33%;
+
+108
+00:09:56,105 --> 00:09:59,349
+measured time ×1.26.
+
+109
+00:09:59,783 --> 00:10:05,809
+Interview: accumulation trades time for batch; checkpointing trades compute for memory.
+
+110
+00:10:07,017 --> 00:10:08,502
+Sources of NaN:
+
+111
+00:10:08,522 --> 00:10:13,384
+inf − inf, 0 × inf, log 0,
+
+112
+00:10:13,404 --> 00:10:16,930
+0/0, and a fully masked softmax row.
+
+113
+00:10:16,950 --> 00:10:23,361
+1 bad sample out of 8: forward breaks one row; backward sums over the batch,
+
+114
+00:10:23,381 --> 00:10:25,863
+so every gradient is NaN.
+
+115
+00:10:27,017 --> 00:10:35,512
+Clipping can't help: an inf norm makes the factor 0; a NaN norm makes everything NaN.
+
+116
+00:10:35,950 --> 00:10:40,504
+Step 1, guard: if the loss or grad norm is not finite,
+
+117
+00:10:40,524 --> 00:10:43,452
+skip the step and save the state.
+
+118
+00:10:43,683 --> 00:10:49,143
+Step 2, data or state? The bad batch gives 0/0,
+
+119
+00:10:49,163 --> 00:10:52,630
+while a normal batch gives 1.362.
+
+120
+00:10:52,650 --> 00:11:00,096
+If the state is bad, add hooks: up_proj outputs 2.5e38, still finite,
+
+121
+00:11:00,116 --> 00:11:03,643
+then down_proj goes to inf.
+
+122
+00:11:03,683 --> 00:11:08,211
+Forward fine but gradients NaN: enable anomaly detection,
+
+123
+00:11:08,231 --> 00:11:11,548
+which points to SqrtBackward0.
+
+124
+00:11:11,783 --> 00:11:14,778
+Symptoms: occasional scale halving is normal;
+
+125
+00:11:14,798 --> 00:11:19,430
+skipping 99 of 100 steps means forward overflow.
+
+126
+00:11:19,450 --> 00:11:25,182
+Loss NaN, grads 0: an all-ignored batch; not learning:
+
+127
+00:11:25,202 --> 00:11:28,497
+check for pure bf16.
+
+128
+00:11:28,517 --> 00:11:34,230
+After the fix, roll back to a checkpoint: m and v are already corrupted.
+
+129
+00:11:34,250 --> 00:11:38,597
+Interview: guard, diagnose, hook, anomaly, roll back.
+
+130
+00:11:41,283 --> 00:11:43,130
+Key takeaways
+
+131
+00:11:43,150 --> 00:11:47,763
+fp16 has narrow range; bf16 has coarse precision
+
+132
+00:11:47,783 --> 00:11:54,597
+fp16 needs loss scaling: multiply by S, divide back, skip on inf
+
+133
+00:11:54,617 --> 00:12:01,230
+Keep master weights, m and v in fp32, or small updates get rounded away
+
+134
+00:12:01,250 --> 00:12:06,897
+Matmuls in 16 bits; exponentials, reductions and loss in fp32
+
+135
+00:12:06,917 --> 00:12:13,787
+16 bytes per parameter; for NaN: guard, diagnose, locate, roll back
+

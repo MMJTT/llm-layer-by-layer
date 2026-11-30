@@ -1,0 +1,428 @@
+1
+00:00:00,050 --> 00:00:04,879
+KV Cache & PagedAttention | Why cache only K and V
+
+2
+00:00:04,899 --> 00:00:08,120
+Memory math · prefill vs. decode · paging
+
+3
+00:00:08,140 --> 00:00:10,667
+Continuous batching
+
+4
+00:00:11,517 --> 00:00:14,995
+Without a cache, for every token generated,
+
+5
+00:00:15,015 --> 00:00:18,197
+the whole sequence is recomputed from scratch.
+
+6
+00:00:18,217 --> 00:00:23,973
+6 steps compute 27 rows of K/V; only 7 are actually new.
+
+7
+00:00:24,717 --> 00:00:27,912
+Measured on MiniMind: over 160× less work in total,
+
+8
+00:00:27,932 --> 00:00:31,421
+and over 300× at step 300 alone.
+
+9
+00:00:33,117 --> 00:00:34,976
+This relies on the causal mask:
+
+10
+00:00:34,996 --> 00:00:39,697
+position i can only see tokens ≤ i.
+
+11
+00:00:39,717 --> 00:00:45,422
+When token 5 arrives, its new column is masked in the first 4 rows.
+
+12
+00:00:45,783 --> 00:00:50,263
+So for the first 4 positions, h stays the same in every layer.
+
+13
+00:00:50,283 --> 00:00:55,767
+k and v are linear projections of h, so old K and V don't change either;
+
+14
+00:00:55,787 --> 00:00:58,301
+store them and reuse them.
+
+15
+00:00:59,050 --> 00:01:03,006
+Interview answer: why caching works.
+
+16
+00:01:07,250 --> 00:01:12,330
+Toy model: 1 layer, 1 head, 4 dims; the cache already holds 2 rows.
+
+17
+00:01:12,350 --> 00:01:17,201
+New token 'eat': compute only its own q, k, v,
+
+18
+00:01:17,221 --> 00:01:19,697
+and append one row each to K and V.
+
+19
+00:01:19,717 --> 00:01:27,053
+Dot q with each row of k, divide by √4, then softmax into weights.
+
+20
+00:01:29,383 --> 00:01:34,538
+The weights sum the 3 rows of v into the output o.
+
+21
+00:01:34,883 --> 00:01:39,909
+Then 'apple' and ',': still just 1 new row per step.
+
+22
+00:01:44,050 --> 00:01:49,715
+But the scores keep growing: the new q is scored against every past k.
+
+23
+00:01:49,950 --> 00:01:54,963
+Check: without a cache, compute all 5 tokens in one pass.
+
+24
+00:01:54,983 --> 00:02:00,679
+Multiply by V: the last row exactly matches the incremental o.
+
+25
+00:02:01,517 --> 00:02:06,032
+The first 4 rows were output long ago; old q is never used again,
+
+26
+00:02:06,052 --> 00:02:08,530
+so Q isn't cached.
+
+27
+00:02:10,183 --> 00:02:13,409
+Measured on MiniMind: all 300 tokens identical,
+
+28
+00:02:13,429 --> 00:02:15,863
+with differences only from rounding.
+
+29
+00:02:17,917 --> 00:02:22,173
+Interview answer: why not cache Q.
+
+30
+00:02:26,917 --> 00:02:31,663
+Every token, in every layer, stores one k and one v.
+
+31
+00:02:31,683 --> 00:02:38,326
+Multiply it out: 2 × 32 × 8 × 128 = 65,536 numbers.
+
+32
+00:02:39,483 --> 00:02:45,753
+bf16 is 2 bytes per number: 128 KB per token.
+
+33
+00:02:46,017 --> 00:02:51,151
+No Q-head count in the formula: only KV heads count.
+
+34
+00:02:51,383 --> 00:02:56,209
+Times length: 0.5 GB for one 4K sequence; times batch:
+
+35
+00:02:56,229 --> 00:03:01,042
+32 sequences take 16 GB, more than the weights.
+
+36
+00:03:01,783 --> 00:03:08,355
+32 sequences at 32K need 128 GB: an 80 GB GPU can't hold it.
+
+37
+00:03:09,117 --> 00:03:12,577
+Common misconception: the cache has a fixed size.
+
+38
+00:03:16,317 --> 00:03:19,240
+The only way to save is fewer KV heads:
+
+39
+00:03:19,260 --> 00:03:24,497
+Llama-2-7B with MHA: 512 KB per token.
+
+40
+00:03:24,517 --> 00:03:31,317
+GQA, 8 groups sharing KV: 128 KB; MQA keeps just 1 copy:
+
+41
+00:03:31,337 --> 00:03:33,750
+16 KB.
+
+42
+00:03:34,283 --> 00:03:40,865
+Qwen2.5-7B: 4 KV heads, 28 layers, just 56 KB.
+
+43
+00:03:41,617 --> 00:03:45,435
+Interview answer: start with this math.
+
+44
+00:03:49,683 --> 00:03:55,097
+Prefill: the whole prompt in one pass, producing all K and V.
+
+45
+00:03:55,117 --> 00:04:01,363
+Decode: 1 token per step, so matrix-matrix becomes matrix-vector.
+
+46
+00:04:01,383 --> 00:04:07,373
+Speed depends on arithmetic intensity: FLOPs per byte moved.
+
+47
+00:04:08,117 --> 00:04:13,341
+b tokens do 2·b·d² FLOPs, mostly moving 2·
+
+48
+00:04:13,361 --> 00:04:16,311
+d² bytes of weights.
+
+49
+00:04:16,850 --> 00:04:21,913
+Divide: when b ≪ d, intensity ≈ b.
+
+50
+00:04:22,150 --> 00:04:28,714
+Plug in d = 4096: decode ≈ 1, prefill ≈ 1024.
+
+51
+00:04:29,450 --> 00:04:36,529
+A100: 312 TFLOPS ÷ 2.04 TB/s, ridge point ≈ 153.
+
+52
+00:04:37,683 --> 00:04:43,803
+Decode reaches only 2.04 TFLOPS, under 1% of peak.
+
+53
+00:04:44,050 --> 00:04:48,266
+Prefill is past the ridge point: it's compute-bound.
+
+54
+00:04:48,517 --> 00:04:52,232
+Reading the weights once per step takes ~6.9 ms:
+
+55
+00:04:52,252 --> 00:04:56,532
+at most ~146 tokens/s for a single request.
+
+56
+00:04:56,883 --> 00:05:03,964
+One weight read serves the whole batch: at b = 32, time rises only 2.04×.
+
+57
+00:05:05,217 --> 00:05:09,855
+Common misconception: with a cache, history needs no compute.
+
+58
+00:05:14,117 --> 00:05:17,632
+Interview answer: the two phases.
+
+59
+00:05:21,883 --> 00:05:25,608
+Contiguous reservation by max_len: A has written only 6 slots,
+
+60
+00:05:25,628 --> 00:05:28,792
+yet no one else can use the other 10.
+
+61
+00:05:29,250 --> 00:05:35,963
+B ends after 9 slots, leaving 7 wasted: internal fragmentation.
+
+62
+00:05:35,983 --> 00:05:42,543
+The 10 free slots are split 5 + 5: C needs 8 contiguous and can't fit.
+
+63
+00:05:43,883 --> 00:05:49,397
+Paging: split KV memory into equal blocks of 16 tokens each.
+
+64
+00:05:49,417 --> 00:05:52,471
+114 tokens take 8 logical blocks;
+
+65
+00:05:52,491 --> 00:05:57,090
+the block table records where each one lives; no need to be contiguous.
+
+66
+00:06:00,050 --> 00:06:06,807
+Find position 100: 100 ÷ 16 = 6 r 4; the table maps it to physical block 60.
+
+67
+00:06:07,550 --> 00:06:13,030
+Only the last block isn't full: this sequence wastes just 14 slots.
+
+68
+00:06:13,050 --> 00:06:19,171
+The next token fills a free slot in block 58; a new block only once it's full.
+
+69
+00:06:19,417 --> 00:06:25,695
+All blocks are the same size, so any free one works: no external fragmentation.
+
+70
+00:06:25,950 --> 00:06:33,979
+1,000 requests: reservation uses only 23.5%, paging 98.5%,
+
+71
+00:06:33,999 --> 00:06:36,619
+fitting about 4× more.
+
+72
+00:06:37,250 --> 00:06:44,640
+Bigger blocks waste more in the last one: at 256, only 79.2%.
+
+73
+00:06:45,383 --> 00:06:49,728
+Common misconception: PagedAttention is a new attention algorithm.
+
+74
+00:06:53,983 --> 00:06:57,636
+Interview answer: PagedAttention.
+
+75
+00:07:01,883 --> 00:07:07,497
+Sample 2 responses for one prompt: 93 tokens in 6 blocks.
+
+76
+00:07:07,517 --> 00:07:14,067
+Fork branch 1: both tables point to the same blocks, ref count 2.
+
+77
+00:07:14,617 --> 00:07:17,820
+Token 94 lands in shared block 5,
+
+78
+00:07:17,840 --> 00:07:20,902
+and the two branches must write different values.
+
+79
+00:07:21,450 --> 00:07:27,294
+Copy-on-write: branch 0 gets new block 6, branch 1 stays in block 5.
+
+80
+00:07:28,550 --> 00:07:33,066
+The first 5 full blocks are read-only and stay shared.
+
+81
+00:07:33,317 --> 00:07:37,797
+Prefix caching: two requests share the same first 74 tokens.
+
+82
+00:07:37,817 --> 00:07:44,294
+Only identical full blocks can be shared: the first 4, 64 tokens.
+
+83
+00:07:44,650 --> 00:07:50,890
+The hash key covers the entire prefix: different prefix, different K/V.
+
+84
+00:07:52,150 --> 00:07:56,529
+B hits 4 blocks in the lookup: only 29 tokens to compute,
+
+85
+00:07:56,549 --> 00:07:59,822
+10 blocks in total instead of 14.
+
+86
+00:08:00,983 --> 00:08:04,441
+Interview answer: block sharing.
+
+87
+00:08:08,683 --> 00:08:13,629
+8 requests of varying length, at most 4 running at once.
+
+88
+00:08:13,883 --> 00:08:19,853
+Static batching: run 4 together and wait for the longest to finish.
+
+89
+00:08:21,583 --> 00:08:27,197
+Slots that finish early sit idle: only 17 of 28 cells do useful work.
+
+90
+00:08:27,217 --> 00:08:34,216
+Request 5 waits until step 8: 13 steps, 62% utilization.
+
+91
+00:08:34,550 --> 00:08:40,359
+Continuous batching: schedule every step; finished requests leave at once.
+
+92
+00:08:41,117 --> 00:08:46,160
+Free slots are refilled the next step: request 5 starts at step 3.
+
+93
+00:08:47,517 --> 00:08:53,341
+The same 8 requests take just 11 steps, 73% utilization.
+
+94
+00:08:54,083 --> 00:08:58,294
+Scaled to 400 requests: about 1.9× the throughput,
+
+95
+00:08:58,314 --> 00:09:01,193
+and almost no wait for the first token.
+
+96
+00:09:01,950 --> 00:09:07,963
+Fixed cost dominates: even batch 32 takes only 11.6 ms per step.
+
+97
+00:09:08,717 --> 00:09:16,440
+As arrival rate rises: static stalls just above 500, continuous climbs to 1639.
+
+98
+00:09:16,683 --> 00:09:21,852
+This requires PagedAttention: memory is taken and returned block by block.
+
+99
+00:09:22,083 --> 00:09:25,921
+Interview answer: continuous batching.
+
+100
+00:09:29,983 --> 00:09:31,830
+Key takeaways
+
+101
+00:09:31,850 --> 00:09:38,263
+Cache only K and V: old K/V never change, so results exactly match recomputing
+
+102
+00:09:38,283 --> 00:09:42,791
+Per token: 2 × layers × KV heads × dim × bytes,
+
+103
+00:09:42,811 --> 00:09:45,363
+growing with sequence length and batch size
+
+104
+00:09:45,383 --> 00:09:50,330
+Prefill is compute-bound; decode is bandwidth-bound, intensity ≈ batch
+
+105
+00:09:50,350 --> 00:09:55,763
+The cache doesn't make attention over history free: each step still reads all KV
+
+106
+00:09:55,783 --> 00:10:01,197
+PagedAttention manages memory, not the math: waste is under one block
+
+107
+00:10:01,217 --> 00:10:06,259
+Copy-on-write shares blocks; continuous batching keeps the batch full
+

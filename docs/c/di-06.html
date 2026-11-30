@@ -36,7 +36,7 @@
 <span class="n">torch</span><span class="o">.</span><span class="n">set_num_threads</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">copy</span>
 </code></pre><button type="button" class="copy" aria-label="复制代码">复制</button></div></div><div class="md"><hr />
-<h2 id="di-06-s1">6.1 FlashAttention</h2></div><figure class="vid" data-vid="flash"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>FlashAttention：分块 + online softmax</b><span class="vid-meta">8:17 · 7.4 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：FlashAttention：分块 + online softmax"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="di-06-s2">为什么标准注意力慢：不是算得多，是读写得多</h3>
+<h2 id="di-06-s1">6.1 FlashAttention</h2></div><figure class="vid" data-vid="flash"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>FlashAttention：分块 + online softmax</b><span class="vid-meta">10:57 · 13.4 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：FlashAttention：分块 + online softmax"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="di-06-s2">为什么标准注意力慢：不是算得多，是读写得多</h3>
 <p>GPU 的存储是分层的。以 A100 为例（FlashAttention 论文图 1 的数字）：</p>
 <div class="scroll tbl"><table>
 <thead>

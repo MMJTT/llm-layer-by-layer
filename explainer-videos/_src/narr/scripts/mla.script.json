@@ -1,0 +1,1081 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "MLA：只缓存一个低秩潜向量｜KV cache 账单 · 联合压缩 · 矩阵吸收 · 解耦 RoPE",
+   "chunks": [
+    {
+     "zh": "MLA：只缓存一个低秩潜向量｜KV cache 账单",
+     "say": "MLA：只缓存一个低秩潜向量。先算 KV cache 这笔账，",
+     "en": "MLA: cache just one low-rank latent | The KV cache bill"
+    },
+    {
+     "zh": "联合压缩 · 矩阵吸收 · 解耦 RoPE",
+     "say": "再讲联合压缩、矩阵吸收和解耦 RoPE。",
+     "en": "Joint compression · matrix absorption · decoupled RoPE"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "生成每个新 token，每层都要把历史的 K、V 全读一遍。",
+   "chunks": [
+    {
+     "zh": "生成每个新 token，",
+     "say": "每生成一个新 token，",
+     "en": "For every new token generated,"
+    },
+    {
+     "zh": "每层都要把历史的 K、V 全读一遍。",
+     "say": "每一层都要把历史的 K 和 V 全部读一遍。",
+     "en": "each layer must read all past K and V once."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MHA：每头一份 K、V，2 × 128 头 × 128 维 = 32768 个。",
+   "chunks": [
+    {
+     "zh": "MHA：每头一份 K、V，",
+     "say": "MHA 里，每个头各有一份 K 和 V，",
+     "en": "MHA: each head keeps its own K and V,"
+    },
+    {
+     "zh": "2 × 128 头 × 128 维 = 32768 个。",
+     "say": "2 乘 128 个头乘 128 维，等于 32768 个数。",
+     "en": "2 × 128 heads × 128 dims = 32,768 numbers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再乘 61 层、2 字节：每 token 3.8 MB，128K 要 488 GiB。",
+   "chunks": [
+    {
+     "zh": "再乘 61 层、2 字节：每 token 3.8 MB，",
+     "say": "再乘以 61 层、每个数 2 字节，每个 token 就是三点八 M B，",
+     "en": "Times 61 layers and 2 bytes: 3.8 MB per token,"
+    },
+    {
+     "zh": "128K 要 488 GiB。",
+     "say": "128K 的上下文要 488 G B。",
+     "en": "and 488 GiB for a 128K context."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GQA：一组头共用一份 KV；MQA：全部头只留一份。",
+   "chunks": [
+    {
+     "zh": "GQA：一组头共用一份 KV；MQA：全部头只留一份。",
+     "say": "GQA 是一组头共用一份 KV；MQA 是全部头只留一份。",
+     "en": "GQA: a group of heads shares one KV; MQA: all heads keep just one."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代价：共享的头看到同一份 KV，MMLU 一级级往下掉。",
+   "chunks": [
+    {
+     "zh": "代价：共享的头看到同一份 KV，MMLU 一级级往下掉。",
+     "say": "代价是，共享的头看到的是同一份 KV，MMLU 一级一级往下掉。",
+     "en": "The cost: shared heads see the same KV, and MMLU drops step by step."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MLA：512 维潜向量 + 64 维位置 key，共 576 个。",
+   "chunks": [
+    {
+     "zh": "MLA：512 维潜向量 + 64 维位置 key，共 576 个。",
+     "say": "MLA 存的是 512 维的潜向量，加上 64 维的位置 key，一共 576 个数。",
+     "en": "MLA: a 512-dim latent + a 64-dim positional key, 576 numbers in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "只有 MHA 的 1/57，约合 2.25 组 GQA；128K 只要 8.58 GiB。",
+   "chunks": [
+    {
+     "zh": "只有 MHA 的 1/57，约合 2.25 组 GQA；",
+     "say": "只有 MHA 的 57 分之一，大约相当于两点二五组的 GQA；",
+     "en": "Just 1/57 of MHA, roughly GQA with 2.25 groups;"
+    },
+    {
+     "zh": "128K 只要 8.58 GiB。",
+     "say": "128K 上下文只要八点五八 G B。",
+     "en": "a 128K context needs only 8.58 GiB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试先把这笔账报出来。",
+   "chunks": [
+    {
+     "zh": "面试先把这笔账报出来。",
+     "say": "面试时先把这笔账报出来。",
+     "en": "In an interview, lay out this bill first."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MLA 换个思路：不存 KV，只存一个短向量 c_KV。",
+   "chunks": [
+    {
+     "zh": "MLA 换个思路：不存 KV，只存一个短向量 c_KV。",
+     "say": "MLA 换了个思路：不存 KV，只存一个短向量 c KV。",
+     "en": "MLA takes another route: store no KV, only a short vector c_KV."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "W_DKV 把 7168 维压到 512 维；用时再上投影回每个头。",
+   "chunks": [
+    {
+     "zh": "W_DKV 把 7168 维压到 512 维；",
+     "say": "W D K V 把 7168 维压到 512 维；",
+     "en": "W_DKV compresses 7168 dims down to 512;"
+    },
+    {
+     "zh": "用时再上投影回每个头。",
+     "say": "用的时候再上投影回每个头。",
+     "en": "at use time it is up-projected back to each head."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具亲手算：c 的第 1 个数，是 h 和 W_DKV 第 1 列的点积。",
+   "chunks": [
+    {
+     "zh": "玩具亲手算：c 的第 1 个数，",
+     "say": "用玩具例子亲手算一下：c 的第 1 个数，",
+     "en": "Toy example by hand: the 1st number of c"
+    },
+    {
+     "zh": "是 h 和 W_DKV 第 1 列的点积。",
+     "say": "就是 h 和 W D K V 第 1 列的点积。",
+     "en": "is the dot product of h with column 1 of W_DKV."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "三列各算一次：这 3 个数就是要缓存的全部。",
+   "chunks": [
+    {
+     "zh": "三列各算一次：这 3 个数就是要缓存的全部。",
+     "say": "三列各算一次，这 3 个数就是要缓存的全部内容。",
+     "en": "Do it for all three columns: these 3 numbers are all we cache."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "c 乘 W_UK 得到两个头的 key：两个头各不相同。",
+   "chunks": [
+    {
+     "zh": "c 乘 W_UK 得到两个头的 key：两个头各不相同。",
+     "say": "c 乘以 W U K，得到两个头的 key，两个头各不相同。",
+     "en": "c times W_UK gives the keys of two heads, and they differ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "c 乘 W_UV 得到 value。K、V 同出一个 c：联合压缩。",
+   "chunks": [
+    {
+     "zh": "c 乘 W_UV 得到 value。K、V 同出一个 c：",
+     "say": "c 乘以 W U V 得到 value。K 和 V 都出自同一个 c，",
+     "en": "c times W_UV gives the values. K and V come from the same c:"
+    },
+    {
+     "zh": "联合压缩。",
+     "say": "这就是联合压缩。",
+     "en": "joint compression."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么够用？在 MHA 里，K 和 V 本来就都是 h 的线性函数。",
+   "chunks": [
+    {
+     "zh": "为什么够用？在 MHA 里，",
+     "say": "为什么这样够用？在 MHA 里，",
+     "en": "Why is this enough? In MHA,"
+    },
+    {
+     "zh": "K 和 V 本来就都是 h 的线性函数。",
+     "say": "K 和 V 本来就都是 h 的线性函数。",
+     "en": "K and V are both linear functions of h anyway."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MLA 只是把权重分解成：各自的上投影 × 共享的下投影。",
+   "chunks": [
+    {
+     "zh": "MLA 只是把权重分解成：",
+     "say": "MLA 只是把权重分解成：",
+     "en": "MLA just factorizes the weights into"
+    },
+    {
+     "zh": "各自的上投影 × 共享的下投影。",
+     "say": "各自的上投影，乘以共享的下投影。",
+     "en": "per-head up-projections × a shared down-projection."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "唯一约束：K、V 合起来的秩最多 d_c，玩具里是 3。",
+   "chunks": [
+    {
+     "zh": "唯一约束：K、V 合起来的秩最多 d_c，玩具里是 3。",
+     "say": "唯一的约束是，K 和 V 合起来的秩最多是 d c，玩具里就是 3。",
+     "en": "The only constraint: joint rank of K and V is at most d_c, 3 in the toy."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答联合压缩。",
+   "chunks": [
+    {
+     "zh": "面试这样答联合压缩。",
+     "say": "面试就这样回答联合压缩。",
+     "en": "Here is how to answer joint compression in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "朴素做法：每步把全部历史的 c 展开成 K，再打分。",
+   "chunks": [
+    {
+     "zh": "朴素做法：每步把全部历史的 c 展开成 K，再打分。",
+     "say": "朴素做法是，每一步都把全部历史的 c 展开成 K，再打分。",
+     "en": "Naive way: every step, expand all past c into K, then score."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "把 k_j 换成它的来历：W_UK 乘 c_j。",
+   "chunks": [
+    {
+     "zh": "把 k_j 换成它的来历：W_UK 乘 c_j。",
+     "say": "把 k j 换成它的来历，也就是 W U K 乘以 c j。",
+     "en": "Replace k_j with where it comes from: W_UK times c_j."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "结合律：先让 W_UK 和 q 相乘。",
+   "chunks": [
+    {
+     "zh": "结合律：先让 W_UK 和 q 相乘。",
+     "say": "利用结合律，先让 W U K 和 q 相乘。",
+     "en": "By associativity, multiply W_UK with q first."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "新查询只和当前 token 有关，每步算一次就够。",
+   "chunks": [
+    {
+     "zh": "新查询只和当前 token 有关，每步算一次就够。",
+     "say": "新查询只和当前 token 有关，每一步算一次就够了。",
+     "en": "The new query depends only on the current token: once per step."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具头 1：q 有 4 个数，W_UK 头 1 是 4 × 3。",
+   "chunks": [
+    {
+     "zh": "玩具头 1：q 有 4 个数，W_UK 头 1 是 4 × 3。",
+     "say": "玩具里的头 1：q 有 4 个数，头 1 的 W U K 是 4 乘 3。",
+     "en": "Toy head 1: q has 4 numbers, head 1's W_UK is 4 × 3."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "朴素：W_UK 乘 c_0 得到 k_0，再和 q 点积。",
+   "chunks": [
+    {
+     "zh": "朴素：W_UK 乘 c_0 得到 k_0，再和 q 点积。",
+     "say": "朴素做法：W U K 乘以 c 0 得到 k 0，再和 q 做点积。",
+     "en": "Naive: W_UK times c_0 gives k_0, then dot it with q."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "吸收：先算出 3 维的新查询，直接和 c_0 点积。",
+   "chunks": [
+    {
+     "zh": "吸收：先算出 3 维的新查询，直接和 c_0 点积。",
+     "say": "吸收做法：先算出 3 维的新查询，直接和 c 0 做点积。",
+     "en": "Absorbed: compute the 3-dim new query, then dot it with c_0 directly."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "都是 1.13：只用了结合律，精确相等，不是近似。",
+   "chunks": [
+    {
+     "zh": "都是 1.13：只用了结合律，精确相等，不是近似。",
+     "say": "结果都是一点一三：只用了结合律，是精确相等，不是近似。",
+     "en": "Both give 1.13: associativity alone, exactly equal, not approximate."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "输出同理：W_UV 和 j 无关，可以提到求和外面。",
+   "chunks": [
+    {
+     "zh": "输出同理：W_UV 和 j 无关，可以提到求和外面。",
+     "say": "输出也是同样道理：W U V 和 j 无关，可以提到求和外面。",
+     "en": "Output works the same: W_UV doesn't depend on j, so pull it out of the sum."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先在潜空间里加权得到 ō，再乘 W_UV：结果一样。",
+   "chunks": [
+    {
+     "zh": "先在潜空间里加权得到 ō，再乘 W_UV：结果一样。",
+     "say": "先在潜空间里加权，得到 o 拔，再乘以 W U V，结果一样。",
+     "en": "Weight in latent space first to get ō, then multiply by W_UV: same result."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "W_O · W_UV 还能预先乘好，每头一块 7168 × 512。",
+   "chunks": [
+    {
+     "zh": "W_O · W_UV 还能预先乘好，每头一块 7168 × 512。",
+     "say": "W O 乘 W U V 还可以预先乘好，每个头一块 7168 乘 512 的矩阵。",
+     "en": "W_O · W_UV can even be premultiplied: one 7168 × 512 block per head."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答矩阵吸收。",
+   "chunks": [
+    {
+     "zh": "面试这样答矩阵吸收。",
+     "say": "面试就这样回答矩阵吸收。",
+     "en": "Here is how to answer matrix absorption in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "decode 每步只有 1 个新 query，要扫过全部历史。",
+   "chunks": [
+    {
+     "zh": "decode 每步只有 1 个新 query，要扫过全部历史。",
+     "say": "decode 每一步只有 1 个新 query，却要扫过全部历史。",
+     "en": "In decode, each step has just 1 new query that scans the whole history."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个历史 token：朴素约 3355 万 FLOPs，吸收约 28 万。",
+   "chunks": [
+    {
+     "zh": "每个历史 token：朴素约 3355 万 FLOPs，",
+     "say": "每个历史 token，朴素做法大约 3355 万 FLOPs，",
+     "en": "Per past token: naive costs about 33.55M FLOPs,"
+    },
+    {
+     "zh": "吸收约 28 万。",
+     "say": "吸收做法大约 28 万。",
+     "en": "absorbed about 280K."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "32K 上下文每层每步：1102 对 9.2 GFLOPs，约 120 倍。",
+   "chunks": [
+    {
+     "zh": "32K 上下文每层每步：1102 对 9.2 GFLOPs，",
+     "say": "32K 上下文，每层每一步是 1102 对比九点二 G FLOPs，",
+     "en": "32K context, per layer per step: 1102 vs 9.2 GFLOPs,"
+    },
+    {
+     "zh": "约 120 倍。",
+     "say": "大约 120 倍。",
+     "en": "about 120×."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "decode 还卡在带宽：吸收版每 token 只读 576 个数。",
+   "chunks": [
+    {
+     "zh": "decode 还卡在带宽：",
+     "say": "decode 还卡在带宽上：",
+     "en": "Decode is also bandwidth-bound:"
+    },
+    {
+     "zh": "吸收版每 token 只读 576 个数。",
+     "say": "吸收版每个 token 只读 576 个数。",
+     "en": "the absorbed version reads only 576 numbers per token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "吸收后的 decode 就是 MQA：所有头共享一份 K、V。",
+   "chunks": [
+    {
+     "zh": "吸收后的 decode 就是 MQA：所有头共享一份 K、V。",
+     "say": "吸收之后的 decode 就是 MQA：所有头共享一份 K 和 V。",
+     "en": "Absorbed decode is just MQA: all heads share one K and V."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：缩放别用 1/√576，还是 1/√192。",
+   "chunks": [
+    {
+     "zh": "常见误解：缩放别用 1/√576，还是 1/√192。",
+     "say": "常见误解：缩放别用根号 576 分之一，还是根号 192 分之一。",
+     "en": "Common mistake: the scale is not 1/√576, it stays 1/√192."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "prefill 整段一起算，瓶颈变成了算力。",
+   "chunks": [
+    {
+     "zh": "prefill 整段一起算，瓶颈变成了算力。",
+     "say": "prefill 是整段一起算，瓶颈就变成了算力。",
+     "en": "Prefill processes the whole sequence at once, so it becomes compute-bound."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "T² 项：吸收在 576、512 维上算，朴素只在 192、128 维。",
+   "chunks": [
+    {
+     "zh": "T² 项：吸收在 576、512 维上算，",
+     "say": "T 的平方那一项，吸收做法在 576 和 512 维上算，",
+     "en": "The T² terms: absorbed runs on 576 and 512 dims,"
+    },
+    {
+     "zh": "朴素只在 192、128 维。",
+     "say": "朴素做法只在 192 和 128 维上。",
+     "en": "naive only on 192 and 128 dims."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "32K prompt 每层：吸收 300 TFLOPs，朴素 89，贵 3.4 倍。",
+   "chunks": [
+    {
+     "zh": "32K prompt 每层：吸收 300 TFLOPs，朴素 89，",
+     "say": "32K 的 prompt，每层吸收要 300 T FLOPs，朴素只要 89，",
+     "en": "32K prompt per layer: absorbed 300 TFLOPs, naive 89,"
+    },
+    {
+     "zh": "贵 3.4 倍。",
+     "say": "贵了三点四倍。",
+     "en": "3.4× more expensive."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以 prefill 先展开成 KV，当 MHA 算；cache 照样只存 c。",
+   "chunks": [
+    {
+     "zh": "所以 prefill 先展开成 KV，当 MHA 算；",
+     "say": "所以 prefill 先展开成 KV，当成 MHA 来算；",
+     "en": "So prefill expands to KV first and computes it as MHA;"
+    },
+    {
+     "zh": "cache 照样只存 c。",
+     "say": "cache 里照样只存 c。",
+     "en": "the cache still stores only c."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试常问：两个阶段各用哪种顺序？",
+   "chunks": [
+    {
+     "zh": "面试常问：两个阶段各用哪种顺序？",
+     "say": "面试常问：两个阶段各用哪种顺序？",
+     "en": "Common interview question: which order does each phase use?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "RoPE：在位置 m，每对维度转 m·θ 角。",
+   "chunks": [
+    {
+     "zh": "RoPE：在位置 m，每对维度转 m·θ 角。",
+     "say": "RoPE：在位置 m，每对维度旋转 m 乘西塔的角度。",
+     "en": "RoPE: at position m, each dimension pair rotates by angle m·θ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "直接给 k_C 加 RoPE：q 转 R_t，k 转 R_j。",
+   "chunks": [
+    {
+     "zh": "直接给 k_C 加 RoPE：q 转 R_t，k 转 R_j。",
+     "say": "如果直接给 k C 加 RoPE，q 转 R t，k 转 R j。",
+     "en": "Apply RoPE directly to k_C: q rotates by R_t, k by R_j."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两个旋转合成 R_(j−t)，只剩相对位置。",
+   "chunks": [
+    {
+     "zh": "两个旋转合成 R_(j−t)，只剩相对位置。",
+     "say": "两个旋转合成 R j 减 t，只剩下相对位置。",
+     "en": "The two rotations combine into R_(j−t), leaving only relative position."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "它夹在 q 和 W_UK 中间，又随 j 变：没法预先乘好。",
+   "chunks": [
+    {
+     "zh": "它夹在 q 和 W_UK 中间，又随 j 变：没法预先乘好。",
+     "say": "它夹在 q 和 W U K 中间，又随着 j 变化，所以没法预先乘好。",
+     "en": "It sits between q and W_UK and varies with j: can't be premultiplied."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具：同一个 q，对 4 个位置得到 4 个不同的查询。",
+   "chunks": [
+    {
+     "zh": "玩具：同一个 q，对 4 个位置得到 4 个不同的查询。",
+     "say": "看玩具：同一个 q，对 4 个位置得到 4 个不同的查询。",
+     "en": "Toy: the same q yields 4 different queries for 4 positions."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "只有 j = t 时旋转是单位阵，才等于第 3 节那个。",
+   "chunks": [
+    {
+     "zh": "只有 j = t 时旋转是单位阵，才等于第 3 节那个。",
+     "say": "只有 j 等于 t 时，旋转是单位阵，才等于第 3 节那个查询。",
+     "en": "Only when j = t is the rotation identity, matching the one in Section 3."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "硬用一个固定的查询：除了 j = 3，分数全错。",
+   "chunks": [
+    {
+     "zh": "硬用一个固定的查询：除了 j = 3，分数全错。",
+     "say": "硬用一个固定的查询，除了 j 等于 3，分数全都错了。",
+     "en": "Force one fixed query, and every score except j = 3 is wrong."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "退路：每步重算全部 key，或缓存每头 key，都不划算。",
+   "chunks": [
+    {
+     "zh": "退路：每步重算全部 key，或缓存每头 key，",
+     "say": "退路是每步重算全部 key，或者缓存每个头的 key，",
+     "en": "Fallbacks: recompute all keys every step, or cache per-head keys;"
+    },
+    {
+     "zh": "都不划算。",
+     "say": "都不划算。",
+     "en": "neither pays off."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答 RoPE 冲突。",
+   "chunks": [
+    {
+     "zh": "面试这样答 RoPE 冲突。",
+     "say": "面试就这样回答 RoPE 冲突。",
+     "en": "Here is how to answer the RoPE conflict in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "解法：内容和位置拆开，q 和 k 各拼一段 64 维位置部分。",
+   "chunks": [
+    {
+     "zh": "解法：内容和位置拆开，",
+     "say": "解法是把内容和位置拆开，",
+     "en": "The fix: split content from position;"
+    },
+    {
+     "zh": "q 和 k 各拼一段 64 维位置部分。",
+     "say": "q 和 k 各自拼上一段 64 维的位置部分。",
+     "en": "q and k each get a 64-dim positional part appended."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "内容部分 k_C 来自 c_KV，不加 RoPE，照常吸收。",
+   "chunks": [
+    {
+     "zh": "内容部分 k_C 来自 c_KV，不加 RoPE，照常吸收。",
+     "say": "内容部分 k C 来自 c KV，不加 RoPE，照常吸收。",
+     "en": "The content part k_C comes from c_KV, has no RoPE, absorbed as usual."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "位置 key 全部头共享一份；位置 query 每头一份。",
+   "chunks": [
+    {
+     "zh": "位置 key 全部头共享一份；位置 query 每头一份。",
+     "say": "位置 key 全部头共享一份；位置 query 每个头一份。",
+     "en": "The positional key is shared by all heads; the positional query is per head."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "点积拆成两项：内容分 + 位置分，再除以 √192。",
+   "chunks": [
+    {
+     "zh": "点积拆成两项：内容分 + 位置分，再除以 √192。",
+     "say": "点积拆成两项，内容分加上位置分，再除以根号 192。",
+     "en": "The dot product splits in two: content + position score, divided by √192."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具：位置部分 2 维，头 1 给 4 个 token 打分。",
+   "chunks": [
+    {
+     "zh": "玩具：位置部分 2 维，头 1 给 4 个 token 打分。",
+     "say": "看玩具：位置部分是 2 维，头 1 给 4 个 token 打分。",
+     "en": "Toy: the positional part is 2-dim; head 1 scores 4 tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "内容分走吸收，位置分是旋转后的 2 维点积。",
+   "chunks": [
+    {
+     "zh": "内容分走吸收，位置分是旋转后的 2 维点积。",
+     "say": "内容分走吸收，位置分是旋转之后的 2 维点积。",
+     "en": "Content score uses absorption; position score is a rotated 2-dim dot product."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两项相加、除以 √6、softmax：权重和为 1。",
+   "chunks": [
+    {
+     "zh": "两项相加、除以 √6、softmax：权重和为 1。",
+     "say": "两项相加，除以根号 6，再做 softmax，权重加起来等于 1。",
+     "en": "Add the two, divide by √6, apply softmax: weights sum to 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "要缓存的只多了 k_R：512 + 64 = 576 个。",
+   "chunks": [
+    {
+     "zh": "要缓存的只多了 k_R：512 + 64 = 576 个。",
+     "say": "要缓存的只多了 k R：512 加 64，等于 576 个。",
+     "en": "The cache only adds k_R: 512 + 64 = 576 numbers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "k_R 若每头一份：512 + 128 × 64 = 8704，压缩白做。",
+   "chunks": [
+    {
+     "zh": "k_R 若每头一份：512 + 128 × 64 = 8704，",
+     "say": "如果 k R 每个头一份，就是 512 加 128 乘 64，等于 8704，",
+     "en": "If k_R were per head: 512 + 128 × 64 = 8704,"
+    },
+    {
+     "zh": "压缩白做。",
+     "say": "压缩就白做了。",
+     "en": "and the compression is wasted."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "q_R 不进 cache，每头一份只多点计算。",
+   "chunks": [
+    {
+     "zh": "q_R 不进 cache，每头一份只多点计算。",
+     "say": "q R 不进 cache，每个头一份只是多一点计算。",
+     "en": "q_R isn't cached; one per head only costs a bit more compute."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答解耦 RoPE。",
+   "chunks": [
+    {
+     "zh": "面试这样答解耦 RoPE。",
+     "say": "面试就这样回答解耦 RoPE。",
+     "en": "Here is how to answer decoupled RoPE in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "查询也压缩：h 先压成 1536 维的 c_Q，再出每头的 q_C、q_R。",
+   "chunks": [
+    {
+     "zh": "查询也压缩：h 先压成 1536 维的 c_Q，",
+     "say": "查询也要压缩：h 先压成 1536 维的 c Q，",
+     "en": "Queries are compressed too: h first goes to a 1536-dim c_Q,"
+    },
+    {
+     "zh": "再出每头的 q_C、q_R。",
+     "say": "再生成每个头的 q C 和 q R。",
+     "en": "then yields each head's q_C and q_R."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "c_Q 不进 cache，压它只为省训练激活和参数。",
+   "chunks": [
+    {
+     "zh": "c_Q 不进 cache，压它只为省训练激活和参数。",
+     "say": "c Q 不进 cache，压缩它只是为了省训练时的激活和参数。",
+     "en": "c_Q isn't cached; compressing it only saves training activations and params."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "只有 c_KV 和 k_R 进 cache，其余都用完即丢。",
+   "chunks": [
+    {
+     "zh": "只有 c_KV 和 k_R 进 cache，其余都用完即丢。",
+     "say": "只有 c KV 和 k R 进 cache，其余的都用完就丢。",
+     "en": "Only c_KV and k_R enter the cache; everything else is discarded after use."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "实现里：W_DKV 和 W_KR 拼成一层，7168 → 576。",
+   "chunks": [
+    {
+     "zh": "实现里：W_DKV 和 W_KR 拼成一层，7168 → 576。",
+     "say": "实现里，W D K V 和 W K R 拼成一层，从 7168 维变成 576 维。",
+     "en": "In code, W_DKV and W_KR are fused into one layer, 7168 → 576."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "c_Q、c_KV 后各有 RMSNorm，在 W_UK 之前，不影响吸收。",
+   "chunks": [
+    {
+     "zh": "c_Q、c_KV 后各有 RMSNorm，在 W_UK 之前，",
+     "say": "c Q 和 c KV 后面各有一个 RMSNorm，位置在 W U K 之前，",
+     "en": "c_Q and c_KV each have an RMSNorm, placed before W_UK,"
+    },
+    {
+     "zh": "不影响吸收。",
+     "say": "所以不影响吸收。",
+     "en": "so absorption is unaffected."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "参数：一层 MLA 约 1.87 亿，同尺寸 MHA 约 4.70 亿。",
+   "chunks": [
+    {
+     "zh": "参数：一层 MLA 约 1.87 亿，",
+     "say": "参数量上，一层 MLA 大约一点八七亿，",
+     "en": "Params: one MLA layer has about 187M,"
+    },
+    {
+     "zh": "同尺寸 MHA 约 4.70 亿。",
+     "say": "同尺寸的 MHA 大约四点七零亿。",
+     "en": "a same-size MHA layer about 470M."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：W_UQ 和 W_UK 再合并会更快？其实更慢。",
+   "chunks": [
+    {
+     "zh": "常见误解：W_UQ 和 W_UK 再合并会更快？其实更慢。",
+     "say": "常见误解：把 W U Q 和 W U K 再合并会更快？其实反而更慢。",
+     "en": "Common mistake: merging W_UQ and W_UK is faster? It's actually slower."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答查询压缩。",
+   "chunks": [
+    {
+     "zh": "面试这样答查询压缩。",
+     "say": "面试就这样回答查询压缩。",
+     "en": "Here is how to answer query compression in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "不考虑 RoPE，GQA 是 MLA 的特例：c 就是几组 K、V 拼起来。",
+   "chunks": [
+    {
+     "zh": "不考虑 RoPE，GQA 是 MLA 的特例：",
+     "say": "不考虑 RoPE 的话，GQA 是 MLA 的一个特例：",
+     "en": "Ignoring RoPE, GQA is a special case of MLA:"
+    },
+    {
+     "zh": "c 就是几组 K、V 拼起来。",
+     "say": "c 就是几组 K 和 V 拼在一起。",
+     "en": "c is just a few groups of K and V concatenated."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "W_UK、W_UV 取 0/1 选择矩阵：每头挑自己组那段。",
+   "chunks": [
+    {
+     "zh": "W_UK、W_UV 取 0/1 选择矩阵：每头挑自己组那段。",
+     "say": "W U K 和 W U V 取 0 和 1 组成的选择矩阵，每个头挑出自己组的那一段。",
+     "en": "W_UK and W_UV are 0/1 selection matrices: each head picks its group's slice."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MLA 的上投影是学出来的：每头能取任意组合。",
+   "chunks": [
+    {
+     "zh": "MLA 的上投影是学出来的：每头能取任意组合。",
+     "say": "而 MLA 的上投影是学出来的，每个头能取任意组合。",
+     "en": "MLA's up-projections are learned: each head can take any combination."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "同样 cache 预算拟合 MHA 老师：MLA 误差约降一半。",
+   "chunks": [
+    {
+     "zh": "同样 cache 预算拟合 MHA 老师：MLA 误差约降一半。",
+     "say": "在同样的 cache 预算下拟合 MHA 老师，MLA 的误差大约降一半。",
+     "en": "Fitting an MHA teacher on the same cache budget, MLA roughly halves the error."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "大模型上：八项基准七项高于 MHA，cache 只有 4%。",
+   "chunks": [
+    {
+     "zh": "大模型上：八项基准七项高于 MHA，cache 只有 4%。",
+     "say": "在大模型上，八项基准有七项高于 MHA，cache 只有百分之四。",
+     "en": "At scale: 7 of 8 benchmarks beat MHA, with only 4% of the cache."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解一：MLA 就是 GQA。",
+   "chunks": [
+    {
+     "zh": "误解一：MLA 就是 GQA。",
+     "say": "误解一：MLA 就是 GQA。",
+     "en": "Misconception 1: MLA is just GQA."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解二：吸收在 prefill 也划算。",
+   "chunks": [
+    {
+     "zh": "误解二：吸收在 prefill 也划算。",
+     "say": "误解二：吸收在 prefill 也划算。",
+     "en": "Misconception 2: absorption also pays off in prefill."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解三：潜向量是有损缓存，会掉点。",
+   "chunks": [
+    {
+     "zh": "误解三：潜向量是有损缓存，会掉点。",
+     "say": "误解三：潜向量是有损缓存，会掉点。",
+     "en": "Misconception 3: the latent is a lossy cache that hurts accuracy."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试题：MLA 为什么比 GQA 省，效果还更好？",
+   "chunks": [
+    {
+     "zh": "面试题：MLA 为什么比 GQA 省，效果还更好？",
+     "say": "面试题：MLA 为什么比 GQA 更省，效果还更好？",
+     "en": "Interview question: why does MLA save more than GQA and still do better?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试题：k_R 为什么共享，q_R 却每头一份？",
+   "chunks": [
+    {
+     "zh": "面试题：k_R 为什么共享，q_R 却每头一份？",
+     "say": "面试题：k R 为什么是共享的，q R 却每个头一份？",
+     "en": "Interview question: why is k_R shared while q_R is per head?"
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "每层每 token 只缓存 576 个数：c_KV 512 + k_R 64",
+   "chunks": [
+    {
+     "zh": "每层每 token 只缓存 576 个数：c_KV 512 + k_R 64",
+     "say": "每层每个 token 只缓存 576 个数：c KV 512 个，加上 k R 64 个。",
+     "en": "Each layer caches only 576 numbers per token: c_KV 512 + k_R 64"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "K、V 共用一个潜向量，每头由自己的上投影还原",
+   "chunks": [
+    {
+     "zh": "K、V 共用一个潜向量，每头由自己的上投影还原",
+     "say": "K 和 V 共用一个潜向量，每个头由自己的上投影还原。",
+     "en": "K and V share one latent; each head restores them via its own up-projection"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "W_UK 并进查询，W_UV 并进 W_O：精确等价",
+   "chunks": [
+    {
+     "zh": "W_UK 并进查询，W_UV 并进 W_O：精确等价",
+     "say": "W U K 并进查询，W U V 并进 W O，两者精确等价。",
+     "en": "W_UK folds into the query, W_UV into W_O: exactly equivalent"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "decode 用吸收（像 MQA），prefill 先展开（像 MHA）",
+   "chunks": [
+    {
+     "zh": "decode 用吸收（像 MQA），",
+     "say": "decode 用吸收，像 MQA；",
+     "en": "Decode uses absorption (like MQA),"
+    },
+    {
+     "zh": "prefill 先展开（像 MHA）",
+     "say": "prefill 先展开，像 MHA。",
+     "en": "prefill expands first (like MHA)"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "RoPE 的旋转随位置变，夹在中间就吸收不了",
+   "chunks": [
+    {
+     "zh": "RoPE 的旋转随位置变，夹在中间就吸收不了",
+     "say": "RoPE 的旋转随位置变化，夹在中间就吸收不了。",
+     "en": "RoPE's rotation varies with position; stuck in the middle, it can't be absorbed"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "解耦 RoPE：64 维位置 key 全头共享，缩放 1/√192",
+   "chunks": [
+    {
+     "zh": "解耦 RoPE：64 维位置 key 全头共享，缩放 1/√192",
+     "say": "解耦 RoPE：64 维的位置 key 全部头共享，缩放用根号 192 分之一。",
+     "en": "Decoupled RoPE: a 64-dim positional key shared by all heads, scale 1/√192"
+    }
+   ]
+  }
+ ]
+}

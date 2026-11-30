@@ -1,0 +1,584 @@
+1
+00:00:00,050 --> 00:00:04,444
+GRPO: group-relative advantage, clipping, and KL
+
+2
+00:00:04,464 --> 00:00:08,700
+From policy gradient to PPO to GRPO,
+
+3
+00:00:08,720 --> 00:00:12,147
+every step worked out with real numbers
+
+4
+00:00:12,983 --> 00:00:15,592
+Three answers: "7", "6", "8";
+
+5
+00:00:15,612 --> 00:00:21,340
+after softmax, the probabilities are 0.51, 0.31, 0.19
+
+6
+00:00:22,083 --> 00:00:28,330
+The objective is expected reward J = Σ π·r. r comes from a scorer,
+
+7
+00:00:28,350 --> 00:00:30,750
+so it's not differentiable w.r.t. the parameters
+
+8
+00:00:31,083 --> 00:00:36,358
+Using ∇π = π·∇log π, the gradient becomes an expectation
+
+9
+00:00:36,378 --> 00:00:41,385
+estimable by sampling; the loss is cross-entropy times reward
+
+10
+00:00:41,917 --> 00:00:46,227
+The gradient w.r.t. the logits is onehot − π.
+
+11
+00:00:46,247 --> 00:00:52,719
+Sample "7" with r = 1: "7" gets +0.49, the others are pushed down
+
+12
+00:00:53,250 --> 00:00:58,624
+Add 10 to every reward, giving 11, 10, 10: sampling the wrong "6"
+
+13
+00:00:58,644 --> 00:01:02,430
+still pushes it up hard, by +6.93
+
+14
+00:01:02,983 --> 00:01:08,206
+The expected gradient is unchanged, but single-sample variance is 65.3;
+
+15
+00:01:08,226 --> 00:01:12,487
+subtracting a baseline cuts it to 0.060
+
+16
+00:01:14,650 --> 00:01:20,502
+Baseline b = E[r] = 10.51, advantage A = r − b:
+
+17
+00:01:20,522 --> 00:01:25,367
+"6" gets A = −0.51 and is pushed down instead
+
+18
+00:01:26,917 --> 00:01:33,774
+The baseline term's expectation is b·∇Σπ = b·∇1 = 0:
+
+19
+00:01:33,794 --> 00:01:38,559
+removing it keeps the direction and only cuts noise
+
+20
+00:01:39,417 --> 00:01:45,504
+Interview: baselines keep the mean, cut variance. PPO uses a Critic,
+
+21
+00:01:45,524 --> 00:01:48,381
+GRPO uses the group mean
+
+22
+00:01:49,117 --> 00:01:52,376
+PPO adds four parts on top of policy gradient:
+
+23
+00:01:52,396 --> 00:01:57,463
+ρ and clip come in Section 4, KL in Section 5
+
+24
+00:01:57,483 --> 00:01:59,090
+③ Critic:
+
+25
+00:01:59,110 --> 00:02:03,608
+V(s_t) predicts how much reward remains from token t onward
+
+26
+00:02:04,550 --> 00:02:09,173
+Reward 1 comes only at the end. Per-token TD error:
+
+27
+00:02:09,193 --> 00:02:15,463
+δ_t = r_t + V(s_t+1) − V(s_t)
+
+28
+00:02:15,483 --> 00:02:19,194
+With λ = 0, A = δ:
+
+29
+00:02:19,214 --> 00:02:24,630
+token 3, which lifts V from 0.3 to 0.8, gets the most credit
+
+30
+00:02:24,650 --> 00:02:30,282
+With λ = 1, A = 1 − V: no reliance on the Critic, but high variance;
+
+31
+00:02:30,302 --> 00:02:35,058
+λ = 0.95 sits in between
+
+32
+00:02:36,117 --> 00:02:39,287
+The cost: four models in GPU memory at once.
+
+33
+00:02:39,307 --> 00:02:44,882
+Trained ones take 16 bytes per parameter, frozen ones 2
+
+34
+00:02:45,217 --> 00:02:51,148
+7B PPO totals 252 GB; drop the 112 GB Critic
+
+35
+00:02:51,168 --> 00:02:53,968
+and it's 140 GB
+
+36
+00:02:54,417 --> 00:02:57,048
+Interview: PPO's cost is the Critic,
+
+37
+00:02:57,068 --> 00:03:03,120
+as big as the policy, trained and warmed up, just to estimate a baseline
+
+38
+00:03:04,450 --> 00:03:09,273
+GRPO: sample G = 6 answers to the same prompt and compare them,
+
+39
+00:03:09,293 --> 00:03:11,363
+dropping the Critic entirely
+
+40
+00:03:11,383 --> 00:03:19,064
+Rule-based reward: exactly "3+4=7" scores 1. Only answer 1 scores
+
+41
+00:03:20,017 --> 00:03:25,179
+The mean 1/6 ≈ 0.167 is the baseline;
+
+42
+00:03:25,199 --> 00:03:31,877
+population std √(1/6×5/6) = 0.3727
+
+43
+00:03:32,617 --> 00:03:39,733
+Correct: A = (1 − 0.167)/0.3727 = +2.24,
+
+44
+00:03:39,753 --> 00:03:44,328
+wrong ones −0.45 each; they sum to 0
+
+45
+00:03:46,383 --> 00:03:52,403
+Dividing by std puts every group on one scale: rewards 0.1 apart
+
+46
+00:03:52,423 --> 00:03:55,253
+are amplified to ±1
+
+47
+00:03:55,517 --> 00:04:01,451
+Dr. GRPO says it inflates too-easy/too-hard prompts; just subtract the mean:
+
+48
+00:04:01,471 --> 00:04:05,177
++0.83, −0.17
+
+49
+00:04:05,417 --> 00:04:11,554
+All right or all wrong: std = 0, every A is 0, the group gives no gradient,
+
+50
+00:04:11,574 --> 00:04:13,983
+and the compute is wasted
+
+51
+00:04:14,717 --> 00:04:22,019
+At 20% accuracy, chance a group is all-identical: G=2 → 68%,
+
+52
+00:04:22,039 --> 00:04:27,970
+G=6 → 26%, G=16 → 3%
+
+53
+00:04:28,717 --> 00:04:33,599
+Interview: the group mean is the baseline, one A shared by the whole answer,
+
+54
+00:04:33,619 --> 00:04:37,474
+no Critic needed; the cost is G samples per prompt
+
+55
+00:04:38,717 --> 00:04:43,566
+Each token has a ratio ρ = π_θ/π_old:
+
+56
+00:04:43,586 --> 00:04:49,102
+"4" rises from 0.55 to 0.77, so ρ = 1.40
+
+57
+00:04:51,150 --> 00:04:57,877
+Objective min(ρA, clip(ρ)·A), with ε = 0.2.
+
+58
+00:04:57,897 --> 00:05:02,097
+Four cases by the sign of A and whether ρ rises or falls
+
+59
+00:05:02,117 --> 00:05:04,412
+Good answer, ρ = 1.40:
+
+60
+00:05:04,432 --> 00:05:09,049
+ρA = 3.14 exceeds the clipped term 2.69,
+
+61
+00:05:09,069 --> 00:05:13,597
+so min takes the constant 2.69: zero gradient
+
+62
+00:05:14,950 --> 00:05:21,353
+Good answer, ρ = 0.60: ρA = 1.34 is smaller, so it's taken,
+
+63
+00:05:21,373 --> 00:05:24,402
+gradient flows as usual and pulls it back up
+
+64
+00:05:24,650 --> 00:05:29,727
+Bad answer, ρ = 0.60: the clipped term −0.36 is smaller,
+
+65
+00:05:29,747 --> 00:05:34,161
+a constant, so zero gradient: it's been pushed down enough
+
+66
+00:05:34,417 --> 00:05:40,242
+Bad answer, ρ = 1.40: ρA = −0.63 is smaller,
+
+67
+00:05:40,262 --> 00:05:44,928
+the unclipped term is taken; gradient flows, pushing it further down
+
+68
+00:05:45,683 --> 00:05:50,347
+As curves: for A > 0, flat once ρ passes 1.2;
+
+69
+00:05:50,367 --> 00:05:57,003
+for A < 0, flat once ρ drops below 0.8; zero gradient where flat
+
+70
+00:06:01,150 --> 00:06:05,810
+min is a pessimistic lower bound: it clips only the favorable direction,
+
+71
+00:06:05,830 --> 00:06:08,793
+while the unfavorable side is still penalized
+
+72
+00:06:09,050 --> 00:06:11,828
+Misconception: clip limits the reward.
+
+73
+00:06:11,848 --> 00:06:15,957
+It actually limits how far the probability ratio moves in one step
+
+74
+00:06:16,083 --> 00:06:21,554
+With a single update, π_θ = π_old and ρ ≡ 1,
+
+75
+00:06:21,574 --> 00:06:27,497
+so clip never fires; it matters with multiple updates or stale weights
+
+76
+00:06:28,750 --> 00:06:33,949
+The KL term tethers π_θ to the frozen SFT reference model,
+
+77
+00:06:33,969 --> 00:06:37,236
+so chasing reward doesn't wreck it
+
+78
+00:06:37,583 --> 00:06:42,399
+Misconception: GRPO has no reference model. It drops the Critic;
+
+79
+00:06:42,419 --> 00:06:46,645
+the reference model stays, for computing KL
+
+80
+00:06:46,883 --> 00:06:49,489
+Let r = π_ref/π_θ:
+
+81
+00:06:49,509 --> 00:06:54,721
+KL is the expectation of −log r under π_θ; k1 uses it directly,
+
+82
+00:06:54,741 --> 00:06:56,743
+and can be negative
+
+83
+00:06:57,483 --> 00:07:01,720
+Add r − 1: under π_θ the denominator cancels,
+
+84
+00:07:01,740 --> 00:07:06,963
+leaving Σπ_ref − 1 = 0, so its expectation is 0
+
+85
+00:07:07,417 --> 00:07:12,536
+So k3 = (r − 1) − log r has the same expectation as k1,
+
+86
+00:07:12,556 --> 00:07:14,297
+and is still unbiased
+
+87
+00:07:14,317 --> 00:07:19,568
+And since log r ≤ r − 1, the tangent always lies above the curve:
+
+88
+00:07:19,588 --> 00:07:23,042
+every k3 term is ≥ 0
+
+89
+00:07:24,583 --> 00:07:27,654
+Three tokens: for the 2nd, r = 1.5,
+
+90
+00:07:27,674 --> 00:07:35,170
+k1 = −0.405 is negative, k3 = 0.095 stays positive
+
+91
+00:07:35,517 --> 00:07:41,007
+Over 20,000 samples: k1 has std 0.31 and goes negative;
+
+92
+00:07:41,027 --> 00:07:46,927
+k3 has mean 0.0506, std 0.032
+
+93
+00:07:48,183 --> 00:07:54,410
+Where KL goes: PPO-RLHF subtracts it from the reward, then runs GAE;
+
+94
+00:07:54,430 --> 00:07:58,640
+GRPO adds β·k3 straight to the loss
+
+95
+00:07:59,283 --> 00:08:02,541
+Misconception: GRPO's KL is also in the reward.
+
+96
+00:08:02,561 --> 00:08:07,094
+It's in the loss, not in the group advantage
+
+97
+00:08:07,850 --> 00:08:13,605
+Answers in a group vary in length; per-token loss can be averaged two ways
+
+98
+00:08:14,050 --> 00:08:19,951
+Example: G = 2; the short 20-token answer is right, A = +1,
+
+99
+00:08:19,971 --> 00:08:24,163
+the long 100-token answer is wrong, A = −1
+
+100
+00:08:24,183 --> 00:08:29,942
+Per-sequence mean: divide by own length; short gets 1/40 per token,
+
+101
+00:08:29,962 --> 00:08:32,663
+long only 1/200
+
+102
+00:08:32,683 --> 00:08:36,064
+Times A: each short token is pushed up 0.025,
+
+103
+00:08:36,084 --> 00:08:39,999
+each long, wrong token pushed down only 0.005
+
+104
+00:08:40,617 --> 00:08:45,581
+Write long when wrong, the penalty is diluted, outputs keep growing:
+
+105
+00:08:45,601 --> 00:08:48,187
+this is length bias
+
+106
+00:08:48,550 --> 00:08:52,172
+Per-token mean: every token gets 1/120,
+
+107
+00:08:52,192 --> 00:08:55,965
+the long wrong answer is pushed down −0.83 in total
+
+108
+00:08:57,183 --> 00:09:03,495
+Dr. GRPO also drops the std division. In interviews, name both biases:
+
+109
+00:09:03,515 --> 00:09:05,770
+length and difficulty
+
+110
+00:09:07,517 --> 00:09:08,880
+Multi-turn agent:
+
+111
+00:09:08,900 --> 00:09:15,263
+generate a tool call → tool returns a result → generate the answer
+
+112
+00:09:15,283 --> 00:09:21,307
+A 70-token completion: the 48 model-generated tokens get mask 1,
+
+113
+00:09:21,327 --> 00:09:24,640
+the 22 tool-output tokens get 0
+
+114
+00:09:24,883 --> 00:09:31,112
+Tool output isn't sampled from the policy; training on it teaches fabrication:
+
+115
+00:09:31,132 --> 00:09:35,115
+no loss and no KL on it
+
+116
+00:09:35,350 --> 00:09:41,036
+But it stays in context; every later token is conditioned on it
+
+117
+00:09:41,783 --> 00:09:45,790
+An off-by-one trap: the logits at position t
+
+118
+00:09:45,810 --> 00:09:51,195
+predict token t+1, so the mask must be shifted
+
+119
+00:09:52,650 --> 00:09:57,823
+Each of G trajectories has its own env copy. Measured: 7 of 8 correct:
+
+120
+00:09:57,843 --> 00:10:02,052
+A = +0.35 and −2.47
+
+121
+00:10:02,783 --> 00:10:05,806
+Interview: multi-turn RL needs three things:
+
+122
+00:10:05,826 --> 00:10:12,237
+mask tool output, copyable/resettable envs, per-token averaging
+
+123
+00:10:12,983 --> 00:10:18,767
+Watch these in training: reward, KL, length, entropy, valid-group ratio.
+
+124
+00:10:18,787 --> 00:10:21,913
+Here is a 300-step run
+
+125
+00:10:22,150 --> 00:10:30,203
+Reward 0.154 → 0.285 and valid groups 61% → 84% both rise;
+
+126
+00:10:30,223 --> 00:10:35,514
+KL 0.020 → 0.043, small and steady
+
+127
+00:10:36,250 --> 00:10:42,946
+10× learning rate: KL jumps to ~1, the model systematically miscopies the problem,
+
+128
+00:10:42,966 --> 00:10:47,409
+reward is almost all 0 and never recovers
+
+129
+00:10:48,250 --> 00:10:55,594
+Ever-rising length = hacking or length bias; entropy hitting 0 = collapse:
+
+130
+00:10:55,614 --> 00:10:59,654
+identical answers in a group, all A = 0
+
+131
+00:11:00,717 --> 00:11:03,755
+Asked how PPO and GRPO differ in an interview,
+
+132
+00:11:03,775 --> 00:11:06,963
+answer row by row from this table
+
+133
+00:11:06,983 --> 00:11:11,499
+The core is how advantage is estimated; GRPO drops the Critic,
+
+134
+00:11:11,519 --> 00:11:14,852
+at the cost of G samples per prompt
+
+135
+00:11:15,983 --> 00:11:17,830
+Key takeaways
+
+136
+00:11:17,850 --> 00:11:22,696
+Policy gradient = reward × ∇log π; a baseline keeps the expectation
+
+137
+00:11:22,716 --> 00:11:24,563
+and only lowers variance
+
+138
+00:11:24,583 --> 00:11:30,797
+PPO estimates advantage with Critic + GAE; four models occupy GPU memory
+
+139
+00:11:30,817 --> 00:11:34,157
+GRPO uses the group mean and std as the baseline;
+
+140
+00:11:34,177 --> 00:11:37,697
+identical rewards give no gradient
+
+141
+00:11:37,717 --> 00:11:42,087
+clip limits the probability ratio; clipped tokens get zero gradient,
+
+142
+00:11:42,107 --> 00:11:44,130
+and min takes the pessimistic value
+
+143
+00:11:44,150 --> 00:11:48,956
+k3 = r − 1 − log r is unbiased and ≥ 0;
+
+144
+00:11:48,976 --> 00:11:52,163
+GRPO puts KL in the loss
+
+145
+00:11:52,183 --> 00:11:54,994
+Per-token averaging avoids length bias;
+
+146
+00:11:55,014 --> 00:11:57,806
+multi-turn training must mask out tool output
+

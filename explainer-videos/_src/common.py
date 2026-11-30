@@ -262,3 +262,11 @@ class Explainer(Scene):
             k += 1
             lines.append(f"{k}\n{ts(s)} --> {ts(e)}\n{txt}\n")
         open(out, "w", encoding="utf-8").write("\n".join(lines))
+
+
+# ---- narrated mode (voice + bilingual captions); silent rendering is unchanged when NARR_MODE is unset
+if os.environ.get("NARR_MODE"):
+    import sys as _sys
+    _sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "narr"))
+    from narrate import install as _install
+    _install(Explainer, T, INK, CAP_Y, reading_time)

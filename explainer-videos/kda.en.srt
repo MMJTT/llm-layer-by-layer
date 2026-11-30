@@ -1,0 +1,616 @@
+1
+00:00:00,050 --> 00:00:04,135
+Linear Attention → DeltaNet → KDA
+
+2
+00:00:04,155 --> 00:00:06,296
+Replacing the KV cache with a fixed-size state S
+
+3
+00:00:06,316 --> 00:00:11,100
+that can be rewritten and can forget
+
+4
+00:00:11,950 --> 00:00:14,880
+Softmax: the denominator sums over all j,
+
+5
+00:00:14,900 --> 00:00:19,118
+tying every qₜ·kⱼ together in one normalization.
+
+6
+00:00:19,550 --> 00:00:24,201
+Training must fill the full T×T score matrix: double T,
+
+7
+00:00:24,221 --> 00:00:26,884
+and the scores grow 4×.
+
+8
+00:00:27,617 --> 00:00:32,584
+One head in fp32: 4 MB at T = 1024,
+
+9
+00:00:32,604 --> 00:00:35,897
+and 16 MB at T = 2048.
+
+10
+00:00:35,917 --> 00:00:39,075
+Common misconception: FlashAttention only saves memory;
+
+11
+00:00:39,095 --> 00:00:42,888
+compute is still O(T²d).
+
+12
+00:00:43,150 --> 00:00:46,974
+The second cost is in decoding: for each new token,
+
+13
+00:00:46,994 --> 00:00:50,276
+the K and V caches each grow by one column.
+
+14
+00:00:52,117 --> 00:00:58,621
+With d = 64 and t = 4096, each head stores 520K numbers,
+
+15
+00:00:58,641 --> 00:01:01,819
+and every step reads all of them.
+
+16
+00:01:02,050 --> 00:01:07,630
+Linear attention stores only a d×d state: 4096 numbers,
+
+17
+00:01:07,650 --> 00:01:12,199
+128× smaller, and it no longer grows.
+
+18
+00:01:12,450 --> 00:01:15,733
+Interview one-liner: softmax can't be factored apart,
+
+19
+00:01:15,753 --> 00:01:21,077
+so training is quadratic and the decode cache grows linearly.
+
+20
+00:01:22,617 --> 00:01:23,688
+Step one:
+
+21
+00:01:23,708 --> 00:01:30,998
+replace exp(q·k) with a feature-map inner product φ(q)·φ(k).
+
+22
+00:01:31,550 --> 00:01:35,148
+Fold φ into q and k, then drop the denominator;
+
+23
+00:01:35,168 --> 00:01:38,897
+modern variants use L2 normalization to keep the scale stable.
+
+24
+00:01:38,917 --> 00:01:46,530
+qₜ·kᵢ is a scalar: move it right of vᵢ, then pull out the sum.
+
+25
+00:01:47,083 --> 00:01:52,836
+Call the bracketed term Sₜ: independent of qₜ, and recursive:
+
+26
+00:01:52,856 --> 00:01:55,715
+each step adds one outer product.
+
+27
+00:01:56,450 --> 00:02:03,748
+Matrix view: computing QKᵀ first gives T×T, O(T²d);
+
+28
+00:02:03,768 --> 00:02:10,651
+computing KᵀV first is only d×d, O(Td²).
+
+29
+00:02:11,383 --> 00:02:18,874
+At T = 4096, d = 128: 2.15 billion vs. 67.11 million,
+
+30
+00:02:18,894 --> 00:02:23,267
+a gap of T/d = 32×.
+
+31
+00:02:24,017 --> 00:02:27,919
+Real numbers with d = 4: for each incoming token,
+
+32
+00:02:27,939 --> 00:02:33,018
+S adds one outer product kₜvₜᵀ.
+
+33
+00:02:37,550 --> 00:02:43,798
+Readout o = Sᵀq: first, the inner products of q with the three keys.
+
+34
+00:02:44,550 --> 00:02:52,238
+Weighting the v's by these three numbers gives exactly Sᵀq, entry by entry.
+
+35
+00:02:53,383 --> 00:02:58,275
+Misconception: it's not an approximation of softmax; weights aren't normalized,
+
+36
+00:02:58,295 --> 00:03:01,351
+like the −0.74 here.
+
+37
+00:03:01,583 --> 00:03:06,521
+Interview: linear attention is an RNN with a d×d matrix state,
+
+38
+00:03:06,541 --> 00:03:10,293
+costing O(d²) per decode step.
+
+39
+00:03:11,850 --> 00:03:19,263
+Treat S as a key→value table: query with kⱼ, read out Sᵀkⱼ.
+
+40
+00:03:19,283 --> 00:03:22,551
+Expand it: the i = j term is just vⱼ,
+
+41
+00:03:22,571 --> 00:03:26,658
+and the rest leak in, weighted by kᵢ·kⱼ.
+
+42
+00:03:26,917 --> 00:03:30,323
+Pairwise orthogonal keys mean no crosstalk,
+
+43
+00:03:30,343 --> 00:03:34,966
+but dₖ dimensions allow at most dₖ orthogonal directions.
+
+44
+00:03:35,317 --> 00:03:40,796
+Random unit keys have dot-product variance ≈ 1/dₖ; summing N−1 terms,
+
+45
+00:03:40,816 --> 00:03:44,571
+the error is about √((N−1)/dₖ).
+
+46
+00:03:45,417 --> 00:03:50,684
+Measured at dₖ = 64: error 0.46 at N = 16,
+
+47
+00:03:50,704 --> 00:03:54,482
+and 0.99 at N = 64.
+
+48
+00:03:56,817 --> 00:04:02,604
+Worse, it can't overwrite: k writes v₁, then k′ writes v′,
+
+49
+00:04:02,624 --> 00:04:05,883
+then k writes a new value v₂.
+
+50
+00:04:06,217 --> 00:04:09,702
+Querying with k returns [1, 1, 0, 0],
+
+51
+00:04:09,722 --> 00:04:12,690
+a mix of v₁ + v₂.
+
+52
+00:04:12,950 --> 00:04:17,892
+Interview: capacity is set by dₖ×dᵥ; pure accumulation has crosstalk
+
+53
+00:04:17,912 --> 00:04:20,088
+and can't overwrite.
+
+54
+00:04:21,650 --> 00:04:26,050
+DeltaNet's fix: before writing, read the old value with k,
+
+55
+00:04:26,070 --> 00:04:28,397
+and write only the difference.
+
+56
+00:04:28,417 --> 00:04:32,043
+Same example, before the third write:
+
+57
+00:04:32,063 --> 00:04:37,501
+read the old value with k: v₁ = [1, 0, 0, 0].
+
+58
+00:04:38,150 --> 00:04:43,269
+Error e = v₂ − v_old = [−1, 1, 0, 0];
+
+59
+00:04:43,289 --> 00:04:47,938
+written back along k, row 1 gets replaced.
+
+60
+00:04:48,583 --> 00:04:54,260
+Query with k: only v₂ remains; query with k′: v′ is untouched.
+
+61
+00:04:55,217 --> 00:04:59,765
+Why write it this way? Treat S as linear-regression weights,
+
+62
+00:04:59,785 --> 00:05:05,630
+with loss L = ½‖Sᵀk − v‖².
+
+63
+00:05:05,650 --> 00:05:14,130
+Gradient w.r.t. S: ∇L = k(Sᵀk − v)ᵀ, an outer product.
+
+64
+00:05:14,150 --> 00:05:18,868
+Take one SGD step with learning rate β, flip the sign in,
+
+65
+00:05:18,888 --> 00:05:22,770
+and you get exactly S + β·k·eᵀ.
+
+66
+00:05:23,317 --> 00:05:29,103
+Expanding: (I − β·kkᵀ) first erases the old value along k,
+
+67
+00:05:29,123 --> 00:05:32,491
+then β·kvᵀ is written in.
+
+68
+00:05:32,750 --> 00:05:38,256
+Compare: linear attention's loss is −⟨Sᵀk, v⟩,
+
+69
+00:05:38,276 --> 00:05:42,474
+whose gradient ignores S, so it only accumulates.
+
+70
+00:05:43,217 --> 00:05:45,789
+Why L2-normalize k?
+
+71
+00:05:45,809 --> 00:05:52,530
+I − β·kkᵀ has eigenvalues 1 and 1 − β‖k‖².
+
+72
+00:05:52,550 --> 00:05:58,604
+With ‖k‖ = 1 and β = 0.7 it's 0.3, stable;
+
+73
+00:05:58,624 --> 00:06:04,129
+with ‖k‖ = 2 it's −1.8, and the recurrence blows up.
+
+74
+00:06:04,983 --> 00:06:08,731
+Delta adds no capacity, but changes how it's allocated:
+
+75
+00:06:08,751 --> 00:06:16,797
+at N = 128, the latest 8 have error 0.32, the earliest 8 have 1.33.
+
+76
+00:06:16,817 --> 00:06:23,080
+Recall task: linear attention 48%, DeltaNet 100%,
+
+77
+00:06:23,100 --> 00:06:26,330
+still 100% at double the length.
+
+78
+00:06:26,350 --> 00:06:29,463
+Interview: the delta rule is one step of online SGD
+
+79
+00:06:29,483 --> 00:06:35,189
+on the loss ½‖Sᵀk − v‖².
+
+80
+00:06:36,750 --> 00:06:39,515
+Misconception: the delta rule is not a forget gate;
+
+81
+00:06:39,535 --> 00:06:44,030
+after a topic switch, nothing erases the old directions.
+
+82
+00:06:44,283 --> 00:06:50,163
+Mamba2-style decay: each step first scales all of S by a scalar α.
+
+83
+00:06:50,183 --> 00:06:56,084
+GDN uses both: scale everything by α, then do the delta update;
+
+84
+00:06:56,104 --> 00:07:01,347
+α → 0 clears the state, α → 1 recovers DeltaNet.
+
+85
+00:07:02,183 --> 00:07:06,188
+A 4-dim example: α = 0.6,
+
+86
+00:07:06,208 --> 00:07:10,170
+all 16 cells fade by the same ratio.
+
+87
+00:07:12,017 --> 00:07:18,360
+Context-switch experiment: dₖ = 64; write 32 pairs from A,
+
+88
+00:07:18,380 --> 00:07:21,388
+then 32 pairs from B.
+
+89
+00:07:22,250 --> 00:07:24,569
+DeltaNet: reading with A's keys,
+
+90
+00:07:24,589 --> 00:07:29,988
+cosine with A's old values is still 0.49: the old topic leaks.
+
+91
+00:07:30,083 --> 00:07:35,806
+GDN sets α = 0 at the boundary: cosine drops to −0.02;
+
+92
+00:07:35,826 --> 00:07:38,930
+B's own error stays about the same.
+
+93
+00:07:39,283 --> 00:07:41,958
+Interview: the gate handles fast clearing,
+
+94
+00:07:41,978 --> 00:07:46,975
+the delta rule handles precise rewriting; they split the work.
+
+95
+00:07:48,517 --> 00:07:54,751
+GDN has a single α per head: all of S must fade together.
+
+96
+00:07:55,483 --> 00:08:04,856
+KDA makes α a vector: Diag(α)·S, row i scaled by α[i].
+
+97
+00:08:05,817 --> 00:08:11,694
+α = [0.95, 0.40, 0.80, 0.15]:
+
+98
+00:08:11,714 --> 00:08:16,721
+row 1 barely changes, row 4 vanishes quickly.
+
+99
+00:08:17,483 --> 00:08:21,688
+Constructed example: channels 0–3 hold long-term facts,
+
+100
+00:08:21,708 --> 00:08:27,729
+4–7 hold stale context, followed by 40 decay-only steps.
+
+101
+00:08:28,383 --> 00:08:31,164
+GDN with α = 0.9:
+
+102
+00:08:31,184 --> 00:08:37,370
+after 40 steps, facts and stale context both fall to 0.015: a forced trade-off.
+
+103
+00:08:37,617 --> 00:08:42,714
+KDA: fact channels with α = 1 keep 1.000;
+
+104
+00:08:42,734 --> 00:08:48,284
+stale channels with α = 0.85 fall to 0.002.
+
+105
+00:08:49,017 --> 00:08:51,521
+Trained models behave the same way:
+
+106
+00:08:51,541 --> 00:08:58,339
+KDA splits each head into long-memory and short-lived channels; GDN keeps it all.
+
+107
+00:08:59,083 --> 00:09:07,360
+One full KDA step: decay → read old value → erase and write → readout.
+
+108
+00:09:08,017 --> 00:09:12,464
+① Decay: multiply row i by α[i],
+
+109
+00:09:12,484 --> 00:09:19,225
+with α = [0.90, 0.50, 0.97, 0.30].
+
+110
+00:09:19,983 --> 00:09:23,482
+② On the decayed S, read the old value with k,
+
+111
+00:09:23,502 --> 00:09:26,739
+and compute the error e = v − v_old.
+
+112
+00:09:27,783 --> 00:09:34,419
+③ Write β·k·eᵀ with β = 0.7: reading with k again,
+
+113
+00:09:34,439 --> 00:09:37,980
+closes exactly 70% of the error.
+
+114
+00:09:38,417 --> 00:09:45,722
+④ Read out with q: o = Sₜᵀq, and the step is done.
+
+115
+00:09:46,883 --> 00:09:52,299
+Interview: KDA replaces GDN's scalar gate with a per-channel gate;
+
+116
+00:09:52,319 --> 00:09:57,126
+with all α equal, it reduces to GDN.
+
+117
+00:09:58,483 --> 00:10:03,043
+The training bottleneck: token-by-token recurrence takes T serial steps,
+
+118
+00:10:03,063 --> 00:10:08,423
+starving the GPU; the parallel form brings back T×T.
+
+119
+00:10:09,283 --> 00:10:15,685
+Chunking: split into blocks of length C, passing only a state S between them.
+
+120
+00:10:16,117 --> 00:10:20,585
+Within a chunk: the S at its start gives the inter-chunk part,
+
+121
+00:10:20,605 --> 00:10:24,719
+and a C×C matmul computes the intra-chunk part.
+
+122
+00:10:25,950 --> 00:10:28,791
+Delta makes tokens within a chunk interdependent:
+
+123
+00:10:28,811 --> 00:10:34,421
+solve one unit lower-triangular system to get the whole chunk at once.
+
+124
+00:10:34,683 --> 00:10:43,464
+With T = 2048, C = 64, d = 128: only 32 serial steps,
+
+125
+00:10:43,484 --> 00:10:49,266
+about 50M operations, roughly 11× fewer than T²d.
+
+126
+00:10:50,217 --> 00:10:53,415
+KDA's transition matrix is diagonal plus low-rank,
+
+127
+00:10:53,435 --> 00:10:59,281
+with both vectors tied to k, about 2× faster than general DPLR.
+
+128
+00:11:00,217 --> 00:11:06,930
+Interview: parallel matmuls within chunks, pass S between; T/C serial steps,
+
+129
+00:11:06,950 --> 00:11:09,451
+with C typically 64.
+
+130
+00:11:10,983 --> 00:11:15,812
+Pure linear isn't enough: a fixed-size state has limited capacity,
+
+131
+00:11:15,832 --> 00:11:19,030
+and exact retrieval still needs full attention.
+
+132
+00:11:19,050 --> 00:11:21,753
+Kimi Linear has 27 layers:
+
+133
+00:11:21,773 --> 00:11:29,663
+layers 4, 8, …, 24 and 27 are MLA; the other 20 are KDA.
+
+134
+00:11:29,683 --> 00:11:34,516
+20:7 is close to 3:1; the MLA layers use no positional encoding,
+
+135
+00:11:34,536 --> 00:11:38,017
+leaving token order to KDA.
+
+136
+00:11:38,750 --> 00:11:44,202
+Cache math: MLA stores 576 numbers per token per layer;
+
+137
+00:11:44,222 --> 00:11:51,061
+KDA uses a fixed ~560K per layer, equal to about 974 tokens.
+
+138
+00:11:51,917 --> 00:11:59,577
+At short context the fixed state isn't small: 4K saves only 56%; at 1M,
+
+139
+00:11:59,597 --> 00:12:03,734
+30.4 GiB drops to 7.9 GiB.
+
+140
+00:12:04,883 --> 00:12:10,787
+The longer it gets, the closer to 1 − 7/27 = 74.1%,
+
+141
+00:12:10,807 --> 00:12:14,864
+which is where the "~75% cache savings" figure comes from.
+
+142
+00:12:15,617 --> 00:12:19,952
+Two misconceptions: 7 full-attention layers remain;
+
+143
+00:12:19,972 --> 00:12:25,050
+and KDA layers have more parameters; the savings are in cache.
+
+144
+00:12:25,783 --> 00:12:30,818
+The 6× throughput comes mostly from a smaller cache and bigger batches;
+
+145
+00:12:30,838 --> 00:12:35,112
+a single request at 1M context is about 2.3× faster.
+
+146
+00:12:35,850 --> 00:12:41,259
+Interview: a ~3:1 layer-wise mix; KDA handles order and compressed memory,
+
+147
+00:12:41,279 --> 00:12:44,194
+MLA handles exact retrieval.
+
+148
+00:12:45,550 --> 00:12:47,397
+Key takeaways
+
+149
+00:12:47,417 --> 00:12:54,130
+Softmax can't be factored: O(T²d) training, cache grows with length
+
+150
+00:12:54,150 --> 00:13:02,230
+Reassociate: S = Σ kᵢvᵢᵀ, so linear attention is an RNN
+
+151
+00:13:02,250 --> 00:13:05,897
+Pure accumulation: crosstalk and no overwriting
+
+152
+00:13:05,917 --> 00:13:10,697
+Delta rule: read the old value, write the error, one SGD step
+
+153
+00:13:10,717 --> 00:13:14,630
+KDA: per-channel forgetting with Diag(α)
+
+154
+00:13:14,650 --> 00:13:19,222
+Chunked parallel training; ~3:1 hybrid with MLA
+

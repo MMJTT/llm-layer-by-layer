@@ -1,0 +1,1606 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "Omni 模型怎么看懂视频（上）｜画面和声音怎么变成 token",
+   "chunks": [
+    {
+     "zh": "Omni 模型怎么看懂视频（上）",
+     "say": "Omni 模型怎么看懂视频，上集：",
+     "en": "How Omni models understand video (Part 1)"
+    },
+    {
+     "zh": "画面和声音怎么变成 token",
+     "say": "画面和声音怎么变成 token。",
+     "en": "How frames and sound become tokens"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一段视频，在电脑里其实是两样东西：一串画面，加一条声音。",
+   "chunks": [
+    {
+     "zh": "一段视频，在电脑里其实是两样东西：一串画面，",
+     "say": "一段视频，在电脑里其实是两样东西：一串画面，",
+     "en": "To a computer, a video is really two things: a sequence of frames,"
+    },
+    {
+     "zh": "加一条声音。",
+     "say": "再加一条声音。",
+     "en": "plus an audio track."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "画面是一张张静止的图片，每一张叫一「帧」。",
+   "chunks": [
+    {
+     "zh": "画面是一张张静止的图片，每一张叫一「帧」。",
+     "say": "画面是一张张静止的图片，每一张叫一「帧」。",
+     "en": "The visuals are still images; each one is called a frame."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每秒放多少帧叫帧率（fps）。30 fps 就是 1 秒 30 帧。",
+   "chunks": [
+    {
+     "zh": "每秒放多少帧叫帧率（fps）。",
+     "say": "每秒放多少帧，叫帧率，也就是 fps。",
+     "en": "Frames shown per second is the frame rate (fps)."
+    },
+    {
+     "zh": "30 fps 就是 1 秒 30 帧。",
+     "say": "30 fps 就是 1 秒 30 帧。",
+     "en": "30 fps means 30 frames per second."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每一帧是一张由小方格拼成的网格，每个小方格叫一个「像素」。",
+   "chunks": [
+    {
+     "zh": "每一帧是一张由小方格拼成的网格，",
+     "say": "每一帧是一张由小方格拼成的网格，",
+     "en": "Each frame is a grid made of tiny squares;"
+    },
+    {
+     "zh": "每个小方格叫一个「像素」。",
+     "say": "每个小方格叫一个「像素」。",
+     "en": "each square is called a pixel."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一个像素的颜色用 3 个数表示：红、绿、蓝各有多亮，0 到 255。",
+   "chunks": [
+    {
+     "zh": "一个像素的颜色用 3 个数表示：红、绿、蓝各有多亮，",
+     "say": "一个像素的颜色用 3 个数表示：红、绿、蓝各有多亮，",
+     "en": "A pixel's color is 3 numbers: how bright red, green and blue are,"
+    },
+    {
+     "zh": "0 到 255。",
+     "say": "从 0 到 255。",
+     "en": "each from 0 to 255."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以这张 4 × 3 的小图：12 个像素 × 3 = 36 个数。",
+   "chunks": [
+    {
+     "zh": "所以这张 4 × 3 的小图：",
+     "say": "所以这张 4 乘 3 的小图：",
+     "en": "So this tiny 4 × 3 image:"
+    },
+    {
+     "zh": "12 个像素 × 3 = 36 个数。",
+     "say": "12 个像素乘以 3，等于 36 个数。",
+     "en": "12 pixels × 3 = 36 numbers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "宽 × 高叫分辨率。720p 一帧 1280 × 720 × 3 ≈ 276 万个数。",
+   "chunks": [
+    {
+     "zh": "宽 × 高叫分辨率。",
+     "say": "宽乘以高，叫分辨率。",
+     "en": "Width × height is the resolution."
+    },
+    {
+     "zh": "720p 一帧 1280 × 720 × 3 ≈ 276 万个数。",
+     "say": "720 P 一帧是 1280 乘 720 乘 3，约等于 276 万个数。",
+     "en": "One 720p frame: 1280 × 720 × 3 ≈ 2.76 million numbers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "1 分钟 30 fps 就有 1800 帧，一共约 49.8 亿个数。",
+   "chunks": [
+    {
+     "zh": "1 分钟 30 fps 就有 1800 帧，",
+     "say": "1 分钟、30 fps，就有 1800 帧，",
+     "en": "One minute at 30 fps is 1800 frames,"
+    },
+    {
+     "zh": "一共约 49.8 亿个数。",
+     "say": "一共约四十九点八亿个数。",
+     "en": "about 4.98 billion numbers in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：文件小，输入就小。",
+   "chunks": [
+    {
+     "zh": "常见误解：文件小，输入就小。",
+     "say": "常见误解：文件小，输入就小。",
+     "en": "Common misconception: small file means small input."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一节的小结。",
+   "chunks": [
+    {
+     "zh": "这一节的小结。",
+     "say": "这一节的小结。",
+     "en": "Section summary."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "大模型读的单位叫 token。比如一句话，会先被切成几个小片段。",
+   "chunks": [
+    {
+     "zh": "大模型读的单位叫 token。比如一句话，",
+     "say": "大模型读的单位叫 token。比如一句话，",
+     "en": "The unit an LLM reads is the token. A sentence, for example,"
+    },
+    {
+     "zh": "会先被切成几个小片段。",
+     "say": "会先被切成几个小片段。",
+     "en": "is first split into a few small pieces."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个 token 会变成一个向量：一串有顺序的数。数的个数叫维度。",
+   "chunks": [
+    {
+     "zh": "每个 token 会变成一个向量：一串有顺序的数。",
+     "say": "每个 token 会变成一个向量：一串有顺序的数。",
+     "en": "Each token becomes a vector: an ordered list of numbers."
+    },
+    {
+     "zh": "数的个数叫维度。",
+     "say": "数的个数叫维度。",
+     "en": "The count of numbers is the dimension."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "在 Qwen2.5-Omni 的语言模型里，每个 token 是 3584 维。",
+   "chunks": [
+    {
+     "zh": "在 Qwen2.5-Omni 的语言模型里，",
+     "say": "在 Qwen 二点五 Omni 的语言模型里，",
+     "en": "In Qwen2.5-Omni's language model,"
+    },
+    {
+     "zh": "每个 token 是 3584 维。",
+     "say": "每个 token 是 3584 维。",
+     "en": "each token is 3584-dimensional."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "模型一次最多能读多少个 token，叫上下文窗口，这里是 32768。",
+   "chunks": [
+    {
+     "zh": "模型一次最多能读多少个 token，叫上下文窗口，",
+     "say": "模型一次最多能读多少个 token，叫上下文窗口，",
+     "en": "The max number of tokens the model reads at once is the context window,"
+    },
+    {
+     "zh": "这里是 32768。",
+     "say": "这里是 32768。",
+     "en": "which here is 32768."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "token 越多越贵：注意力要让每两个 token 都比一次，4 个就是 16 对。",
+   "chunks": [
+    {
+     "zh": "token 越多越贵：",
+     "say": "token 越多越贵：",
+     "en": "More tokens cost more:"
+    },
+    {
+     "zh": "注意力要让每两个 token 都比一次，",
+     "say": "注意力要让每两个 token 都比一次，",
+     "en": "attention compares every pair of tokens,"
+    },
+    {
+     "zh": "4 个就是 16 对。",
+     "say": "4 个就是 16 对。",
+     "en": "so 4 tokens means 16 pairs."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "翻倍到 8 个，就要 64 对，计算量涨 4 倍。",
+   "chunks": [
+    {
+     "zh": "翻倍到 8 个，就要 64 对，计算量涨 4 倍。",
+     "say": "翻倍到 8 个，就要 64 对，计算量涨 4 倍。",
+     "en": "Double to 8 and it's 64 pairs: 4× the compute."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先借一个后面会讲的结论：一个视觉 token 管 28 × 28 像素、连续 2 帧。",
+   "chunks": [
+    {
+     "zh": "先借一个后面会讲的结论：",
+     "say": "先借一个后面会讲的结论：",
+     "en": "Borrowing a result we'll explain later:"
+    },
+    {
+     "zh": "一个视觉 token 管 28 × 28 像素、连续 2 帧。",
+     "say": "一个视觉 token 管 28 乘 28 像素、连续 2 帧。",
+     "en": "one visual token covers 28 × 28 pixels over 2 consecutive frames."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小例子：56 × 56 的画面，横竖各能分 2 块，每 2 帧得 2 × 2 = 4 个 token。",
+   "chunks": [
+    {
+     "zh": "小例子：56 × 56 的画面，横竖各能分 2 块，",
+     "say": "小例子：56 乘 56 的画面，横竖各能分 2 块，",
+     "en": "Toy example: a 56 × 56 frame splits into 2 blocks each way,"
+    },
+    {
+     "zh": "每 2 帧得 2 × 2 = 4 个 token。",
+     "say": "每 2 帧得到 2 乘 2，等于 4 个 token。",
+     "en": "so every 2 frames give 2 × 2 = 4 tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "720p 先凑成 28 的倍数：728 × 1288。每 2 帧就是 46 × 26 = 1196 个 token。",
+   "chunks": [
+    {
+     "zh": "720p 先凑成 28 的倍数：728 × 1288。",
+     "say": "720 P 先凑成 28 的倍数：728 乘 1288。",
+     "en": "720p is first rounded to multiples of 28: 728 × 1288."
+    },
+    {
+     "zh": "每 2 帧就是 46 × 26 = 1196 个 token。",
+     "say": "每 2 帧就是 46 乘 26，等于 1196 个 token。",
+     "en": "Every 2 frames: 46 × 26 = 1196 tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "1800 帧是 900 组：约 108 万个 token，是上下文的约 33 倍。",
+   "chunks": [
+    {
+     "zh": "1800 帧是 900 组：约 108 万个 token，",
+     "say": "1800 帧是 900 组：约 108 万个 token，",
+     "en": "1800 frames is 900 groups: about 1.08 million tokens,"
+    },
+    {
+     "zh": "是上下文的约 33 倍。",
+     "say": "是上下文的约 33 倍。",
+     "en": "roughly 33× the context window."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以必须先砍：砍时间，少留几帧；砍空间，把画面缩小。",
+   "chunks": [
+    {
+     "zh": "所以必须先砍：砍时间，少留几帧；砍空间，",
+     "say": "所以必须先砍：砍时间，少留几帧；砍空间，",
+     "en": "So we must cut first: cut time by keeping fewer frames; cut space"
+    },
+    {
+     "zh": "把画面缩小。",
+     "say": "把画面缩小。",
+     "en": "by shrinking the frames."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一节的小结。",
+   "chunks": [
+    {
+     "zh": "这一节的小结。",
+     "say": "这一节的小结。",
+     "en": "Section summary."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试先把这笔账算清楚。",
+   "chunks": [
+    {
+     "zh": "面试先把这笔账算清楚。",
+     "say": "面试时，先把这笔账算清楚。",
+     "en": "In an interview, get these numbers straight first."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第一刀砍时间。原视频每秒 30 帧，相邻帧几乎一样，没必要全留。",
+   "chunks": [
+    {
+     "zh": "第一刀砍时间。原视频每秒 30 帧，相邻帧几乎一样，",
+     "say": "第一刀砍时间。原视频每秒 30 帧，相邻帧几乎一样，",
+     "en": "First cut: time. The source is 30 fps and adjacent frames look almost the same,"
+    },
+    {
+     "zh": "没必要全留。",
+     "say": "没必要全留。",
+     "en": "so there's no need to keep them all."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "抽帧：每秒只留 2 帧，叫 2 fps；也就是每 15 帧留 1 帧。",
+   "chunks": [
+    {
+     "zh": "抽帧：每秒只留 2 帧，叫 2 fps；",
+     "say": "抽帧：每秒只留 2 帧，叫 2 fps；",
+     "en": "Frame sampling: keep only 2 frames per second, i.e. 2 fps;"
+    },
+    {
+     "zh": "也就是每 15 帧留 1 帧。",
+     "say": "也就是每 15 帧留 1 帧。",
+     "en": "that is, keep 1 frame out of every 15."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "1 分钟 1800 帧只剩 120 帧，留下的帧之间隔 0.5 秒。",
+   "chunks": [
+    {
+     "zh": "1 分钟 1800 帧只剩 120 帧，",
+     "say": "1 分钟的 1800 帧只剩 120 帧，",
+     "en": "One minute's 1800 frames shrink to 120,"
+    },
+    {
+     "zh": "留下的帧之间隔 0.5 秒。",
+     "say": "留下的帧之间隔零点五秒。",
+     "en": "with 0.5 s between kept frames."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "另一种做法：不管视频多长，都均匀抽 32 帧。",
+   "chunks": [
+    {
+     "zh": "另一种做法：不管视频多长，都均匀抽 32 帧。",
+     "say": "另一种做法：不管视频多长，都均匀抽 32 帧。",
+     "en": "Another approach: sample 32 frames uniformly, whatever the length."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "1 分钟时 1.875 秒一帧；10 分钟就变成 18.75 秒才一帧。",
+   "chunks": [
+    {
+     "zh": "1 分钟时 1.875 秒一帧；",
+     "say": "1 分钟时，一点八七五秒一帧；",
+     "en": "For 1 minute, that's one frame every 1.875 s;"
+    },
+    {
+     "zh": "10 分钟就变成 18.75 秒才一帧。",
+     "say": "10 分钟就变成十八点七五秒才一帧。",
+     "en": "for 10 minutes, only one frame every 18.75 s."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "假如有个动作只持续 0.3 秒，它可能正好落在两次采样之间，完全没被看到。",
+   "chunks": [
+    {
+     "zh": "假如有个动作只持续 0.3 秒，",
+     "say": "假如有个动作只持续零点三秒，",
+     "en": "Suppose an action lasts only 0.3 s;"
+    },
+    {
+     "zh": "它可能正好落在两次采样之间，完全没被看到。",
+     "say": "它可能正好落在两次采样之间，完全没被看到。",
+     "en": "it may fall right between two samples and never be seen."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "抓到它的机会 = 0.3 ÷ 采样间隔。间隔 0.5 秒时，是 60%。",
+   "chunks": [
+    {
+     "zh": "抓到它的机会 = 0.3 ÷ 采样间隔。间隔 0.5 秒时，",
+     "say": "抓到它的机会，等于零点三除以采样间隔。间隔零点五秒时，",
+     "en": "Chance of catching it = 0.3 ÷ sampling interval. At a 0.5 s interval,"
+    },
+    {
+     "zh": "是 60%。",
+     "say": "是百分之六十。",
+     "en": "it's 60%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "间隔 1.875 秒只有 16%；间隔 18.75 秒，只剩 1.6%。",
+   "chunks": [
+    {
+     "zh": "间隔 1.875 秒只有 16%；间隔 18.75 秒，",
+     "say": "间隔一点八七五秒，只有百分之十六；间隔十八点七五秒，",
+     "en": "At 1.875 s it's only 16%; at 18.75 s,"
+    },
+    {
+     "zh": "只剩 1.6%。",
+     "say": "只剩百分之一点六。",
+     "en": "just 1.6%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两种做法各有代价：固定 fps 看得细但 token 会涨；固定帧数省 token 但会漏。",
+   "chunks": [
+    {
+     "zh": "两种做法各有代价：固定 fps 看得细但 token 会涨；",
+     "say": "两种做法各有代价：固定 fps 看得细，但 token 会涨；",
+     "en": "Both have costs: fixed fps sees detail but tokens grow;"
+    },
+    {
+     "zh": "固定帧数省 token 但会漏。",
+     "say": "固定帧数省 token，但会漏。",
+     "en": "fixed frame count saves tokens but misses things."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：模型在连续地看。",
+   "chunks": [
+    {
+     "zh": "常见误解：模型在连续地看。",
+     "say": "常见误解：模型在连续地看。",
+     "en": "Common misconception: the model watches continuously."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一节的小结。",
+   "chunks": [
+    {
+     "zh": "这一节的小结。",
+     "say": "这一节的小结。",
+     "en": "Section summary."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二刀砍空间：每帧缩到 448 × 252，仍是 16:9，面积小约 8.3 倍。",
+   "chunks": [
+    {
+     "zh": "第二刀砍空间：每帧缩到 448 × 252，仍是 16:9，",
+     "say": "第二刀砍空间：每帧缩到 448 乘 252，仍是十六比九，",
+     "en": "Second cut: space. Each frame is resized to 448 × 252, still 16:9,"
+    },
+    {
+     "zh": "面积小约 8.3 倍。",
+     "say": "面积小约八点三倍。",
+     "en": "about 8.3× smaller in area."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "要把图变成 token，第一步是切成小方块，每一块叫一个 patch。",
+   "chunks": [
+    {
+     "zh": "要把图变成 token，第一步是切成小方块，",
+     "say": "要把图变成 token，第一步是切成小方块，",
+     "en": "To turn an image into tokens, first cut it into small squares;"
+    },
+    {
+     "zh": "每一块叫一个 patch。",
+     "say": "每一块叫一个 patch。",
+     "en": "each square is called a patch."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小例子：28 × 28 的图按 14 × 14 切，横竖各 2 块，一共 4 个 patch。",
+   "chunks": [
+    {
+     "zh": "小例子：28 × 28 的图按 14 × 14 切，",
+     "say": "小例子：28 乘 28 的图，按 14 乘 14 切，",
+     "en": "Toy example: cut a 28 × 28 image into 14 × 14 pieces,"
+    },
+    {
+     "zh": "横竖各 2 块，一共 4 个 patch。",
+     "say": "横竖各 2 块，一共 4 个 patch。",
+     "en": "2 each way, 4 patches in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个 patch：14 × 14 = 196 个像素，每个像素 3 个数，共 588 个数。",
+   "chunks": [
+    {
+     "zh": "每个 patch：14 × 14 = 196 个像素，",
+     "say": "每个 patch：14 乘 14，等于 196 个像素，",
+     "en": "Each patch: 14 × 14 = 196 pixels,"
+    },
+    {
+     "zh": "每个像素 3 个数，共 588 个数。",
+     "say": "每个像素 3 个数，共 588 个数。",
+     "en": "3 numbers per pixel, 588 numbers in all."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真实大小：448 ÷ 14 = 32，252 ÷ 14 = 18，每帧 32 × 18 = 576 个 patch。",
+   "chunks": [
+    {
+     "zh": "真实大小：448 ÷ 14 = 32，252 ÷ 14 = 18，",
+     "say": "真实大小：448 除以 14 等于 32，252 除以 14 等于 18，",
+     "en": "Real size: 448 ÷ 14 = 32, 252 ÷ 14 = 18,"
+    },
+    {
+     "zh": "每帧 32 × 18 = 576 个 patch。",
+     "say": "每帧 32 乘 18，等于 576 个 patch。",
+     "en": "so each frame has 32 × 18 = 576 patches."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么边长要是 28 的倍数？14 是 patch 边长，再 × 2 是留给后面的 2×2 合并。",
+   "chunks": [
+    {
+     "zh": "为什么边长要是 28 的倍数？14 是 patch 边长，",
+     "say": "为什么边长要是 28 的倍数？14 是 patch 边长，",
+     "en": "Why must sides be multiples of 28? 14 is the patch size,"
+    },
+    {
+     "zh": "再 × 2 是留给后面的 2×2 合并。",
+     "say": "再乘 2，是留给后面的 2 乘 2 合并。",
+     "en": "and the extra × 2 leaves room for the later 2×2 merge."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen 的视觉编码器还把相邻两帧叠在一起切：一块是 2 × 588 = 1176 个数。",
+   "chunks": [
+    {
+     "zh": "Qwen 的视觉编码器还把相邻两帧叠在一起切：",
+     "say": "Qwen 的视觉编码器，还把相邻两帧叠在一起切：",
+     "en": "Qwen's vision encoder also stacks two adjacent frames before cutting:"
+    },
+    {
+     "zh": "一块是 2 × 588 = 1176 个数。",
+     "say": "一块是 2 乘 588，等于 1176 个数。",
+     "en": "one block is 2 × 588 = 1176 numbers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么叠两帧？相邻帧差不多，叠起来 token 直接减半。单张图就复制成两帧。",
+   "chunks": [
+    {
+     "zh": "为什么叠两帧？相邻帧差不多，",
+     "say": "为什么叠两帧？相邻帧差不多，",
+     "en": "Why stack two frames? Adjacent frames are nearly the same,"
+    },
+    {
+     "zh": "叠起来 token 直接减半。单张图就复制成两帧。",
+     "say": "叠起来 token 直接减半。单张图就复制成两帧。",
+     "en": "so stacking halves the tokens. A single image is duplicated into two frames."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "120 帧 → 60 组 × 576 = 34560 个 3D patch，排成 [34560, 1176] 的表。",
+   "chunks": [
+    {
+     "zh": "120 帧 → 60 组 × 576 = 34560 个 3D patch，",
+     "say": "120 帧变成 60 组，乘以 576，等于 34560 个 3D patch，",
+     "en": "120 frames → 60 groups × 576 = 34560 3D patches,"
+    },
+    {
+     "zh": "排成 [34560, 1176] 的表。",
+     "say": "排成 34560 乘 1176 的表。",
+     "en": "arranged as a [34560, 1176] table."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一节的小结。",
+   "chunks": [
+    {
+     "zh": "这一节的小结。",
+     "say": "这一节的小结。",
+     "en": "Section summary."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个 3D patch 还只是一串像素值。用一个线性层，把它变成模型用的向量。",
+   "chunks": [
+    {
+     "zh": "每个 3D patch 还只是一串像素值。用一个线性层，",
+     "say": "每个 3D patch 还只是一串像素值。用一个线性层，",
+     "en": "Each 3D patch is still just pixel values. A linear layer"
+    },
+    {
+     "zh": "把它变成模型用的向量。",
+     "say": "把它变成模型用的向量。",
+     "en": "turns it into a vector the model uses."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "线性层就是：输入向量乘一个权重矩阵。矩阵里的数，是训练时学出来的。",
+   "chunks": [
+    {
+     "zh": "线性层就是：输入向量乘一个权重矩阵。矩阵里的数，",
+     "say": "线性层就是：输入向量乘一个权重矩阵。矩阵里的数，",
+     "en": "A linear layer multiplies the input vector by a weight matrix, whose entries"
+    },
+    {
+     "zh": "是训练时学出来的。",
+     "say": "是训练时学出来的。",
+     "en": "are learned during training."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小例子：输入 [1, 2, 3]，乘一个 3 × 2 的矩阵，得到 2 个数。",
+   "chunks": [
+    {
+     "zh": "小例子：输入 [1, 2, 3]，乘一个 3 × 2 的矩阵，",
+     "say": "小例子：输入 1、2、3，乘一个 3 乘 2 的矩阵，",
+     "en": "Toy example: input [1, 2, 3] times a 3 × 2 matrix"
+    },
+    {
+     "zh": "得到 2 个数。",
+     "say": "得到 2 个数。",
+     "en": "gives 2 numbers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 1 个输出用矩阵第 1 列：1×1 + 2×0 + 3×1 = 4。",
+   "chunks": [
+    {
+     "zh": "第 1 个输出用矩阵第 1 列：",
+     "say": "第 1 个输出，用矩阵第 1 列：",
+     "en": "The 1st output uses column 1:"
+    },
+    {
+     "zh": "1×1 + 2×0 + 3×1 = 4。",
+     "say": "1 乘 1，加 2 乘 0，加 3 乘 1，等于 4。",
+     "en": "1×1 + 2×0 + 3×1 = 4."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 2 个输出用第 2 列：1×0 + 2×1 + 3×(−1) = −1。结果是 [4, −1]。",
+   "chunks": [
+    {
+     "zh": "第 2 个输出用第 2 列：",
+     "say": "第 2 个输出，用第 2 列：",
+     "en": "The 2nd output uses column 2:"
+    },
+    {
+     "zh": "1×0 + 2×1 + 3×(−1) = −1。结果是 [4, −1]。",
+     "say": "1 乘 0，加 2 乘 1，加 3 乘负 1，等于负 1。结果是 4 和负 1。",
+     "en": "1×0 + 2×1 + 3×(−1) = −1. The result is [4, −1]."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真实大小：1176 个数进，1280 个数出，矩阵有约 151 万个数。",
+   "chunks": [
+    {
+     "zh": "真实大小：1176 个数进，1280 个数出，",
+     "say": "真实大小：1176 个数进，1280 个数出，",
+     "en": "Real size: 1176 numbers in, 1280 out,"
+    },
+    {
+     "zh": "矩阵有约 151 万个数。",
+     "say": "矩阵有约 151 万个数。",
+     "en": "so the matrix holds about 1.51 million numbers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "34560 个 patch 共用这一个矩阵：形状从 [34560, 1176] 变成 [34560, 1280]。",
+   "chunks": [
+    {
+     "zh": "34560 个 patch 共用这一个矩阵：",
+     "say": "34560 个 patch 共用这一个矩阵：",
+     "en": "All 34560 patches share this one matrix:"
+    },
+    {
+     "zh": "形状从 [34560, 1176] 变成 [34560, 1280]。",
+     "say": "形状从 34560 乘 1176，变成 34560 乘 1280。",
+     "en": "the shape goes from [34560, 1176] to [34560, 1280]."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代码里它写成 3D 卷积。卷积：一个小窗口在数据上滑动，每到一处做同样的乘加。",
+   "chunks": [
+    {
+     "zh": "代码里它写成 3D 卷积。卷积：",
+     "say": "代码里，它写成 3D 卷积。卷积就是：",
+     "en": "In code it's written as a 3D convolution. Convolution:"
+    },
+    {
+     "zh": "一个小窗口在数据上滑动，每到一处做同样的乘加。",
+     "say": "一个小窗口在数据上滑动，每到一处做同样的乘加。",
+     "en": "a small window slides over the data, doing the same multiply-add at each spot."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "步长 = 每次挪几格。窗口 2 × 2、步长 2：一步跳一整块，从不重叠。",
+   "chunks": [
+    {
+     "zh": "步长 = 每次挪几格。窗口 2 × 2、步长 2：",
+     "say": "步长，就是每次挪几格。窗口 2 乘 2、步长 2：",
+     "en": "Stride = how far it moves each step. Window 2 × 2, stride 2:"
+    },
+    {
+     "zh": "一步跳一整块，从不重叠。",
+     "say": "一步跳一整块，从不重叠。",
+     "en": "it jumps a whole block each step, never overlapping."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这里窗口和步长都是 2 帧 × 14 × 14。不重叠的卷积，就等于切块再乘同一个矩阵。",
+   "chunks": [
+    {
+     "zh": "这里窗口和步长都是 2 帧 × 14 × 14。",
+     "say": "这里窗口和步长都是 2 帧乘 14 乘 14。",
+     "en": "Here both window and stride are 2 frames × 14 × 14."
+    },
+    {
+     "zh": "不重叠的卷积，就等于切块再乘同一个矩阵。",
+     "say": "不重叠的卷积，就等于切块再乘同一个矩阵。",
+     "en": "A non-overlapping conv equals cutting into blocks and applying one shared matrix."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一节的小结。",
+   "chunks": [
+    {
+     "zh": "这一节的小结。",
+     "say": "这一节的小结。",
+     "en": "Section summary."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这 34560 个向量接着送进 ViT：一个专门处理图像的 Transformer。",
+   "chunks": [
+    {
+     "zh": "这 34560 个向量接着送进 ViT：",
+     "say": "这 34560 个向量，接着送进 ViT：",
+     "en": "These 34560 vectors then go into a ViT:"
+    },
+    {
+     "zh": "一个专门处理图像的 Transformer。",
+     "say": "一个专门处理图像的 Transformer。",
+     "en": "a Transformer built for images."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Transformer 的核心是注意力：每个向量去看其他向量，按相关程度吸收信息。",
+   "chunks": [
+    {
+     "zh": "Transformer 的核心是注意力：",
+     "say": "Transformer 的核心是注意力：",
+     "en": "The core of a Transformer is attention:"
+    },
+    {
+     "zh": "每个向量去看其他向量，按相关程度吸收信息。",
+     "say": "每个向量去看其他向量，按相关程度吸收信息。",
+     "en": "each vector looks at the others and absorbs information by relevance."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "计算量看要比多少对。小例子：2 组、每组 3 个 patch，全部互看要 6 × 6 = 36 对。",
+   "chunks": [
+    {
+     "zh": "计算量看要比多少对。小例子：",
+     "say": "计算量看要比多少对。小例子：",
+     "en": "Compute depends on how many pairs are compared. Toy example:"
+    },
+    {
+     "zh": "2 组、每组 3 个 patch，",
+     "say": "2 组、每组 3 个 patch，",
+     "en": "2 groups of 3 patches each;"
+    },
+    {
+     "zh": "全部互看要 6 × 6 = 36 对。",
+     "say": "全部互看要 6 乘 6，等于 36 对。",
+     "en": "full attention needs 6 × 6 = 36 pairs."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "只在组内看：每组 3 × 3 = 9 对，2 组 18 对，少了一半。",
+   "chunks": [
+    {
+     "zh": "只在组内看：每组 3 × 3 = 9 对，2 组 18 对，",
+     "say": "只在组内看：每组 3 乘 3，等于 9 对，2 组 18 对，",
+     "en": "Within-group only: 3 × 3 = 9 pairs per group, 18 for 2 groups,"
+    },
+    {
+     "zh": "少了一半。",
+     "say": "少了一半。",
+     "en": "half as many."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen 的 ViT 正是这样：每组 576 个 patch 只在组内互相看。",
+   "chunks": [
+    {
+     "zh": "Qwen 的 ViT 正是这样：",
+     "say": "Qwen 的 ViT 正是这样：",
+     "en": "Qwen's ViT does exactly this:"
+    },
+    {
+     "zh": "每组 576 个 patch 只在组内互相看。",
+     "say": "每组 576 个 patch，只在组内互相看。",
+     "en": "each group's 576 patches attend only within the group."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "组内最多约 1991 万对；全部互看约 11.9 亿对，差 60 倍。",
+   "chunks": [
+    {
+     "zh": "组内最多约 1991 万对；全部互看约 11.9 亿对，",
+     "say": "组内最多约 1991 万对；全部互看约十一点九亿对，",
+     "en": "Within-group: at most ~19.91M pairs; full attention: ~1.19B pairs,"
+    },
+    {
+     "zh": "差 60 倍。",
+     "say": "差 60 倍。",
+     "en": "a 60× difference."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "那不同秒之间的关系谁来看？留给后面的大语言模型。",
+   "chunks": [
+    {
+     "zh": "那不同秒之间的关系谁来看？留给后面的大语言模型。",
+     "say": "那不同秒之间的关系谁来看？留给后面的大语言模型。",
+     "en": "So who relates different seconds? That's left to the LLM downstream."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：ViT 看懂了整段视频。",
+   "chunks": [
+    {
+     "zh": "常见误解：ViT 看懂了整段视频。",
+     "say": "常见误解：ViT 看懂了整段视频。",
+     "en": "Common misconception: the ViT understands the whole video."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一节的小结。",
+   "chunks": [
+    {
+     "zh": "这一节的小结。",
+     "say": "这一节的小结。",
+     "en": "Section summary."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ViT 出来每组还是 576 个向量。再把相邻 2×2 四个拼成一个。",
+   "chunks": [
+    {
+     "zh": "ViT 出来每组还是 576 个向量。",
+     "say": "ViT 出来，每组还是 576 个向量。",
+     "en": "Out of the ViT, each group still has 576 vectors."
+    },
+    {
+     "zh": "再把相邻 2×2 四个拼成一个。",
+     "say": "再把相邻 2 乘 2 四个拼成一个。",
+     "en": "Then each adjacent 2×2 set of four is concatenated into one."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小例子：[1, 2] [3, 4] [5, 6] [7, 8] 首尾相接，就是一个 8 维向量。",
+   "chunks": [
+    {
+     "zh": "小例子：[1, 2] [3, 4] [5, 6] [7, 8] 首尾相接，",
+     "say": "小例子：1 2、3 4、5 6、7 8，首尾相接，",
+     "en": "Toy example: [1, 2] [3, 4] [5, 6] [7, 8] joined end to end"
+    },
+    {
+     "zh": "就是一个 8 维向量。",
+     "say": "就是一个 8 维向量。",
+     "en": "form one 8-dim vector."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真实大小：4 个 1280 维拼起来，是 5120 维。",
+   "chunks": [
+    {
+     "zh": "真实大小：4 个 1280 维拼起来，是 5120 维。",
+     "say": "真实大小：4 个 1280 维拼起来，是 5120 维。",
+     "en": "Real size: four 1280-dim vectors concatenate to 5120 dims."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "网格从 32 × 18 变成 16 × 9：每组 576 个变 144 个，少了 4 倍。",
+   "chunks": [
+    {
+     "zh": "网格从 32 × 18 变成 16 × 9：",
+     "say": "网格从 32 乘 18，变成 16 乘 9：",
+     "en": "The grid goes from 32 × 18 to 16 × 9:"
+    },
+    {
+     "zh": "每组 576 个变 144 个，少了 4 倍。",
+     "say": "每组 576 个变 144 个，少了 4 倍。",
+     "en": "576 per group become 144, 4× fewer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再过一个小 MLP，把 5120 维压到 3584 维，和文字 token 一样宽。",
+   "chunks": [
+    {
+     "zh": "再过一个小 MLP，把 5120 维压到 3584 维，",
+     "say": "再过一个小 MLP，把 5120 维压到 3584 维，",
+     "en": "A small MLP then projects 5120 dims down to 3584,"
+    },
+    {
+     "zh": "和文字 token 一样宽。",
+     "say": "和文字 token 一样宽。",
+     "en": "the same width as text tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以一个视频 token 管 28 × 28 像素、连续 2 帧，也就是 1 秒画面里的一小块。",
+   "chunks": [
+    {
+     "zh": "所以一个视频 token 管 28 × 28 像素、连续 2 帧，",
+     "say": "所以一个视频 token 管 28 乘 28 像素、连续 2 帧，",
+     "en": "So one video token covers 28 × 28 pixels over 2 consecutive frames,"
+    },
+    {
+     "zh": "也就是 1 秒画面里的一小块。",
+     "say": "也就是 1 秒画面里的一小块。",
+     "en": "a small patch of one second of video."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "1 分钟：60 组 × 144 = 8640 个视频 token，比不砍时少约 125 倍。",
+   "chunks": [
+    {
+     "zh": "1 分钟：60 组 × 144 = 8640 个视频 token，",
+     "say": "1 分钟：60 组乘以 144，等于 8640 个视频 token，",
+     "en": "One minute: 60 groups × 144 = 8640 video tokens,"
+    },
+    {
+     "zh": "比不砍时少约 125 倍。",
+     "say": "比不砍时少约 125 倍。",
+     "en": "about 125× fewer than without cutting."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一节的小结。",
+   "chunks": [
+    {
+     "zh": "这一节的小结。",
+     "say": "这一节的小结。",
+     "en": "Section summary."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答视觉编码。",
+   "chunks": [
+    {
+     "zh": "面试这样答视觉编码。",
+     "say": "面试时，这样答视觉编码。",
+     "en": "How to answer visual encoding in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再看声音。声音是空气的振动：气压一会儿高、一会儿低。",
+   "chunks": [
+    {
+     "zh": "再看声音。声音是空气的振动：",
+     "say": "再看声音。声音是空气的振动：",
+     "en": "Now sound. Sound is air vibrating:"
+    },
+    {
+     "zh": "气压一会儿高、一会儿低。",
+     "say": "气压一会儿高、一会儿低。",
+     "en": "pressure going up and down."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "麦克风每隔一小段时间量一次气压，记成一个数，叫一个「样本」。",
+   "chunks": [
+    {
+     "zh": "麦克风每隔一小段时间量一次气压，记成一个数，",
+     "say": "麦克风每隔一小段时间量一次气压，记成一个数，",
+     "en": "A microphone measures air pressure at short intervals, recording a number"
+    },
+    {
+     "zh": "叫一个「样本」。",
+     "say": "叫一个「样本」。",
+     "en": "called a sample."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每秒量多少次叫采样率。Qwen2.5-Omni 统一用 16 kHz：每秒 16000 个样本。",
+   "chunks": [
+    {
+     "zh": "每秒量多少次叫采样率。",
+     "say": "每秒量多少次，叫采样率。",
+     "en": "Measurements per second is the sample rate."
+    },
+    {
+     "zh": "Qwen2.5-Omni 统一用 16 kHz：每秒 16000 个样本。",
+     "say": "Qwen 二点五 Omni 统一用 16 千赫兹：每秒 16000 个样本。",
+     "en": "Qwen2.5-Omni uses 16 kHz throughout: 16000 samples per second."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "1 毫秒 16 个样本；1 分钟就是 960,000 个。",
+   "chunks": [
+    {
+     "zh": "1 毫秒 16 个样本；1 分钟就是 960,000 个。",
+     "say": "1 毫秒 16 个样本；1 分钟就是 960000 个。",
+     "en": "16 samples per ms; 960,000 per minute."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "频率是每秒振动几次，单位 Hz。200 Hz 一次振动 5 毫秒，正好 80 个样本。",
+   "chunks": [
+    {
+     "zh": "频率是每秒振动几次，单位 Hz。",
+     "say": "频率是每秒振动几次，单位是赫兹。",
+     "en": "Frequency is vibrations per second, measured in Hz."
+    },
+    {
+     "zh": "200 Hz 一次振动 5 毫秒，正好 80 个样本。",
+     "say": "200 赫兹一次振动 5 毫秒，正好 80 个样本。",
+     "en": "At 200 Hz one cycle takes 5 ms, exactly 80 samples."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "16 kHz 最高能记下 8 kHz 的声音，说话声的主要信息都在这以下。",
+   "chunks": [
+    {
+     "zh": "16 kHz 最高能记下 8 kHz 的声音，",
+     "say": "16 千赫兹最高能记下 8 千赫兹的声音，",
+     "en": "16 kHz can capture sounds up to 8 kHz,"
+    },
+    {
+     "zh": "说话声的主要信息都在这以下。",
+     "say": "说话声的主要信息都在这以下。",
+     "en": "and most speech information lies below that."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "单个样本看不出是什么音，要按小段分析：每段 25 毫秒 = 400 个样本，叫一个窗。",
+   "chunks": [
+    {
+     "zh": "单个样本看不出是什么音，要按小段分析：",
+     "say": "单个样本看不出是什么音，要按小段分析：",
+     "en": "A single sample says nothing about the sound; analyze short segments:"
+    },
+    {
+     "zh": "每段 25 毫秒 = 400 个样本，叫一个窗。",
+     "say": "每段 25 毫秒，等于 400 个样本，叫一个窗。",
+     "en": "each 25 ms = 400 samples, called a window."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "窗每次往后挪 10 毫秒，也就是 160 个样本；相邻两窗重叠 15 毫秒。",
+   "chunks": [
+    {
+     "zh": "窗每次往后挪 10 毫秒，也就是 160 个样本；",
+     "say": "窗每次往后挪 10 毫秒，也就是 160 个样本；",
+     "en": "The window hops forward 10 ms, i.e. 160 samples;"
+    },
+    {
+     "zh": "相邻两窗重叠 15 毫秒。",
+     "say": "相邻两窗重叠 15 毫秒。",
+     "en": "adjacent windows overlap by 15 ms."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每 10 毫秒一个窗：1 秒 100 个窗，30 秒 3000 个。",
+   "chunks": [
+    {
+     "zh": "每 10 毫秒一个窗：1 秒 100 个窗，30 秒 3000 个。",
+     "say": "每 10 毫秒一个窗：1 秒 100 个窗，30 秒 3000 个。",
+     "en": "One window per 10 ms: 100 per second, 3000 in 30 s."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个窗做一次 FFT，得到频谱：每个频率有多强。400 个样本变 201 个频率格。",
+   "chunks": [
+    {
+     "zh": "每个窗做一次 FFT，得到频谱：每个频率有多强。",
+     "say": "每个窗做一次 FFT，得到频谱，也就是每个频率有多强。",
+     "en": "Each window gets an FFT, giving a spectrum: the strength of each frequency."
+    },
+    {
+     "zh": "400 个样本变 201 个频率格。",
+     "say": "400 个样本变成 201 个频率格。",
+     "en": "400 samples become 201 frequency bins."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "格子间距是 16000 ÷ 400 = 40 Hz：第 k 格就是 k × 40 Hz。",
+   "chunks": [
+    {
+     "zh": "格子间距是 16000 ÷ 400 = 40 Hz：",
+     "say": "格子间距是 16000 除以 400，等于 40 赫兹：",
+     "en": "Bin spacing is 16000 ÷ 400 = 40 Hz:"
+    },
+    {
+     "zh": "第 k 格就是 k × 40 Hz。",
+     "say": "第 k 格就是 k 乘 40 赫兹。",
+     "en": "bin k is k × 40 Hz."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小例子：200 Hz 加 600 Hz 的声音，频谱在第 5 格和第 15 格各有一个尖峰。",
+   "chunks": [
+    {
+     "zh": "小例子：200 Hz 加 600 Hz 的声音，",
+     "say": "小例子：200 赫兹加 600 赫兹的声音，",
+     "en": "Toy example: a sound of 200 Hz plus 600 Hz"
+    },
+    {
+     "zh": "频谱在第 5 格和第 15 格各有一个尖峰。",
+     "say": "频谱在第 5 格和第 15 格各有一个尖峰。",
+     "en": "shows one peak at bin 5 and one at bin 15."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一节的小结。",
+   "chunks": [
+    {
+     "zh": "这一节的小结。",
+     "say": "这一节的小结。",
+     "en": "Section summary."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "人耳分辨低频更细。mel 刻度照着人耳来：低频分得细，高频分得粗。",
+   "chunks": [
+    {
+     "zh": "人耳分辨低频更细。mel 刻度照着人耳来：",
+     "say": "人耳分辨低频更细。mel 刻度照着人耳来：",
+     "en": "Human ears resolve low frequencies more finely. The mel scale follows the ear:"
+    },
+    {
+     "zh": "低频分得细，高频分得粗。",
+     "say": "低频分得细，高频分得粗。",
+     "en": "fine bands at low frequencies, coarse at high."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Omni 用 128 个 mel 带：0–1 kHz 有 42 个，4–8 kHz 只有 28 个。",
+   "chunks": [
+    {
+     "zh": "Omni 用 128 个 mel 带：0–1 kHz 有 42 个，",
+     "say": "Omni 用 128 个 mel 带：0 到 1 千赫兹有 42 个，",
+     "en": "Omni uses 128 mel bands: 42 in 0–1 kHz,"
+    },
+    {
+     "zh": "4–8 kHz 只有 28 个。",
+     "say": "4 到 8 千赫兹只有 28 个。",
+     "en": "only 28 in 4–8 kHz."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再取对数，把很响和很轻的差距压小：每个窗最后变成 128 个数。",
+   "chunks": [
+    {
+     "zh": "再取对数，把很响和很轻的差距压小：",
+     "say": "再取对数，把很响和很轻的差距压小：",
+     "en": "Then take the log to compress the gap between loud and quiet:"
+    },
+    {
+     "zh": "每个窗最后变成 128 个数。",
+     "say": "每个窗最后变成 128 个数。",
+     "en": "each window ends up as 128 numbers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一窗一列排起来，就是 log-mel 图：横轴时间，纵轴 128 个 mel 带。",
+   "chunks": [
+    {
+     "zh": "一窗一列排起来，就是 log-mel 图：横轴时间，",
+     "say": "一窗一列排起来，就是 log mel 图：横轴是时间，",
+     "en": "Lay windows out as columns to get a log-mel spectrogram: time on the x-axis,"
+    },
+    {
+     "zh": "纵轴 128 个 mel 带。",
+     "say": "纵轴是 128 个 mel 带。",
+     "en": "128 mel bands on the y-axis."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "编码器来自 Whisper-large-v3：先两层卷积，第二层步长 2，3000 帧变 1500 帧。",
+   "chunks": [
+    {
+     "zh": "编码器来自 Whisper-large-v3：先两层卷积，",
+     "say": "编码器来自 Whisper large v3：先过两层卷积，",
+     "en": "The encoder comes from Whisper-large-v3: first two conv layers,"
+    },
+    {
+     "zh": "第二层步长 2，3000 帧变 1500 帧。",
+     "say": "第二层步长 2，3000 帧变成 1500 帧。",
+     "en": "the second with stride 2, turning 3000 frames into 1500."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再过 32 层 Transformer。然后相邻两个取平均，叫池化：1500 变 750，每个约 40 毫秒。",
+   "chunks": [
+    {
+     "zh": "再过 32 层 Transformer。然后相邻两个取平均，",
+     "say": "再过 32 层 Transformer。然后相邻两个取平均，",
+     "en": "Then 32 Transformer layers. Then adjacent pairs are averaged,"
+    },
+    {
+     "zh": "叫池化：1500 变 750，每个约 40 毫秒。",
+     "say": "叫池化：1500 变成 750，每个约 40 毫秒。",
+     "en": "called pooling: 1500 → 750, about 40 ms each."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最后线性层投到 3584 维：每秒 25 个音频 token，1 分钟 1500 个。",
+   "chunks": [
+    {
+     "zh": "最后线性层投到 3584 维：每秒 25 个音频 token，",
+     "say": "最后用线性层投到 3584 维：每秒 25 个音频 token，",
+     "en": "Finally a linear layer projects to 3584 dims: 25 audio tokens per second,"
+    },
+    {
+     "zh": "1 分钟 1500 个。",
+     "say": "1 分钟 1500 个。",
+     "en": "1500 per minute."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "对比画面每秒 144 个，声音便宜得多；但它不随 fps 变，降 fps 省不下。",
+   "chunks": [
+    {
+     "zh": "对比画面每秒 144 个，声音便宜得多；",
+     "say": "对比画面每秒 144 个，声音便宜得多；",
+     "en": "Versus 144 per second for video, audio is far cheaper;"
+    },
+    {
+     "zh": "但它不随 fps 变，降 fps 省不下。",
+     "say": "但它不随 fps 变，降 fps 省不下。",
+     "en": "but it doesn't scale with fps, so lowering fps saves nothing here."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：音频 = 字幕。",
+   "chunks": [
+    {
+     "zh": "常见误解：音频 = 字幕。",
+     "say": "常见误解：音频就等于字幕。",
+     "en": "Common misconception: audio = subtitles."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一节的小结。",
+   "chunks": [
+    {
+     "zh": "这一节的小结。",
+     "say": "这一节的小结。",
+     "en": "Section summary."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答音频通路。",
+   "chunks": [
+    {
+     "zh": "面试这样答音频通路。",
+     "say": "面试时，这样答音频通路。",
+     "en": "How to answer the audio pathway in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一集的总账：1 分钟视频 = 8640 个视频 token + 1500 个音频 token。",
+   "chunks": [
+    {
+     "zh": "这一集的总账：",
+     "say": "这一集的总账：",
+     "en": "This episode's tally:"
+    },
+    {
+     "zh": "1 分钟视频 = 8640 个视频",
+     "say": "1 分钟视频，等于 8640 个视频",
+     "en": "1 minute of video = 8640 video"
+    },
+    {
+     "zh": "token + 1500 个音频 token。",
+     "say": "token，加上 1500 个音频 token。",
+     "en": "tokens + 1500 audio tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "下集讲：它们怎么按时间排队、怎么编位置、怎么塞进预算、怎么变成回答。",
+   "chunks": [
+    {
+     "zh": "下集讲：",
+     "say": "下集讲：",
+     "en": "Next episode:"
+    },
+    {
+     "zh": "它们怎么按时间排队、怎么编位置",
+     "say": "它们怎么按时间排队、怎么编位置，",
+     "en": "how they're ordered in time, how positions are encoded,"
+    },
+    {
+     "zh": "、怎么塞进预算、怎么变成回答。",
+     "say": "怎么塞进预算、怎么变成回答。",
+     "en": "how they fit the budget, and how they become an answer."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "视频 = 一串帧 + 一条音轨；帧是像素，像素是 3 个数",
+   "chunks": [
+    {
+     "zh": "视频 = 一串帧 + 一条音轨；帧是像素，像素是 3 个数",
+     "say": "视频等于一串帧加一条音轨；帧是像素，像素是 3 个数。",
+     "en": "Video = frames + an audio track; frames are pixels, a pixel is 3 numbers"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "1 分钟 720p 不砍要约 108 万 token，上下文才 32768",
+   "chunks": [
+    {
+     "zh": "1 分钟 720p 不砍要约 108 万 token，",
+     "say": "1 分钟 720 P 不砍，要约 108 万 token，",
+     "en": "Uncut, 1 min of 720p needs ~1.08M tokens,"
+    },
+    {
+     "zh": "上下文才 32768",
+     "say": "上下文才 32768。",
+     "en": "while the context is only 32768"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "抽帧砍时间：2 fps 时 1800 帧只留 120 帧",
+   "chunks": [
+    {
+     "zh": "抽帧砍时间：2 fps 时 1800 帧只留 120 帧",
+     "say": "抽帧砍时间：2 fps 时，1800 帧只留 120 帧。",
+     "en": "Frame sampling cuts time: at 2 fps, 1800 frames become 120"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "切 patch → 两帧叠一起 → 线性层 → 组内注意力",
+   "chunks": [
+    {
+     "zh": "切 patch → 两帧叠一起 → 线性层 → 组内注意力",
+     "say": "切 patch，两帧叠一起，过线性层，再做组内注意力。",
+     "en": "Cut patches → stack two frames → linear layer → within-group attention"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "2×2 合并：一个 token 管 28×28 像素 × 2 帧，每秒 144 个",
+   "chunks": [
+    {
+     "zh": "2×2 合并：一个 token 管 28×28 像素 × 2 帧，",
+     "say": "2 乘 2 合并：一个 token 管 28 乘 28 像素、2 帧，",
+     "en": "2×2 merge: one token covers 28×28 pixels × 2 frames,"
+    },
+    {
+     "zh": "每秒 144 个",
+     "say": "每秒 144 个。",
+     "en": "144 per second"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "声音：16 kHz → 128 维 log-mel → 每 40 毫秒一个 token",
+   "chunks": [
+    {
+     "zh": "声音：",
+     "say": "声音：",
+     "en": "Audio:"
+    },
+    {
+     "zh": "16 kHz → 128 维 log-mel",
+     "say": "16 千赫兹，变成 128 维 log mel，",
+     "en": "16 kHz → 128-dim log-mel"
+    },
+    {
+     "zh": "→ 每 40 毫秒一个 token",
+     "say": "再变成每 40 毫秒一个 token。",
+     "en": "→ one token every 40 ms"
+    }
+   ]
+  }
+ ]
+}

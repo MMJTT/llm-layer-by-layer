@@ -1,0 +1,436 @@
+1
+00:00:00,050 --> 00:00:04,026
+RoPE: encoding position by rotation | Rotating a pair of numbers
+
+2
+00:00:04,046 --> 00:00:09,764
+Relative distance only · frequencies · pairing conventions · extrapolation
+
+3
+00:00:10,617 --> 00:00:15,247
+Attention scores with q·k alone. Ideally,
+
+4
+00:00:15,267 --> 00:00:18,688
+the score depends only on how far apart two tokens are.
+
+5
+00:00:18,950 --> 00:00:22,697
+The old way: add a position vector p to the input.
+
+6
+00:00:22,717 --> 00:00:28,917
+Expanded, three terms contain p_m and p_n: absolute position leaks in.
+
+7
+00:00:29,950 --> 00:00:35,368
+RoPE adds nothing; it rotates q and k by an angle set by position.
+
+8
+00:00:35,617 --> 00:00:41,863
+Take a pair x = (1.0, 0.5) at position 2, rotating 30° per step.
+
+9
+00:00:41,883 --> 00:00:48,911
+Position 2 rotates 60°: cos = 0.500, sin = 0.866.
+
+10
+00:00:50,050 --> 00:00:54,782
+The new x0′ comes out to 0.067.
+
+11
+00:00:55,017 --> 00:00:59,646
+The new x1′ comes out to 1.116.
+
+12
+00:00:59,883 --> 00:01:06,876
+Length is 1.118 before and after: rotation changes direction, not size.
+
+13
+00:01:07,617 --> 00:01:12,094
+In interviews, first explain how it differs from additive position encoding.
+
+14
+00:01:14,850 --> 00:01:19,497
+Derivation: rotate q by R_m, k by R_n, then take the dot product.
+
+15
+00:01:19,517 --> 00:01:23,919
+Step 2: expand the transpose; the order reverses.
+
+16
+00:01:24,150 --> 00:01:29,306
+Step 3: transposing just flips the sign of sin, i.e. rotating backward.
+
+17
+00:01:29,750 --> 00:01:33,374
+Step 4: rotate back m steps, then forward n steps,
+
+18
+00:01:33,394 --> 00:01:36,657
+a net rotation of n − m steps.
+
+19
+00:01:36,917 --> 00:01:41,532
+m and n only appear as n − m: positions are absolute,
+
+20
+00:01:41,552 --> 00:01:44,075
+but scores are relative.
+
+21
+00:01:45,317 --> 00:01:51,763
+Check: θ = 30°, q at position 2, k at position 5.
+
+22
+00:01:51,783 --> 00:01:56,963
+Shift both forward 8 steps: the angle stays at 10.3°.
+
+23
+00:01:56,983 --> 00:02:00,636
+Same distance 3, same dot product 1.100;
+
+24
+00:02:00,656 --> 00:02:05,010
+at distance 4 it becomes 0.853.
+
+25
+00:02:05,750 --> 00:02:12,097
+A real head: 96 dims, 48 pairs, random q and k.
+
+26
+00:02:12,117 --> 00:02:19,088
+Distance 7 always scores −6.909; at distance 47 it changes.
+
+27
+00:02:20,150 --> 00:02:24,026
+Interview must-ask: prove it is a relative position encoding.
+
+28
+00:02:26,783 --> 00:02:32,097
+Frequency of pair i: θᵢ = base^(−2i/d).
+
+29
+00:02:32,117 --> 00:02:36,651
+MiniMind: d = 96, base = 1e6,
+
+30
+00:02:36,671 --> 00:02:40,277
+which simplifies to 10^(−i/8).
+
+31
+00:02:41,017 --> 00:02:48,257
+Pair 0 turns 1 radian (57.3°) per step: a full turn every 6.3 steps.
+
+32
+00:02:48,517 --> 00:02:52,197
+Every 8 pairs further, the frequency drops 10×.
+
+33
+00:02:52,217 --> 00:02:56,177
+The last pair needs 4.71 million steps for one full turn.
+
+34
+00:02:56,417 --> 00:03:02,279
+Green pairs complete a full turn within 2048 steps; red ones don't.
+
+35
+00:03:03,017 --> 00:03:06,963
+Drawn as three clock hands: pairs 0, 8 and 16.
+
+36
+00:03:06,983 --> 00:03:13,563
+At m = 44: the fast hand has spun 7+ turns, the slow one only 25°.
+
+37
+00:03:13,583 --> 00:03:19,348
+The fast hand is almost back at start: alone, it can't tell 0 from 44.
+
+38
+00:03:19,583 --> 00:03:25,641
+The slow hand separates them at once: fast hands for near, slow for far.
+
+39
+00:03:26,383 --> 00:03:29,473
+How to answer frequency design in an interview.
+
+40
+00:03:32,217 --> 00:03:36,530
+In code, which two dims form a pair? There are two conventions.
+
+41
+00:03:36,550 --> 00:03:41,763
+interleaved: adjacent dims pair up, as in Meta's original LLaMA.
+
+42
+00:03:41,783 --> 00:03:44,285
+rotate_half: the first half pairs with the second half,
+
+43
+00:03:44,305 --> 00:03:47,384
+used by HF and MiniMind.
+
+44
+00:03:47,617 --> 00:03:55,548
+Toy: d = 8, four pairs with θ = 1, 0.1, 0.01, 0.001,
+
+45
+00:03:55,568 --> 00:03:57,599
+at position 1.
+
+46
+00:03:57,850 --> 00:04:02,361
+rotate_half: negate the second half and move it to the front.
+
+47
+00:04:02,617 --> 00:04:08,738
+cos and sin match across halves: dims 0 and 4 are one pair.
+
+48
+00:04:09,083 --> 00:04:14,691
+x′ = x⊙cos + rotate_half(x)⊙sin:
+
+49
+00:04:14,711 --> 00:04:17,759
+dim 0 is −0.571.
+
+50
+00:04:18,517 --> 00:04:22,163
+Compute all 8 dims this way to get x′.
+
+51
+00:04:22,183 --> 00:04:27,101
+That is exactly the pair (x0, x4) rotated by 1 radian.
+
+52
+00:04:28,150 --> 00:04:32,230
+cos and sin depend only on position: precompute one table,
+
+53
+00:04:32,250 --> 00:04:35,937
+then slice out [T, 96] by position.
+
+54
+00:04:36,283 --> 00:04:39,240
+Broadcast over every batch and head:
+
+55
+00:04:39,260 --> 00:04:44,244
+q's 8 heads and k's 4 heads share one table.
+
+56
+00:04:44,483 --> 00:04:49,563
+Compare the two directly: results differ, by up to 1.68.
+
+57
+00:04:49,583 --> 00:04:56,142
+Permute the dims first and they match exactly: one permutation apart.
+
+58
+00:04:57,483 --> 00:05:02,981
+Common pitfall: mixing conventions raises no error, but scores silently change.
+
+59
+00:05:05,717 --> 00:05:08,825
+How to answer implementation details in an interview.
+
+60
+00:05:11,583 --> 00:05:17,444
+Where does RoPE go? Project first, split into heads, then rotate.
+
+61
+00:05:18,383 --> 00:05:24,789
+Only q and k rotate, v stays; every layer, each head on its own.
+
+62
+00:05:25,650 --> 00:05:32,570
+Why not rotate x before projecting? W_Q and W_K get stuck between rotations.
+
+63
+00:05:32,817 --> 00:05:38,497
+Matrices don't commute with rotations: R_m and R_n can't merge.
+
+64
+00:05:38,517 --> 00:05:45,190
+Same distance 7: rotate-then-project gives −5.24 vs −2.45,
+
+65
+00:05:45,210 --> 00:05:47,173
+no longer equal.
+
+66
+00:05:48,417 --> 00:05:53,230
+Why not rotate v? Position is already in the weights a.
+
+67
+00:05:53,250 --> 00:05:58,863
+If v were rotated, each vⱼ would carry absolute position j into the output.
+
+68
+00:05:58,883 --> 00:06:06,000
+Shift the sentence by 100: unrotated v, same output; rotated v, off by 2.40.
+
+69
+00:06:07,250 --> 00:06:12,897
+The KV cache stores rotated k; new tokens rotate by past_len.
+
+70
+00:06:12,917 --> 00:06:18,981
+Forget the offset: the score goes from −23.43 to −9.99.
+
+71
+00:06:20,017 --> 00:06:25,213
+Common misconception: RoPE isn't added to embeddings and never touches v.
+
+72
+00:06:26,950 --> 00:06:30,925
+Interview follow-up: why only q and k?
+
+73
+00:06:33,683 --> 00:06:39,097
+Set q = k = all ones and watch the score change with distance Δ.
+
+74
+00:06:39,117 --> 00:06:44,798
+It oscillates downward: at Δ = 1000 only 0.52 remains,
+
+75
+00:06:44,818 --> 00:06:47,097
+so distant tokens naturally score lower.
+
+76
+00:06:47,117 --> 00:06:51,986
+With base = 1e4 it drops faster, to 0.19:
+
+77
+00:06:52,006 --> 00:06:55,380
+which is why long-context models raise the base.
+
+78
+00:06:56,117 --> 00:07:03,930
+Trained to 2048 only: pair 0 spun 326 turns and saw every angle.
+
+79
+00:07:03,950 --> 00:07:11,542
+Pair 30 reaches only 21° in training, but 334° at 32K.
+
+80
+00:07:13,783 --> 00:07:18,430
+This red range of angles never appeared during training.
+
+81
+00:07:18,450 --> 00:07:25,189
+Periods over 2048: from pair 21 on, 27 pairs in total.
+
+82
+00:07:25,950 --> 00:07:29,288
+Common misconception: “RoPE extrapolates naturally.”
+
+83
+00:07:32,050 --> 00:07:35,111
+How to answer extrapolation in an interview.
+
+84
+00:07:37,850 --> 00:07:45,230
+Goal: train at 2048, infer at 32768, a 16× stretch.
+
+85
+00:07:45,250 --> 00:07:50,790
+PI: divide positions by 16; 32767 becomes 2047.9,
+
+86
+00:07:50,810 --> 00:07:53,340
+back within the training range.
+
+87
+00:07:53,583 --> 00:07:59,848
+The cost: neighbors in pair 0 differ by only 3.6°, so nearby positions crowd.
+
+88
+00:08:00,583 --> 00:08:06,701
+NTK: keep positions, scale the base up to about 1.70e7.
+
+89
+00:08:07,050 --> 00:08:13,725
+Pair 0 scales by 1 (unchanged); pair 47 by 1/16, same as PI.
+
+90
+00:08:14,483 --> 00:08:20,662
+But mid-slow pairs aren't compressed enough: pair 40 still overshoots 1.5×.
+
+91
+00:08:21,417 --> 00:08:27,487
+YaRN uses three bands: first 8 pairs unchanged, pair 21 onward divided by 16.
+
+92
+00:08:27,717 --> 00:08:35,257
+Bands by turn count: 32+ turns untouched, under one turn fully interpolated.
+
+93
+00:08:36,317 --> 00:08:39,757
+Summary: max inference angle ÷ max training angle;
+
+94
+00:08:39,777 --> 00:08:42,588
+above 1 means unseen.
+
+95
+00:08:42,850 --> 00:08:48,663
+Vanilla is 16× everywhere; PI squeezes all to 1, high frequencies too.
+
+96
+00:08:48,683 --> 00:08:53,930
+NTK falls smoothly, still 1 to 4.6× in the danger zone.
+
+97
+00:08:53,950 --> 00:08:58,482
+YaRN leaves high frequencies alone and brings the danger zone exactly to 1.
+
+98
+00:08:59,517 --> 00:09:03,034
+How to answer the three extension methods in an interview.
+
+99
+00:09:06,583 --> 00:09:08,430
+Key takeaways
+
+100
+00:09:08,450 --> 00:09:12,454
+Each dim pair rotates by m·θᵢ at position m,
+
+101
+00:09:12,474 --> 00:09:16,097
+with θᵢ = base^(−2i/d).
+
+102
+00:09:16,117 --> 00:09:22,305
+R_mᵀ R_n = R_(n−m): rotation by absolute position
+
+103
+00:09:22,325 --> 00:09:24,997
+yields scores by relative position.
+
+104
+00:09:25,017 --> 00:09:30,381
+After projection and head split, rotate only q and k: not on embeddings,
+
+105
+00:09:30,401 --> 00:09:32,097
+and never v.
+
+106
+00:09:32,117 --> 00:09:35,220
+interleaved and rotate_half differ by one permutation;
+
+107
+00:09:35,240 --> 00:09:37,997
+weights and code must match.
+
+108
+00:09:38,017 --> 00:09:43,663
+Slow dims never finish a turn in training, so vanilla RoPE extrapolates poorly.
+
+109
+00:09:43,683 --> 00:09:48,658
+PI scales positions, NTK changes the base, YaRN interpolates piecewise per dim.
+

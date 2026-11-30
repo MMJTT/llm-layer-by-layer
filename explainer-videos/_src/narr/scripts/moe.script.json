@@ -1,0 +1,1127 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "MoE：路由、Top-K 与负载均衡｜参数和算力怎么解耦，路由怎么选，负载怎么管住",
+   "chunks": [
+    {
+     "zh": "MoE：路由、Top-K 与负载均衡｜参数和算力怎么解耦，",
+     "say": "MoE：路由、Top K 与负载均衡。参数和算力怎么解耦，",
+     "en": "MoE: routing, Top-K and load balancing | decoupling params from compute,"
+    },
+    {
+     "zh": "路由怎么选，负载怎么管住",
+     "say": "路由怎么选，负载怎么管住。",
+     "en": "how routing picks experts, and how to keep load in check"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "稠密 FFN：参数 3·d·d_ff，每个 token 都要乘过全部参数。",
+   "chunks": [
+    {
+     "zh": "稠密 FFN：参数 3·d·d_ff，",
+     "say": "稠密 FFN 的参数是 3 乘 d 乘 d ff，",
+     "en": "Dense FFN: 3·d·d_ff parameters,"
+    },
+    {
+     "zh": "每个 token 都要乘过全部参数。",
+     "say": "每个 token 都要乘过全部参数。",
+     "en": "and every token is multiplied through all of them."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一次乘加 2 FLOPs：算力 ≈ 2 × 参数，参数翻倍算力也翻倍。",
+   "chunks": [
+    {
+     "zh": "一次乘加 2 FLOPs：算力 ≈ 2 × 参数，",
+     "say": "一次乘加是 2 个 FLOPs，所以算力约等于 2 乘以参数，",
+     "en": "One multiply-add = 2 FLOPs: compute ≈ 2 × params,"
+    },
+    {
+     "zh": "参数翻倍算力也翻倍。",
+     "say": "参数翻倍，算力也翻倍。",
+     "en": "so doubling params doubles compute."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MoE：N 个专家加一个路由器，每个 token 只算挑中的 K 个。",
+   "chunks": [
+    {
+     "zh": "MoE：N 个专家加一个路由器，",
+     "say": "MoE 是 N 个专家加一个路由器，",
+     "en": "MoE: N experts plus a router,"
+    },
+    {
+     "zh": "每个 token 只算挑中的 K 个。",
+     "say": "每个 token 只算挑中的 K 个。",
+     "en": "and each token only computes the K experts it picks."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代入 DeepSeek-V3：一个专家 3 × 7168 × 2048 = 44.0M 参数。",
+   "chunks": [
+    {
+     "zh": "代入 DeepSeek-V3：",
+     "say": "代入 DeepSeek V3，",
+     "en": "Plug in DeepSeek-V3:"
+    },
+    {
+     "zh": "一个专家 3 × 7168 × 2048 = 44.0M 参数。",
+     "say": "一个专家是 3 乘 7168 乘 2048，等于四十四 M 参数。",
+     "en": "one expert has 3 × 7168 × 2048 = 44.0M parameters."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每层 257 个专家共 11.32B，每个 token 只走 9 个：参数是激活的 28.6 倍。",
+   "chunks": [
+    {
+     "zh": "每层 257 个专家共 11.32B，",
+     "say": "每层 257 个专家，一共十一点三二 B，",
+     "en": "257 experts per layer, 11.32B in total,"
+    },
+    {
+     "zh": "每个 token 只走 9 个：参数是激活的 28.6 倍。",
+     "say": "每个 token 只走 9 个，参数是激活的二十八点六倍。",
+     "en": "but each token visits only 9: params are 28.6× the activated ones."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "全模型 671.0B，每 token 只激活约 37.6B，其中注意力就占 11.41B。",
+   "chunks": [
+    {
+     "zh": "全模型 671.0B，每 token 只激活约 37.6B，",
+     "say": "全模型六百七十一 B，每个 token 只激活约三十七点六 B，",
+     "en": "The full model is 671.0B; each token activates only ~37.6B,"
+    },
+    {
+     "zh": "其中注意力就占 11.41B。",
+     "say": "其中注意力就占十一点四一 B。",
+     "en": "of which attention alone takes 11.41B."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：总参数定容量和显存，激活参数定每个 token 的算力。",
+   "chunks": [
+    {
+     "zh": "面试：总参数定容量和显存，",
+     "say": "面试要点：总参数决定容量和显存，",
+     "en": "Interview: total params set capacity and memory,"
+    },
+    {
+     "zh": "激活参数定每个 token 的算力。",
+     "say": "激活参数决定每个 token 的算力。",
+     "en": "activated params set the compute per token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "路由器 W_g 的每一列是一个专家的质心：「猫」和 e₂ 点积，得到 2.359。",
+   "chunks": [
+    {
+     "zh": "路由器 W_g 的每一列是一个专家的质心：",
+     "say": "路由器 W g 的每一列，是一个专家的质心：",
+     "en": "Each column of the router W_g is one expert's centroid:"
+    },
+    {
+     "zh": "「猫」和 e₂ 点积，得到 2.359。",
+     "say": "「猫」和 e 2 做点积，得到二点三五九。",
+     "en": "dot \"cat\" with e₂ and you get 2.359."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "8 个专家都这样算，得到一行 logit：专家 2 最高，专家 4 第二。",
+   "chunks": [
+    {
+     "zh": "8 个专家都这样算，得到一行 logit：专家 2 最高，",
+     "say": "8 个专家都这样算，得到一行 logit，专家 2 最高，",
+     "en": "Do this for all 8 experts to get a row of logits: expert 2 is highest,"
+    },
+    {
+     "zh": "专家 4 第二。",
+     "say": "专家 4 第二。",
+     "en": "expert 4 second."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "softmax：先取指数，再除以总和 21.862，专家 2 得 0.484，整行和为 1。",
+   "chunks": [
+    {
+     "zh": "softmax：先取指数，再除以总和 21.862，",
+     "say": "softmax 先取指数，再除以总和二十一点八六二，",
+     "en": "Softmax: exponentiate, then divide by the sum 21.862;"
+    },
+    {
+     "zh": "专家 2 得 0.484，整行和为 1。",
+     "say": "专家 2 得零点四八四，整行和为 1。",
+     "en": "expert 2 gets 0.484, and the row sums to 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Top-2 只留 0.484 和 0.164，两者之和只有 0.648。",
+   "chunks": [
+    {
+     "zh": "Top-2 只留 0.484 和 0.164，两者之和只有 0.648。",
+     "say": "Top 2 只留零点四八四和零点一六四，两者之和只有零点六四八。",
+     "en": "Top-2 keeps only 0.484 and 0.164, which sum to just 0.648."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "V2 直接用这两个数；Mixtral 再归一化成 0.747 / 0.253。",
+   "chunks": [
+    {
+     "zh": "V2 直接用这两个数；",
+     "say": "V2 直接用这两个数；",
+     "en": "V2 uses these two numbers directly;"
+    },
+    {
+     "zh": "Mixtral 再归一化成 0.747 / 0.253。",
+     "say": "Mixtral 再归一化成零点七四七和零点二五三。",
+     "en": "Mixtral renormalizes them to 0.747 / 0.253."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "V3 改用 sigmoid：每个专家独立打分，8 个加起来不是 1。",
+   "chunks": [
+    {
+     "zh": "V3 改用 sigmoid：每个专家独立打分，",
+     "say": "V3 改用 sigmoid，每个专家独立打分，",
+     "en": "V3 switches to sigmoid: each expert is scored independently,"
+    },
+    {
+     "zh": "8 个加起来不是 1。",
+     "say": "8 个加起来不是 1。",
+     "en": "so the 8 scores don't sum to 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "选中的仍是专家 2 和 4，归一化后是 0.539 / 0.461，更平均。",
+   "chunks": [
+    {
+     "zh": "选中的仍是专家 2 和 4，",
+     "say": "选中的仍是专家 2 和 4，",
+     "en": "The picks are still experts 2 and 4;"
+    },
+    {
+     "zh": "归一化后是 0.539 / 0.461，更平均。",
+     "say": "归一化后是零点五三九和零点四六一，更平均。",
+     "en": "after renormalizing they're 0.539 / 0.461, more even."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "坑：top-1 再归一化，权重恒为 1，路由器没有梯度。",
+   "chunks": [
+    {
+     "zh": "坑：top-1 再归一化，权重恒为 1，路由器没有梯度。",
+     "say": "有个坑：top 1 再归一化，权重恒为 1，路由器就没有梯度。",
+     "en": "Pitfall: renormalized top-1 weight is always 1, so the router gets no gradient."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：打分、softmax 或 sigmoid、Top-K、要不要归一化。",
+   "chunks": [
+    {
+     "zh": "面试：",
+     "say": "面试要点：",
+     "en": "Interview:"
+    },
+    {
+     "zh": "打分、softmax 或 sigmoid、Top-K、要不要归一化。",
+     "say": "打分、softmax 或 sigmoid、Top K、要不要归一化。",
+     "en": "scoring, softmax or sigmoid, Top-K, and whether to renormalize."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "5 个 token 一起路由：idx 和 w 都是 [5, 2]。",
+   "chunks": [
+    {
+     "zh": "5 个 token 一起路由：idx 和 w 都是 [5, 2]。",
+     "say": "5 个 token 一起路由，idx 和 w 的形状都是 5 乘 2。",
+     "en": "Route 5 tokens at once: idx and w are both [5, 2]."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "展平成 10 个槽位，按专家编号 argsort，同一专家的排成一段。",
+   "chunks": [
+    {
+     "zh": "展平成 10 个槽位，按专家编号 argsort，",
+     "say": "展平成 10 个槽位，按专家编号做 argsort，",
+     "en": "Flatten into 10 slots and argsort by expert id,"
+    },
+    {
+     "zh": "同一专家的排成一段。",
+     "say": "同一专家的排成一段。",
+     "en": "so slots of the same expert form one contiguous segment."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "order // 2 就是 token 编号：xs = x[tok]，形状 [10, 6]。",
+   "chunks": [
+    {
+     "zh": "order // 2 就是 token 编号：xs = x[tok]，",
+     "say": "order 整除 2 就是 token 编号，xs 等于 x 按 tok 取行，",
+     "en": "order // 2 gives the token ids: xs = x[tok],"
+    },
+    {
+     "zh": "形状 [10, 6]。",
+     "say": "形状是 10 乘 6。",
+     "en": "with shape [10, 6]."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个专家对自己那一段做一次矩阵乘，专家 1、7 直接跳过。",
+   "chunks": [
+    {
+     "zh": "每个专家对自己那一段做一次矩阵乘，",
+     "say": "每个专家对自己那一段做一次矩阵乘，",
+     "en": "Each expert does one matmul on its own segment;"
+    },
+    {
+     "zh": "专家 1、7 直接跳过。",
+     "say": "专家 1 和 7 直接跳过。",
+     "en": "experts 1 and 7 are simply skipped."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "输出乘上门控值，再用 index_add_ 加回原 token 那一行。",
+   "chunks": [
+    {
+     "zh": "输出乘上门控值，",
+     "say": "输出乘上门控值，",
+     "en": "Multiply the outputs by the gate values,"
+    },
+    {
+     "zh": "再用 index_add_ 加回原 token 那一行。",
+     "say": "再用 index add 加回原 token 那一行。",
+     "en": "then index_add_ them back into each token's original row."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "「猫」的两份输出要累加，直接赋值会互相覆盖。",
+   "chunks": [
+    {
+     "zh": "「猫」的两份输出要累加，直接赋值会互相覆盖。",
+     "say": "「猫」的两份输出要累加，直接赋值会互相覆盖。",
+     "en": "\"Cat\"'s two outputs must be accumulated; plain assignment would overwrite one."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "「猫」= 0.747 × FFN₂ + 0.253 × FFN₄，每一维都能验算。",
+   "chunks": [
+    {
+     "zh": "「猫」= 0.747 × FFN₂ + 0.253 × FFN₄，",
+     "say": "「猫」等于零点七四七乘 FFN 2，加上零点二五三乘 FFN 4，",
+     "en": "\"Cat\" = 0.747 × FFN₂ + 0.253 × FFN₄,"
+    },
+    {
+     "zh": "每一维都能验算。",
+     "say": "每一维都能验算。",
+     "en": "and every dimension can be checked by hand."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再加上共享专家和残差，就是这一层的输出 h。",
+   "chunks": [
+    {
+     "zh": "再加上共享专家和残差，就是这一层的输出 h。",
+     "say": "再加上共享专家和残差，就是这一层的输出 h。",
+     "en": "Add the shared expert and the residual, and you get this layer's output h."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试手撕：展平、argsort、按段算、乘门控、index_add_。",
+   "chunks": [
+    {
+     "zh": "面试手撕：",
+     "say": "面试手撕：",
+     "en": "Interview coding:"
+    },
+    {
+     "zh": "展平、argsort、按段算、乘门控、index_add_。",
+     "say": "展平、argsort、按段算、乘门控、index add。",
+     "en": "flatten, argsort, compute per segment, apply gates, index_add_."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "64 个 token、128 个槽位，平均每个专家 16 个；专家 2 却拿了 42 个。",
+   "chunks": [
+    {
+     "zh": "64 个 token、128 个槽位，平均每个专家 16 个；",
+     "say": "64 个 token、128 个槽位，平均每个专家 16 个；",
+     "en": "64 tokens, 128 slots: 16 per expert on average;"
+    },
+    {
+     "zh": "专家 2 却拿了 42 个。",
+     "say": "专家 2 却拿了 42 个。",
+     "en": "yet expert 2 grabs 42."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "原因一：token 共有一个方向 μ，每个 logit 里都含 μ·eᵢ。",
+   "chunks": [
+    {
+     "zh": "原因一：token 共有一个方向 μ，",
+     "say": "原因一：token 共有一个方向缪，",
+     "en": "Cause one: tokens share a common direction μ,"
+    },
+    {
+     "zh": "每个 logit 里都含 μ·eᵢ。",
+     "say": "每个 logit 里都含有缪点乘 e i。",
+     "en": "so every logit contains μ·eᵢ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "μ·eᵢ 对谁都一样：专家 2 最大、专家 3 第二，正是最忙的两个。",
+   "chunks": [
+    {
+     "zh": "μ·eᵢ 对谁都一样：专家 2 最大、专家 3 第二，",
+     "say": "缪点乘 e i 对谁都一样，专家 2 最大、专家 3 第二，",
+     "en": "μ·eᵢ is the same for every token: expert 2 is largest, expert 3 second,"
+    },
+    {
+     "zh": "正是最忙的两个。",
+     "say": "正是最忙的两个。",
+     "en": "exactly the two busiest experts."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "把 μ 减掉再路由，负载就变成 11 到 21。",
+   "chunks": [
+    {
+     "zh": "把 μ 减掉再路由，负载就变成 11 到 21。",
+     "say": "把缪减掉再路由，负载就变成 11 到 21。",
+     "en": "Subtract μ before routing, and loads become 11 to 21."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "原因二：多分到 token → 训得更好 → 更常被选，富者愈富。",
+   "chunks": [
+    {
+     "zh": "原因二：多分到 token → 训得更好 → 更常被选，",
+     "say": "原因二：多分到 token，就训得更好，就更常被选，",
+     "en": "Cause two: more tokens → better trained → picked more often,"
+    },
+    {
+     "zh": "富者愈富。",
+     "say": "富者愈富。",
+     "en": "the rich get richer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代价：buffer 预先定好，容量 = CF × T·K / N，CF = 1 时是 16。",
+   "chunks": [
+    {
+     "zh": "代价：buffer 预先定好，容量 = CF × T·K / N，",
+     "say": "代价是：buffer 预先定好，容量等于 CF 乘以 T 乘 K 除以 N，",
+     "en": "The cost: buffers are preallocated, capacity = CF × T·K / N,"
+    },
+    {
+     "zh": "CF = 1 时是 16。",
+     "say": "CF 等于 1 时是 16。",
+     "en": "which is 16 when CF = 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "超出的 34 个槽位被丢掉，占 26.6%，只靠残差进下一层。",
+   "chunks": [
+    {
+     "zh": "超出的 34 个槽位被丢掉，占 26.6%，",
+     "say": "超出的 34 个槽位被丢掉，占百分之二十六点六，",
+     "en": "The 34 overflow slots are dropped, 26.6% of all,"
+    },
+    {
+     "zh": "只靠残差进下一层。",
+     "say": "只靠残差进入下一层。",
+     "en": "reaching the next layer only through the residual."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "调大 CF：2.0 还丢 7.8%，要 2.625 才一个不丢。",
+   "chunks": [
+    {
+     "zh": "调大 CF：2.0 还丢 7.8%，要 2.625 才一个不丢。",
+     "say": "调大 CF：二点零还丢百分之七点八，要二点六二五才一个不丢。",
+     "en": "Raise CF: 2.0 still drops 7.8%; only 2.625 drops nothing."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可那时 8 个 buffer 共 336 格，只用 128 格，空槽白算。",
+   "chunks": [
+    {
+     "zh": "可那时 8 个 buffer 共 336 格，只用 128 格，",
+     "say": "可那时 8 个 buffer 一共 336 格，只用了 128 格，",
+     "en": "But then the 8 buffers hold 336 slots and only 128 are used,"
+    },
+    {
+     "zh": "空槽白算。",
+     "say": "空槽都是白算。",
+     "en": "so the empty slots are wasted compute."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：CF 大了浪费 buffer 和通信，小了丢 token。",
+   "chunks": [
+    {
+     "zh": "面试：CF 大了浪费 buffer 和通信，小了丢 token。",
+     "say": "面试要点：CF 大了浪费 buffer 和通信，小了就丢 token。",
+     "en": "Interview: large CF wastes buffer and communication; small CF drops tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "fᵢ = 槽位数 × N/(K·T)，均衡时都是 1；但它是计数，没有梯度。",
+   "chunks": [
+    {
+     "zh": "fᵢ = 槽位数 × N/(K·T)，均衡时都是 1；",
+     "say": "f i 等于槽位数乘以 N 除以 K 乘 T，均衡时都是 1；",
+     "en": "fᵢ = slot count × N/(K·T), equal to 1 when balanced;"
+    },
+    {
+     "zh": "但它是计数，没有梯度。",
+     "say": "但它是计数，没有梯度。",
+     "en": "but it's a count, so it has no gradient."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Pᵢ 是平均 softmax 概率，可导：专家 2 是 0.312。",
+   "chunks": [
+    {
+     "zh": "Pᵢ 是平均 softmax 概率，可导：专家 2 是 0.312。",
+     "say": "P i 是平均 softmax 概率，可导，专家 2 是零点三一二。",
+     "en": "Pᵢ is the mean softmax probability, differentiable: 0.312 for expert 2."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "L = Σ fᵢ·Pᵢ：fᵢ 当常数权重，梯度只走 Pᵢ。",
+   "chunks": [
+    {
+     "zh": "L = Σ fᵢ·Pᵢ：fᵢ 当常数权重，梯度只走 Pᵢ。",
+     "say": "L 等于求和 f i 乘 P i：f i 当作常数权重，梯度只走 P i。",
+     "en": "L = Σ fᵢ·Pᵢ: fᵢ acts as a constant weight; gradients flow only through Pᵢ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "专家 2 这一项 2.625 × 0.312 = 0.819，8 项合计约 1.43。",
+   "chunks": [
+    {
+     "zh": "专家 2 这一项 2.625 × 0.312 = 0.819，",
+     "say": "专家 2 这一项是二点六二五乘零点三一二，等于零点八一九，",
+     "en": "Expert 2's term: 2.625 × 0.312 = 0.819;"
+    },
+    {
+     "zh": "8 项合计约 1.43。",
+     "say": "8 项合计约一点四三。",
+     "en": "the 8 terms sum to about 1.43."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "完全均衡是 1，挤进 2 个专家是 4 = N/K，去掉 μ 那批是 1.03。",
+   "chunks": [
+    {
+     "zh": "完全均衡是 1，挤进 2 个专家是 4 = N/K，",
+     "say": "完全均衡是 1，挤进 2 个专家是 4，也就是 N 除以 K，",
+     "en": "Perfect balance gives 1; crowding into 2 experts gives 4 = N/K;"
+    },
+    {
+     "zh": "去掉 μ 那批是 1.03。",
+     "say": "去掉缪的那批是一点零三。",
+     "en": "the batch with μ removed gives 1.03."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "对 logit 求导，看梯度往哪推：∂L/∂zᵢ = sᵢ(fᵢ − Σⱼ fⱼsⱼ)/T。",
+   "chunks": [
+    {
+     "zh": "对 logit 求导，看梯度往哪推：",
+     "say": "对 logit 求导，看梯度往哪推：",
+     "en": "Differentiate w.r.t. the logits to see where the gradient pushes:"
+    },
+    {
+     "zh": "∂L/∂zᵢ = sᵢ(fᵢ − Σⱼ fⱼsⱼ)/T。",
+     "say": "L 对 z i 的偏导，等于 s i 乘以括号里 f i 减去求和 f j s j，再除以 T。",
+     "en": "∂L/∂zᵢ = sᵢ(fᵢ − Σⱼ fⱼsⱼ)/T."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "括号 = 专家负载 − 这个 token 眼里的平均负载，猫是 1.777。",
+   "chunks": [
+    {
+     "zh": "括号 = 专家负载 − 这个 token 眼里的平均负载，",
+     "say": "括号里是专家负载减去这个 token 眼里的平均负载，",
+     "en": "The bracket = expert load − the average load as seen by this token;"
+    },
+    {
+     "zh": "猫是 1.777。",
+     "say": "「猫」是一点七七七。",
+     "en": "for \"cat\" it's 1.777."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "专家 2 的 2.625 大于 1.777，梯度为正、被压低；其余 7 个被抬高。",
+   "chunks": [
+    {
+     "zh": "专家 2 的 2.625 大于 1.777，梯度为正、被压低；",
+     "say": "专家 2 的二点六二五大于一点七七七，梯度为正，被压低；",
+     "en": "Expert 2's 2.625 exceeds 1.777: positive gradient, pushed down;"
+    },
+    {
+     "zh": "其余 7 个被抬高。",
+     "say": "其余 7 个被抬高。",
+     "en": "the other 7 are pushed up."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Σfᵢ² 没有梯度；只压 ΣPᵢ²，argmax 仍可能扎堆。",
+   "chunks": [
+    {
+     "zh": "Σfᵢ² 没有梯度；只压 ΣPᵢ²，",
+     "say": "求和 f i 的平方没有梯度；只压求和 P i 的平方，",
+     "en": "Σfᵢ² has no gradient; penalizing only ΣPᵢ²,"
+    },
+    {
+     "zh": "argmax 仍可能扎堆。",
+     "say": "argmax 仍可能扎堆。",
+     "en": "the argmax can still pile up."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "z-loss 另管数值稳定：惩罚 logsumexp 的平方。",
+   "chunks": [
+    {
+     "zh": "z-loss 另管数值稳定：惩罚 logsumexp 的平方。",
+     "say": "z loss 另外管数值稳定，惩罚 log sum exp 的平方。",
+     "en": "z-loss handles numerical stability separately: it penalizes logsumexp squared."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：fᵢ 不可导给方向，Pᵢ 可导传梯度。",
+   "chunks": [
+    {
+     "zh": "面试：fᵢ 不可导给方向，Pᵢ 可导传梯度。",
+     "say": "面试要点：f i 不可导，给方向；P i 可导，传梯度。",
+     "en": "Interview: non-differentiable fᵢ gives direction; differentiable Pᵢ carries gradient."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "16 个专家选 2 个，只有 C(16,2) = 120 种组合。",
+   "chunks": [
+    {
+     "zh": "16 个专家选 2 个，只有 C(16,2) = 120 种组合。",
+     "say": "16 个专家选 2 个，只有 C 16 取 2，等于 120 种组合。",
+     "en": "Choosing 2 of 16 experts gives only C(16,2) = 120 combinations."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "切成 4 份：64 选 8，参数算力不变，组合数变成约 44 亿。",
+   "chunks": [
+    {
+     "zh": "切成 4 份：64 选 8，参数算力不变，",
+     "say": "切成 4 份，变成 64 选 8，参数和算力不变，",
+     "en": "Split each into 4: choose 8 of 64, same params and compute,"
+    },
+    {
+     "zh": "组合数变成约 44 亿。",
+     "say": "组合数变成约 44 亿。",
+     "en": "but about 4.4 billion combinations."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再加 2 个共享专家、路由改选 6 个：16B 模型每个 token 只用 2.8B。",
+   "chunks": [
+    {
+     "zh": "再加 2 个共享专家、路由改选 6 个：",
+     "say": "再加 2 个共享专家，路由改选 6 个：",
+     "en": "Add 2 shared experts and route to 6:"
+    },
+    {
+     "zh": "16B 模型每个 token 只用 2.8B。",
+     "say": "16 B 的模型，每个 token 只用二点八 B。",
+     "en": "a 16B model uses only 2.8B per token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解：专家按话题分工。路由统计里看不出话题，更多跟着词和句法。",
+   "chunks": [
+    {
+     "zh": "误解：专家按话题分工。路由统计里看不出话题，",
+     "say": "误解：专家按话题分工。其实路由统计里看不出话题，",
+     "en": "Myth: experts specialize by topic. Routing stats show no topic split;"
+    },
+    {
+     "zh": "更多跟着词和句法。",
+     "say": "更多是跟着词和句法。",
+     "en": "routing follows tokens and syntax more."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：细粒度让组合更灵活，共享专家吸收通用知识。",
+   "chunks": [
+    {
+     "zh": "面试：细粒度让组合更灵活，共享专家吸收通用知识。",
+     "say": "面试要点：细粒度让组合更灵活，共享专家吸收通用知识。",
+     "en": "Interview: fine-grained experts combine flexibly; shared ones hold common knowledge."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "aux 的两难：α = 0.01 管不住，α = 3 均衡了，loss 却涨 22%。",
+   "chunks": [
+    {
+     "zh": "aux 的两难：α = 0.01 管不住，α = 3 均衡了，",
+     "say": "aux 的两难：阿尔法等于零点零一管不住，阿尔法等于 3 均衡了，",
+     "en": "The aux dilemma: α = 0.01 can't control it; α = 3 balances load,"
+    },
+    {
+     "zh": "loss 却涨 22%。",
+     "say": "loss 却涨了百分之二十二。",
+     "en": "but loss rises 22%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解：aux loss 提升效果。它只管负载，还和任务梯度抢路由器。",
+   "chunks": [
+    {
+     "zh": "误解：aux loss 提升效果。它只管负载，",
+     "say": "误解：aux loss 能提升效果。其实它只管负载，",
+     "en": "Myth: aux loss improves quality. It only manages load,"
+    },
+    {
+     "zh": "还和任务梯度抢路由器。",
+     "say": "还和任务梯度抢路由器。",
+     "en": "and competes with the task gradient for the router."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "V3 给每个专家一个 bias：选谁看 s + b，权重仍用 s。",
+   "chunks": [
+    {
+     "zh": "V3 给每个专家一个 bias：选谁看 s + b，",
+     "say": "V3 给每个专家一个 bias，选谁看 s 加 b，",
+     "en": "V3 gives each expert a bias: selection uses s + b,"
+    },
+    {
+     "zh": "权重仍用 s。",
+     "say": "权重仍然用 s。",
+     "en": "while the weights still use s."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "b 不进 loss、不求梯度：每步结束，过载减 γ，欠载加 γ。",
+   "chunks": [
+    {
+     "zh": "b 不进 loss、不求梯度：每步结束，过载减 γ，",
+     "say": "b 不进 loss，也不求梯度：每步结束时，过载的减伽马，",
+     "en": "b is outside the loss, no gradient: after each step, overloaded experts subtract γ,"
+    },
+    {
+     "zh": "欠载加 γ。",
+     "say": "欠载的加伽马。",
+     "en": "underloaded ones add γ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "回到这 64 个 token，第 1 轮：过载的 b 减 0.01，欠载的加 0.01。",
+   "chunks": [
+    {
+     "zh": "回到这 64 个 token，第 1 轮：过载的 b 减 0.01，",
+     "say": "回到这 64 个 token，第 1 轮：过载的 b 减零点零一，",
+     "en": "Back to these 64 tokens, round 1: overloaded b's drop by 0.01,"
+    },
+    {
+     "zh": "欠载的加 0.01。",
+     "say": "欠载的加零点零一。",
+     "en": "underloaded ones rise by 0.01."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "新的 bias 下，专家 2 少收一个：42 → 41。",
+   "chunks": [
+    {
+     "zh": "新的 bias 下，专家 2 少收一个：42 → 41。",
+     "say": "在新的 bias 下，专家 2 少收一个，从 42 变成 41。",
+     "en": "With the new bias, expert 2 takes one fewer: 42 → 41."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "迭代 30 轮，负载收在 14 到 17；专家 2 的 b 到了 −0.22。",
+   "chunks": [
+    {
+     "zh": "迭代 30 轮，负载收在 14 到 17；",
+     "say": "迭代 30 轮，负载收在 14 到 17；",
+     "en": "After 30 rounds, loads settle at 14 to 17;"
+    },
+    {
+     "zh": "专家 2 的 b 到了 −0.22。",
+     "say": "专家 2 的 b 到了负零点二二。",
+     "en": "expert 2's b reaches −0.22."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "看「小」：专家 3 加上 b 后掉出前二，专家 1 入选。",
+   "chunks": [
+    {
+     "zh": "看「小」：专家 3 加上 b 后掉出前二，专家 1 入选。",
+     "say": "看「小」：专家 3 加上 b 之后掉出前二，专家 1 入选。",
+     "en": "Look at \"small\": with b added, expert 3 drops out of the top 2 and expert 1 gets in."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "权重仍只用原始 s：0.491 / 0.509，b 不进去。",
+   "chunks": [
+    {
+     "zh": "权重仍只用原始 s：0.491 / 0.509，b 不进去。",
+     "say": "权重仍只用原始的 s，是零点四九一和零点五零九，b 不进去。",
+     "en": "Weights still use only the raw s: 0.491 / 0.509; b stays out."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具实验：bias 把最忙压到 1.09 倍，loss 不变；V3 用 γ = 0.001。",
+   "chunks": [
+    {
+     "zh": "玩具实验：bias 把最忙压到 1.09 倍，loss 不变；",
+     "say": "玩具实验里，bias 把最忙的压到一点零九倍，loss 不变；",
+     "en": "Toy experiment: bias brings the busiest down to 1.09×, with unchanged loss;"
+    },
+    {
+     "zh": "V3 用 γ = 0.001。",
+     "say": "V3 用的是伽马等于零点零零一。",
+     "en": "V3 uses γ = 0.001."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：bias 只改选谁，不进权重、不产生梯度。",
+   "chunks": [
+    {
+     "zh": "面试：bias 只改选谁，不进权重、不产生梯度。",
+     "say": "面试要点：bias 只改选谁，不进权重，也不产生梯度。",
+     "en": "Interview: bias only changes selection; it's not in the weights and has no gradient."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "专家并行：专家分到各张卡，dispatch 用 all-to-all 发出隐藏向量。",
+   "chunks": [
+    {
+     "zh": "专家并行：专家分到各张卡，",
+     "say": "专家并行：专家分到各张卡上，",
+     "en": "Expert parallelism: experts are spread across GPUs;"
+    },
+    {
+     "zh": "dispatch 用 all-to-all 发出隐藏向量。",
+     "say": "dispatch 用 all to all 把隐藏向量发出去。",
+     "en": "dispatch sends hidden vectors via all-to-all."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "发的是激活，不是权重：每个 token 每层 114,688 字节。",
+   "chunks": [
+    {
+     "zh": "发的是激活，不是权重：",
+     "say": "发的是激活，不是权重：",
+     "en": "What's sent is activations, not weights:"
+    },
+    {
+     "zh": "每个 token 每层 114,688 字节。",
+     "say": "每个 token 每层 114688 字节。",
+     "en": "114,688 bytes per token per layer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "算完再一次 all-to-all（combine）发回，乘门控相加。",
+   "chunks": [
+    {
+     "zh": "算完再一次 all-to-all（combine）发回，",
+     "say": "算完再做一次 all to all，也就是 combine，发回来，",
+     "en": "After computing, another all-to-all (combine) sends them back,"
+    },
+    {
+     "zh": "乘门控相加。",
+     "say": "乘上门控再相加。",
+     "en": "where they're gated and summed."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一步要等最忙的卡：42 比 16，慢到 2.6 倍。",
+   "chunks": [
+    {
+     "zh": "一步要等最忙的卡：42 比 16，慢到 2.6 倍。",
+     "say": "一步要等最忙的那张卡：42 比 16，慢到二点六倍。",
+     "en": "Each step waits for the busiest GPU: 42 vs 16, 2.6× slower."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "bias 均衡后最忙的卡只收 17 个：只慢 1.06 倍。",
+   "chunks": [
+    {
+     "zh": "bias 均衡后最忙的卡只收 17 个：只慢 1.06 倍。",
+     "say": "bias 均衡之后，最忙的卡只收 17 个，只慢一点零六倍。",
+     "en": "After bias balancing, the busiest GPU gets only 17: just 1.06× slower."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "V3 还限制每个 token 最多去 4 个节点，少走慢的跨节点链路。",
+   "chunks": [
+    {
+     "zh": "V3 还限制每个 token 最多去 4 个节点，",
+     "say": "V3 还限制每个 token 最多去 4 个节点，",
+     "en": "V3 also limits each token to at most 4 nodes,"
+    },
+    {
+     "zh": "少走慢的跨节点链路。",
+     "say": "少走慢的跨节点链路。",
+     "en": "reducing traffic over slow inter-node links."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解：MoE 省显存。FP8 的 671B 要 671 GB，8 张 80 GB 都装不下。",
+   "chunks": [
+    {
+     "zh": "误解：MoE 省显存。FP8 的 671B 要 671 GB，",
+     "say": "误解：MoE 省显存。FP8 的 671 B 要 671 G B，",
+     "en": "Myth: MoE saves memory. 671B in FP8 needs 671 GB,"
+    },
+    {
+     "zh": "8 张 80 GB 都装不下。",
+     "say": "8 张 80 G B 的卡都装不下。",
+     "en": "which doesn't even fit on 8 × 80 GB GPUs."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：前向两次 all-to-all，负载均衡就是计算和通信的均衡。",
+   "chunks": [
+    {
+     "zh": "面试：前向两次 all-to-all，",
+     "say": "面试要点：前向有两次 all to all，",
+     "en": "Interview: the forward pass has two all-to-alls;"
+    },
+    {
+     "zh": "负载均衡就是计算和通信的均衡。",
+     "say": "负载均衡就是计算和通信的均衡。",
+     "en": "load balancing means balancing both compute and communication."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "总参数定显存，激活参数定算力：V3 是 671B / 37.6B",
+   "chunks": [
+    {
+     "zh": "总参数定显存，激活参数定算力：V3 是 671B / 37.6B",
+     "say": "总参数定显存，激活参数定算力：V3 是 671 B 和三十七点六 B。",
+     "en": "Total params set memory, activated params set compute: V3 is 671B / 37.6B"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "路由：点积打分 → softmax 或 sigmoid → Top-K → 归一化",
+   "chunks": [
+    {
+     "zh": "路由：",
+     "say": "路由：",
+     "en": "Routing:"
+    },
+    {
+     "zh": "点积打分 → softmax 或",
+     "say": "点积打分，再 softmax 或",
+     "en": "dot-product scores → softmax or"
+    },
+    {
+     "zh": "sigmoid → Top-K → 归一化",
+     "say": "sigmoid，然后 Top K，最后归一化。",
+     "en": "sigmoid → Top-K → renormalize"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "实现：展平、argsort、按段算、乘门控、index_add_",
+   "chunks": [
+    {
+     "zh": "实现：展平、argsort、按段算、乘门控、index_add_",
+     "say": "实现：展平、argsort、按段算、乘门控、index add。",
+     "en": "Implementation: flatten, argsort, per-segment compute, gate, index_add_"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "不均衡：最忙的卡拖慢一步，超出容量就丢 token",
+   "chunks": [
+    {
+     "zh": "不均衡：最忙的卡拖慢一步，超出容量就丢 token",
+     "say": "不均衡：最忙的卡拖慢一步，超出容量就丢 token。",
+     "en": "Imbalance: the busiest GPU slows the step; overflow beyond capacity drops tokens"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "aux loss：fᵢ 给方向、Pᵢ 传梯度，α 大了伤效果",
+   "chunks": [
+    {
+     "zh": "aux loss：fᵢ 给方向、Pᵢ 传梯度，α 大了伤效果",
+     "say": "aux loss：f i 给方向、P i 传梯度，阿尔法大了伤效果。",
+     "en": "Aux loss: fᵢ gives direction, Pᵢ carries gradient; a large α hurts quality"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "V3 的 bias 只改选谁，不进权重、不产生梯度",
+   "chunks": [
+    {
+     "zh": "V3 的 bias 只改选谁，不进权重、不产生梯度",
+     "say": "V3 的 bias 只改选谁，不进权重，也不产生梯度。",
+     "en": "V3's bias only changes selection; no effect on weights, no gradients"
+    }
+   ]
+  }
+ ]
+}

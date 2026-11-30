@@ -1,0 +1,808 @@
+1
+00:00:00,050 --> 00:00:05,163
+ASR, Part 2: From audio vectors to a line of text
+
+2
+00:00:05,183 --> 00:00:08,481
+The alignment problem · CTC · Whisper decoding
+
+3
+00:00:08,501 --> 00:00:13,079
+Streaming & LLM-based ASR · Evaluation
+
+4
+00:00:13,917 --> 00:00:17,656
+Last time: the mic measures sound 16,000 times per second,
+
+5
+00:00:17,676 --> 00:00:20,663
+which is called a 16 kHz sample rate.
+
+6
+00:00:20,683 --> 00:00:23,970
+Each sample is a decimal between −1 and 1,
+
+7
+00:00:23,990 --> 00:00:27,198
+so 30 seconds gives 480,000 of them.
+
+8
+00:00:27,450 --> 00:00:29,589
+Then we cut a frame every 10 ms
+
+9
+00:00:29,609 --> 00:00:35,497
+and measure how strong each frequency (pitch) is in that slice.
+
+10
+00:00:35,517 --> 00:00:38,629
+80 frequency channels × 3000 frames:
+
+11
+00:00:38,649 --> 00:00:42,961
+30 seconds becomes an [80, 3000] table.
+
+12
+00:00:43,217 --> 00:00:46,631
+The encoder turns this table into 1500 positions,
+
+13
+00:00:46,651 --> 00:00:49,430
+each covering 20 ms.
+
+14
+00:00:49,450 --> 00:00:55,855
+Each position is a vector, a list of numbers: here 768 of them,
+
+15
+00:00:55,875 --> 00:00:58,330
+called 768-dimensional.
+
+16
+00:00:58,350 --> 00:01:02,999
+Together that's [1500, 768]. This episode's goal:
+
+17
+00:01:03,019 --> 00:01:06,139
+turn it into a line of text.
+
+18
+00:01:06,383 --> 00:01:08,876
+This episode has five steps.
+
+19
+00:01:11,617 --> 00:01:14,924
+Training data only gives audio plus the text "ni hao" (hello),
+
+20
+00:01:14,944 --> 00:01:18,494
+without saying at which millisecond "ni" starts.
+
+21
+00:01:19,350 --> 00:01:23,698
+0.4 s is 20 positions, but there are only 2 characters:
+
+22
+00:01:23,718 --> 00:01:26,333
+which positions are "ni"?
+
+23
+00:01:26,883 --> 00:01:29,373
+Split A: the first 3 positions are silence,
+
+24
+00:01:29,393 --> 00:01:34,130
+then 7 "ni", 8 "hao", and 2 silent at the end.
+
+25
+00:01:34,150 --> 00:01:38,254
+Split B shifts the boundary two slots later, and also makes sense:
+
+26
+00:01:38,274 --> 00:01:41,930
+the tail of "ni" and the start of "hao" run together anyway.
+
+27
+00:01:41,950 --> 00:01:46,527
+Which character or silence each position maps to is called alignment.
+
+28
+00:01:46,547 --> 00:01:48,996
+The data doesn't contain it.
+
+29
+00:01:49,250 --> 00:01:54,050
+Label it by hand? Whisper's training audio is 680,000 hours,
+
+30
+00:01:54,070 --> 00:01:57,154
+about 122.4 billion positions.
+
+31
+00:01:58,217 --> 00:02:02,372
+The naive idea: write a character at every position,
+
+32
+00:02:02,392 --> 00:02:05,163
+then merge adjacent repeats.
+
+33
+00:02:05,183 --> 00:02:08,735
+Two problems: what goes at silent positions?
+
+34
+00:02:08,755 --> 00:02:12,505
+And "xie xie" (thanks) would collapse into a single "xie".
+
+35
+00:02:12,750 --> 00:02:19,253
+Three main approaches avoid frame-level labels. First: CTC.
+
+36
+00:02:19,783 --> 00:02:22,640
+Recap: the alignment problem.
+
+37
+00:02:24,883 --> 00:02:29,799
+CTC's trick: add a blank symbol ε to the vocabulary,
+
+38
+00:02:29,819 --> 00:02:32,597
+meaning "write nothing at this position".
+
+39
+00:02:32,617 --> 00:02:37,463
+Pick one symbol per position; the sequence is called a path.
+
+40
+00:02:37,483 --> 00:02:42,897
+Path to text takes two steps. Step 1: collapse adjacent repeats.
+
+41
+00:02:42,917 --> 00:02:47,954
+Step 2: delete every ε. We get "ni hao".
+
+42
+00:02:48,217 --> 00:02:51,380
+Why do we need ε? Without it,
+
+43
+00:02:51,400 --> 00:02:54,597
+"xie xie xie" collapses to a single "xie".
+
+44
+00:02:54,617 --> 00:02:56,919
+With ε in between, it works:
+
+45
+00:02:56,939 --> 00:03:05,229
+xie xie ε xie → xie ε xie → xie xie. The order can't be swapped.
+
+46
+00:03:07,083 --> 00:03:13,808
+ε also absorbs silence: gaps at the start, middle and end are all ε.
+
+47
+00:03:14,050 --> 00:03:17,286
+At each position the model outputs a probability distribution:
+
+48
+00:03:17,306 --> 00:03:22,081
+one number from 0 to 1 per symbol, summing to 1.
+
+49
+00:03:22,317 --> 00:03:27,555
+To compute by hand, use just 4 positions. The full table is on the left:
+
+50
+00:03:27,575 --> 00:03:29,963
+each column is one distribution.
+
+51
+00:03:29,983 --> 00:03:33,976
+A path's probability: each position picks independently,
+
+52
+00:03:33,996 --> 00:03:41,202
+so multiply the chosen probabilities. ni ε hao ε gives 0.126.
+
+53
+00:03:41,250 --> 00:03:45,783
+With 4 positions, 15 paths collapse to "ni hao".
+
+54
+00:03:45,803 --> 00:03:48,734
+P(ni hao) is their sum.
+
+55
+00:03:49,283 --> 00:03:54,029
+Path counts explode: 8 positions already give 210;
+
+56
+00:03:54,049 --> 00:03:58,064
+a real sentence gives a 339-digit number.
+
+57
+00:03:58,917 --> 00:04:02,061
+Recap: the rules of CTC.
+
+58
+00:04:04,317 --> 00:04:07,987
+How to sum without enumerating? The probability table is on the left;
+
+59
+00:04:08,007 --> 00:04:13,685
+insert ε before, between and after "ni hao" to get 5 states.
+
+60
+00:04:14,217 --> 00:04:19,393
+Draw a grid: rows are the 5 states, columns the 4 positions.
+
+61
+00:04:19,413 --> 00:04:23,600
+Every path is a route from left to right.
+
+62
+00:04:24,350 --> 00:04:29,956
+Each cell stores α: the total probability of all routes reaching it.
+
+63
+00:04:29,976 --> 00:04:33,690
+Like counting the ways to reach an intersection.
+
+64
+00:04:33,750 --> 00:04:36,837
+From the previous column there are only three moves:
+
+65
+00:04:36,857 --> 00:04:42,959
+stay in the row, move down one, or skip an ε and move down two.
+
+66
+00:04:43,017 --> 00:04:46,821
+Skipping ε is allowed only between two different characters;
+
+67
+00:04:46,841 --> 00:04:51,023
+skip the ε inside "xie xie" and they'd be merged.
+
+68
+00:04:51,083 --> 00:04:55,572
+Column 1: routes can only start at the leading ε or "ni",
+
+69
+00:04:55,592 --> 00:05:00,281
+so the values are 0.2 and 0.7, the rest 0.
+
+70
+00:05:00,617 --> 00:05:05,651
+Rule: add the incoming α values, then multiply by this position's probability.
+
+71
+00:05:05,671 --> 00:05:12,225
+Column 2, ε row: 0.2 × 0.5 = 0.1.
+
+72
+00:05:12,983 --> 00:05:17,122
+"ni" row: same row 0.7, plus the row above 0.2,
+
+73
+00:05:17,142 --> 00:05:21,300
+times 0.3 = 0.27.
+
+74
+00:05:21,650 --> 00:05:26,333
+Middle ε: same row is 0, the "ni" row above is 0.7,
+
+75
+00:05:26,353 --> 00:05:30,337
+times 0.5 = 0.35.
+
+76
+00:05:30,683 --> 00:05:33,540
+"hao": it can come from "ni" by skipping ε,
+
+77
+00:05:33,560 --> 00:05:40,479
+0.7 × 0.2 = 0.14; the final ε is still 0.
+
+78
+00:05:41,017 --> 00:05:48,398
+Column 3's top three cells, same way: 0.03, 0.037, 0.186.
+
+79
+00:05:48,850 --> 00:05:53,671
+"hao" has all three incoming routes; times 0.6 gives 0.456;
+
+80
+00:05:53,691 --> 00:05:57,095
+the final ε gets a value for the first time.
+
+81
+00:05:57,650 --> 00:05:59,157
+Column 4 filled in:
+
+82
+00:05:59,177 --> 00:06:08,538
+0.018, 0.0067, 0.1338, 0.2037, 0.2988.
+
+83
+00:06:09,783 --> 00:06:12,686
+Recap: the forward algorithm.
+
+84
+00:06:15,517 --> 00:06:19,086
+Valid endpoints are "hao" or the final ε in the last column:
+
+85
+00:06:19,106 --> 00:06:25,117
+P = 0.2037 + 0.2988 = 0.5025.
+
+86
+00:06:25,850 --> 00:06:31,969
+Training minimizes the loss: −ln P. It's 0 when P = 1,
+
+87
+00:06:31,989 --> 00:06:37,295
+and grows as P shrinks; for this toy it's 0.688.
+
+88
+00:06:38,350 --> 00:06:43,255
+Sanity check: 4 positions, 3 symbols, 81 paths in total;
+
+89
+00:06:43,275 --> 00:06:48,403
+summing the 15 valid ones also gives 0.5025.
+
+90
+00:06:48,450 --> 00:06:54,452
+Filling the table takes only rows × columns cells: ~450k for a real sentence,
+
+91
+00:06:54,472 --> 00:06:58,066
+versus a 339-digit number to enumerate.
+
+92
+00:06:58,817 --> 00:07:03,522
+Inference goes the other way: given audio, find the most likely text.
+
+93
+00:07:03,542 --> 00:07:08,271
+The simplest is greedy: take the max at each position.
+
+94
+00:07:08,517 --> 00:07:12,600
+But the most likely path ≠ the most likely text.
+
+95
+00:07:12,620 --> 00:07:19,318
+A 2-position counterexample: greedy yields the empty string, 0.36.
+
+96
+00:07:19,750 --> 00:07:24,812
+The three "hao" paths are each small, but sum to 0.64:
+
+97
+00:07:24,832 --> 00:07:27,075
+greedy picked wrong.
+
+98
+00:07:27,617 --> 00:07:32,515
+So use prefix beam search: merge probabilities of the same text prefix,
+
+99
+00:07:32,535 --> 00:07:37,820
+keep only the top few, and optionally add language model scores.
+
+100
+00:07:39,350 --> 00:07:45,763
+CTC's weakness: positions are independent and ignore what was already written.
+
+101
+00:07:45,783 --> 00:07:49,636
+So homophones slip: "tianqi" (weather) gets the wrong "qi",
+
+102
+00:07:49,656 --> 00:07:52,689
+and a language model has to fix it.
+
+103
+00:07:52,950 --> 00:07:56,573
+Recap: CTC training and decoding.
+
+104
+00:07:58,317 --> 00:08:01,148
+How to answer CTC in an interview.
+
+105
+00:08:03,883 --> 00:08:07,154
+Approach two: the encoder produces 1500 vectors,
+
+106
+00:08:07,174 --> 00:08:11,730
+and the decoder writes one token at a time, like GPT.
+
+107
+00:08:11,750 --> 00:08:17,081
+Tokens are small pieces of text; in English, usually a word or part of one;
+
+108
+00:08:17,101 --> 00:08:20,604
+Whisper's vocabulary has 51,865.
+
+109
+00:08:20,850 --> 00:08:25,715
+Each layer has three blocks: causal self-attention sees only written tokens,
+
+110
+00:08:25,735 --> 00:08:30,966
+plus cross-attention and an MLP; 12 layers in total.
+
+111
+00:08:31,317 --> 00:08:35,403
+Cross-attention handles alignment: for each token written,
+
+112
+00:08:35,423 --> 00:08:39,208
+it looks back into the audio for the frames to listen to.
+
+113
+00:08:39,750 --> 00:08:42,129
+Minimal example: 3 audio positions,
+
+114
+00:08:42,149 --> 00:08:44,624
+each with a key and a value;
+
+115
+00:08:44,644 --> 00:08:47,263
+and one query on the text side.
+
+116
+00:08:47,283 --> 00:08:49,537
+Take the dot product of the query with each key,
+
+117
+00:08:49,557 --> 00:08:54,363
+multiply elementwise and sum: we get 1, 2, 3.
+
+118
+00:08:54,383 --> 00:08:57,807
+Softmax turns the scores into weights summing to 1:
+
+119
+00:08:57,827 --> 00:09:02,193
+0.09, 0.24, 0.67.
+
+120
+00:09:02,450 --> 00:09:08,283
+Output = weighted sum of values: [0.76, 0.91],
+
+121
+00:09:08,303 --> 00:09:11,738
+mostly from the most similar position, the 3rd.
+
+122
+00:09:12,483 --> 00:09:19,169
+Real sizes: 64 dims per head, dot product divided by √64 = 8,
+
+123
+00:09:19,189 --> 00:09:24,916
+1500 scores; 12 heads concatenated back to 768 dims.
+
+124
+00:09:25,850 --> 00:09:30,780
+When the real model writes "sat", weights focus on the frames saying "sat":
+
+125
+00:09:30,800 --> 00:09:33,943
+alignment is learned on its own.
+
+126
+00:09:34,183 --> 00:09:38,706
+The audio never changes, so the encoder runs only once,
+
+127
+00:09:38,726 --> 00:09:43,263
+and K, V are computed once, cached and reused.
+
+128
+00:09:43,517 --> 00:09:46,720
+Recap: Whisper's decoder.
+
+129
+00:09:48,950 --> 00:09:53,815
+The decoder first gets a few special tokens, like filling a form header:
+
+130
+00:09:53,835 --> 00:09:58,130
+start, language, task, and whether to output timestamps.
+
+131
+00:09:58,150 --> 00:10:02,143
+The task is either transcribe as spoken or translate to English;
+
+132
+00:10:02,163 --> 00:10:07,427
+timestamps come every 0.02 s, 1501 in total.
+
+133
+00:10:07,983 --> 00:10:12,800
+One decoding step: take the 768-dim vector at the last position,
+
+134
+00:10:12,820 --> 00:10:16,376
+and score every token in the vocabulary.
+
+135
+00:10:16,417 --> 00:10:21,313
+Suppose only three candidates remain, with scores 2, 0, −1:
+
+136
+00:10:21,333 --> 00:10:27,926
+after softmax: 0.844, 0.114, 0.042.
+
+137
+00:10:27,983 --> 00:10:31,588
+Pick "sat", append it, and compute the next step,
+
+138
+00:10:31,608 --> 00:10:35,348
+until it writes <|endoftext|>.
+
+139
+00:10:35,583 --> 00:10:40,142
+In training, each step is fed the correct prefix to predict the next token,
+
+140
+00:10:40,162 --> 00:10:44,540
+even after a wrong guess: this is teacher forcing.
+
+141
+00:10:45,283 --> 00:10:47,838
+All positions are computed in parallel at once;
+
+142
+00:10:47,858 --> 00:10:52,429
+the loss is the mean of −ln(p of the correct token) over positions.
+
+143
+00:10:52,983 --> 00:10:57,795
+Whisper hears only 30 s at a time: shorter audio is zero-padded to 30 s,
+
+144
+00:10:57,815 --> 00:11:00,163
+longer audio must be split.
+
+145
+00:11:00,183 --> 00:11:05,824
+Long audio uses a sliding window: resume from the last full sentence's timestamp,
+
+146
+00:11:05,844 --> 00:11:09,049
+with the previous window's text as a prompt.
+
+147
+00:11:13,083 --> 00:11:18,849
+Common myth: no sound means no text. In fact, Whisper hallucinates.
+
+148
+00:11:21,083 --> 00:11:24,739
+Recap: how Whisper writes and trains.
+
+149
+00:11:26,483 --> 00:11:29,073
+How to answer Whisper in an interview.
+
+150
+00:11:31,817 --> 00:11:35,653
+Live captions must appear as people speak: this is streaming.
+
+151
+00:11:35,673 --> 00:11:40,063
+Whisper waits for a 30 s window, so it can't.
+
+152
+00:11:40,083 --> 00:11:45,378
+The reason is the encoder: in a bidirectional one, every position looks ahead;
+
+153
+00:11:45,398 --> 00:11:48,470
+a streaming encoder looks only at the past.
+
+154
+00:11:48,717 --> 00:11:54,188
+RNN-T has three parts: encoder, prediction network, joint network.
+
+155
+00:11:54,208 --> 00:11:59,530
+The prediction network sees emitted characters, like a small language model.
+
+156
+00:12:00,383 --> 00:12:04,310
+Each step picks one of two: emit a character (move up),
+
+157
+00:12:04,330 --> 00:12:11,330
+or emit ε and read the next frame (move right). 4 frames, target "ni hao".
+
+158
+00:12:11,350 --> 00:12:15,673
+"ni" is emitted at frame 1 and can show on screen right away;
+
+159
+00:12:15,693 --> 00:12:20,272
+then emit ε to read frame 2…
+
+160
+00:12:20,617 --> 00:12:24,811
+"hao" is emitted at frame 3, then ε reads to the end.
+
+161
+00:12:24,831 --> 00:12:29,709
+In total 4 ε + 2 characters = 6 steps.
+
+162
+00:12:31,250 --> 00:12:36,903
+Approach four is LLM-based ASR: audio encoder + projector + LLM,
+
+163
+00:12:36,923 --> 00:12:40,419
+the same structure as an image-reading VLM.
+
+164
+00:12:41,050 --> 00:12:43,578
+Qwen2-Audio further merges pairs:
+
+165
+00:12:43,598 --> 00:12:49,116
+30 s becomes 750 audio tokens, 40 ms each.
+
+166
+00:12:49,350 --> 00:12:53,545
+Audio tokens are spliced into the prompt, followed by the instruction;
+
+167
+00:12:53,565 --> 00:12:56,163
+the loss covers only the answer text.
+
+168
+00:12:56,183 --> 00:13:01,104
+Pros: strong language knowledge, follows instructions; cons: big and slow,
+
+169
+00:13:01,124 --> 00:13:03,307
+and more prone to making things up.
+
+170
+00:13:03,850 --> 00:13:07,407
+Recap: streaming and LLM-based ASR.
+
+171
+00:13:09,150 --> 00:13:12,743
+How to answer streaming and LLM-based ASR in an interview.
+
+172
+00:13:15,483 --> 00:13:22,040
+How good is it? Count the fewest edits to match the reference: edit distance.
+
+173
+00:13:22,060 --> 00:13:25,417
+cat → cut is 1 substitution.
+
+174
+00:13:26,350 --> 00:13:30,050
+Word-level WER: first align the hypothesis and reference word by word.
+
+175
+00:13:30,070 --> 00:13:32,297
+The reference has 6 words.
+
+176
+00:13:32,317 --> 00:13:36,143
+The extra "big" is an insertion, sat → sit a substitution,
+
+177
+00:13:36,163 --> 00:13:38,363
+and the missing "the" a deletion.
+
+178
+00:13:38,383 --> 00:13:43,272
+WER = (S + D + I) / N, where N is the reference word count:
+
+179
+00:13:43,292 --> 00:13:46,626
+3 / 6 = 50%.
+
+180
+00:13:47,183 --> 00:13:52,591
+Chinese has no spaces and segmentation isn't unique, so count characters,
+
+181
+00:13:52,611 --> 00:13:54,463
+called CER.
+
+182
+00:13:54,483 --> 00:13:58,507
+qi → a homophone qi is a substitution, the extra "a" an insertion:
+
+183
+00:13:58,527 --> 00:14:03,997
+CER = 2 / 6 ≈ 33.3%.
+
+184
+00:14:04,017 --> 00:14:09,459
+Insertions are unbounded: reference "hao de" (OK), hallucinated "thanks for watching",
+
+185
+00:14:09,479 --> 00:14:14,411
+CER = 4 / 2 = 200%.
+
+186
+00:14:14,950 --> 00:14:20,147
+Normalize text before scoring: if punctuation and case don't match,
+
+187
+00:14:20,167 --> 00:14:23,598
+WER can jump from 0 to 100%.
+
+188
+00:14:24,850 --> 00:14:27,349
+Recap: evaluation.
+
+189
+00:14:29,083 --> 00:14:31,760
+How to answer evaluation in an interview.
+
+190
+00:14:34,317 --> 00:14:36,163
+Key takeaways
+
+191
+00:14:36,183 --> 00:14:39,175
+Alignment problem: one position every 20 ms,
+
+192
+00:14:39,195 --> 00:14:42,397
+but the data never says which segment maps to which character
+
+193
+00:14:42,417 --> 00:14:48,987
+CTC adds blank ε: collapse adjacent repeats, then delete ε;
+
+194
+00:14:49,007 --> 00:14:51,363
+sum over all paths
+
+195
+00:14:51,383 --> 00:14:56,343
+Forward algorithm fills the grid cell by cell: stay + down + skip ε,
+
+196
+00:14:56,363 --> 00:14:58,930
+then multiply by this position's probability
+
+197
+00:14:58,950 --> 00:15:01,662
+Whisper: the decoder writes token by token,
+
+198
+00:15:01,682 --> 00:15:04,797
+and cross-attention learns alignment on its own
+
+199
+00:15:04,817 --> 00:15:06,629
+Streaming uses a Transducer;
+
+200
+00:15:06,649 --> 00:15:10,930
+LLM-based ASR = audio encoder + projector + LLM
+
+201
+00:15:10,950 --> 00:15:15,916
+WER = (S + D + I) / N, and can exceed 100%;
+
+202
+00:15:15,936 --> 00:15:17,753
+Chinese uses CER
+

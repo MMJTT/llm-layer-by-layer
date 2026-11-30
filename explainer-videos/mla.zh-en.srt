@@ -1,0 +1,555 @@
+1
+00:00:00,050 --> 00:00:05,274
+MLA：只缓存一个低秩潜向量｜KV cache 账单
+MLA: cache just one low-rank latent | The KV cache bill
+
+2
+00:00:05,294 --> 00:00:10,014
+联合压缩 · 矩阵吸收 · 解耦 RoPE
+Joint compression · matrix absorption · decoupled RoPE
+
+3
+00:00:10,850 --> 00:00:12,982
+生成每个新 token，
+For every new token generated,
+
+4
+00:00:13,002 --> 00:00:17,122
+每层都要把历史的 K、V 全读一遍。
+each layer must read all past K and V once.
+
+5
+00:00:18,883 --> 00:00:21,778
+MHA：每头一份 K、V，
+MHA: each head keeps its own K and V,
+
+6
+00:00:21,798 --> 00:00:27,763
+2 × 128 头 × 128 维 = 32768 个。
+2 × 128 heads × 128 dims = 32,768 numbers.
+
+7
+00:00:27,783 --> 00:00:34,325
+再乘 61 层、2 字节：每 token 3.8 MB，
+Times 61 layers and 2 bytes: 3.8 MB per token,
+
+8
+00:00:34,345 --> 00:00:38,724
+128K 要 488 GiB。
+and 488 GiB for a 128K context.
+
+9
+00:00:39,083 --> 00:00:45,263
+GQA：一组头共用一份 KV；MQA：全部头只留一份。
+GQA: a group of heads shares one KV; MQA: all heads keep just one.
+
+10
+00:00:45,283 --> 00:00:52,174
+代价：共享的头看到同一份 KV，MMLU 一级级往下掉。
+The cost: shared heads see the same KV, and MMLU drops step by step.
+
+11
+00:00:52,517 --> 00:01:01,163
+MLA：512 维潜向量 + 64 维位置 key，共 576 个。
+MLA: a 512-dim latent + a 64-dim positional key, 576 numbers in total.
+
+12
+00:01:01,183 --> 00:01:06,916
+只有 MHA 的 1/57，约合 2.25 组 GQA；
+Just 1/57 of MHA, roughly GQA with 2.25 groups;
+
+13
+00:01:06,936 --> 00:01:11,073
+128K 只要 8.58 GiB。
+a 128K context needs only 8.58 GiB.
+
+14
+00:01:11,817 --> 00:01:15,400
+面试先把这笔账报出来。
+In an interview, lay out this bill first.
+
+15
+00:01:19,150 --> 00:01:24,830
+MLA 换个思路：不存 KV，只存一个短向量 c_KV。
+MLA takes another route: store no KV, only a short vector c_KV.
+
+16
+00:01:24,850 --> 00:01:28,637
+W_DKV 把 7168 维压到 512 维；
+W_DKV compresses 7168 dims down to 512;
+
+17
+00:01:28,657 --> 00:01:32,232
+用时再上投影回每个头。
+at use time it is up-projected back to each head.
+
+18
+00:01:33,383 --> 00:01:37,544
+玩具亲手算：c 的第 1 个数，
+Toy example by hand: the 1st number of c
+
+19
+00:01:37,564 --> 00:01:41,565
+是 h 和 W_DKV 第 1 列的点积。
+is the dot product of h with column 1 of W_DKV.
+
+20
+00:01:43,317 --> 00:01:49,168
+三列各算一次：这 3 个数就是要缓存的全部。
+Do it for all three columns: these 3 numbers are all we cache.
+
+21
+00:01:49,717 --> 00:01:56,303
+c 乘 W_UK 得到两个头的 key：两个头各不相同。
+c times W_UK gives the keys of two heads, and they differ.
+
+22
+00:01:56,850 --> 00:02:02,110
+c 乘 W_UV 得到 value。K、V 同出一个 c：
+c times W_UV gives the values. K and V come from the same c:
+
+23
+00:02:02,130 --> 00:02:04,745
+联合压缩。
+joint compression.
+
+24
+00:02:05,783 --> 00:02:08,989
+为什么够用？在 MHA 里，
+Why is this enough? In MHA,
+
+25
+00:02:09,009 --> 00:02:12,697
+K 和 V 本来就都是 h 的线性函数。
+K and V are both linear functions of h anyway.
+
+26
+00:02:12,717 --> 00:02:15,520
+MLA 只是把权重分解成：
+MLA just factorizes the weights into
+
+27
+00:02:15,540 --> 00:02:19,930
+各自的上投影 × 共享的下投影。
+per-head up-projections × a shared down-projection.
+
+28
+00:02:19,950 --> 00:02:27,181
+唯一约束：K、V 合起来的秩最多 d_c，玩具里是 3。
+The only constraint: joint rank of K and V is at most d_c, 3 in the toy.
+
+29
+00:02:27,917 --> 00:02:31,349
+面试这样答联合压缩。
+Here is how to answer joint compression in an interview.
+
+30
+00:02:35,083 --> 00:02:41,763
+朴素做法：每步把全部历史的 c 展开成 K，再打分。
+Naive way: every step, expand all past c into K, then score.
+
+31
+00:02:41,783 --> 00:02:47,297
+把 k_j 换成它的来历：W_UK 乘 c_j。
+Replace k_j with where it comes from: W_UK times c_j.
+
+32
+00:02:47,317 --> 00:02:52,326
+结合律：先让 W_UK 和 q 相乘。
+By associativity, multiply W_UK with q first.
+
+33
+00:02:52,583 --> 00:02:58,486
+新查询只和当前 token 有关，每步算一次就够。
+The new query depends only on the current token: once per step.
+
+34
+00:02:59,517 --> 00:03:06,130
+玩具头 1：q 有 4 个数，W_UK 头 1 是 4 × 3。
+Toy head 1: q has 4 numbers, head 1's W_UK is 4 × 3.
+
+35
+00:03:06,150 --> 00:03:12,169
+朴素：W_UK 乘 c_0 得到 k_0，再和 q 点积。
+Naive: W_UK times c_0 gives k_0, then dot it with q.
+
+36
+00:03:12,417 --> 00:03:18,557
+吸收：先算出 3 维的新查询，直接和 c_0 点积。
+Absorbed: compute the 3-dim new query, then dot it with c_0 directly.
+
+37
+00:03:18,817 --> 00:03:26,448
+都是 1.13：只用了结合律，精确相等，不是近似。
+Both give 1.13: associativity alone, exactly equal, not approximate.
+
+38
+00:03:27,183 --> 00:03:34,465
+输出同理：W_UV 和 j 无关，可以提到求和外面。
+Output works the same: W_UV doesn't depend on j, so pull it out of the sum.
+
+39
+00:03:34,817 --> 00:03:41,978
+先在潜空间里加权得到 ō，再乘 W_UV：结果一样。
+Weight in latent space first to get ō, then multiply by W_UV: same result.
+
+40
+00:03:42,917 --> 00:03:50,625
+W_O · W_UV 还能预先乘好，每头一块 7168 × 512。
+W_O · W_UV can even be premultiplied: one 7168 × 512 block per head.
+
+41
+00:03:52,083 --> 00:03:55,600
+面试这样答矩阵吸收。
+Here is how to answer matrix absorption in an interview.
+
+42
+00:03:59,350 --> 00:04:04,763
+decode 每步只有 1 个新 query，要扫过全部历史。
+In decode, each step has just 1 new query that scans the whole history.
+
+43
+00:04:04,783 --> 00:04:09,495
+每个历史 token：朴素约 3355 万 FLOPs，
+Per past token: naive costs about 33.55M FLOPs,
+
+44
+00:04:09,515 --> 00:04:12,699
+吸收约 28 万。
+absorbed about 280K.
+
+45
+00:04:13,050 --> 00:04:18,589
+32K 上下文每层每步：1102 对 9.2 GFLOPs，
+32K context, per layer per step: 1102 vs 9.2 GFLOPs,
+
+46
+00:04:18,609 --> 00:04:20,830
+约 120 倍。
+about 120×.
+
+47
+00:04:20,850 --> 00:04:23,059
+decode 还卡在带宽：
+Decode is also bandwidth-bound:
+
+48
+00:04:23,079 --> 00:04:27,181
+吸收版每 token 只读 576 个数。
+the absorbed version reads only 576 numbers per token.
+
+49
+00:04:27,417 --> 00:04:33,501
+吸收后的 decode 就是 MQA：所有头共享一份 K、V。
+Absorbed decode is just MQA: all heads share one K and V.
+
+50
+00:04:34,450 --> 00:04:41,628
+常见误解：缩放别用 1/√576，还是 1/√192。
+Common mistake: the scale is not 1/√576, it stays 1/√192.
+
+51
+00:04:42,483 --> 00:04:47,297
+prefill 整段一起算，瓶颈变成了算力。
+Prefill processes the whole sequence at once, so it becomes compute-bound.
+
+52
+00:04:47,317 --> 00:04:52,972
+T² 项：吸收在 576、512 维上算，
+The T² terms: absorbed runs on 576 and 512 dims,
+
+53
+00:04:52,992 --> 00:04:57,130
+朴素只在 192、128 维。
+naive only on 192 and 128 dims.
+
+54
+00:04:57,150 --> 00:05:03,820
+32K prompt 每层：吸收 300 TFLOPs，朴素 89，
+32K prompt per layer: absorbed 300 TFLOPs, naive 89,
+
+55
+00:05:03,840 --> 00:05:05,863
+贵 3.4 倍。
+3.4× more expensive.
+
+56
+00:05:05,883 --> 00:05:10,488
+所以 prefill 先展开成 KV，当 MHA 算；
+So prefill expands to KV first and computes it as MHA;
+
+57
+00:05:10,508 --> 00:05:13,285
+cache 照样只存 c。
+the cache still stores only c.
+
+58
+00:05:14,017 --> 00:05:17,837
+面试常问：两个阶段各用哪种顺序？
+Common interview question: which order does each phase use?
+
+59
+00:05:21,583 --> 00:05:27,092
+RoPE：在位置 m，每对维度转 m·θ 角。
+RoPE: at position m, each dimension pair rotates by angle m·θ.
+
+60
+00:05:28,650 --> 00:05:33,797
+直接给 k_C 加 RoPE：q 转 R_t，k 转 R_j。
+Apply RoPE directly to k_C: q rotates by R_t, k by R_j.
+
+61
+00:05:33,817 --> 00:05:38,897
+两个旋转合成 R_(j−t)，只剩相对位置。
+The two rotations combine into R_(j−t), leaving only relative position.
+
+62
+00:05:38,917 --> 00:05:46,675
+它夹在 q 和 W_UK 中间，又随 j 变：没法预先乘好。
+It sits between q and W_UK and varies with j: can't be premultiplied.
+
+63
+00:05:47,617 --> 00:05:53,583
+玩具：同一个 q，对 4 个位置得到 4 个不同的查询。
+Toy: the same q yields 4 different queries for 4 positions.
+
+64
+00:05:54,417 --> 00:06:01,230
+只有 j = t 时旋转是单位阵，才等于第 3 节那个。
+Only when j = t is the rotation identity, matching the one in Section 3.
+
+65
+00:06:01,250 --> 00:06:07,828
+硬用一个固定的查询：除了 j = 3，分数全错。
+Force one fixed query, and every score except j = 3 is wrong.
+
+66
+00:06:09,083 --> 00:06:14,044
+退路：每步重算全部 key，或缓存每头 key，
+Fallbacks: recompute all keys every step, or cache per-head keys;
+
+67
+00:06:14,064 --> 00:06:16,015
+都不划算。
+neither pays off.
+
+68
+00:06:16,850 --> 00:06:20,190
+面试这样答 RoPE 冲突。
+Here is how to answer the RoPE conflict in an interview.
+
+69
+00:06:23,950 --> 00:06:26,804
+解法：内容和位置拆开，
+The fix: split content from position;
+
+70
+00:06:26,824 --> 00:06:31,097
+q 和 k 各拼一段 64 维位置部分。
+q and k each get a 64-dim positional part appended.
+
+71
+00:06:31,117 --> 00:06:36,330
+内容部分 k_C 来自 c_KV，不加 RoPE，照常吸收。
+The content part k_C comes from c_KV, has no RoPE, absorbed as usual.
+
+72
+00:06:36,350 --> 00:06:41,797
+位置 key 全部头共享一份；位置 query 每头一份。
+The positional key is shared by all heads; the positional query is per head.
+
+73
+00:06:41,817 --> 00:06:48,970
+点积拆成两项：内容分 + 位置分，再除以 √192。
+The dot product splits in two: content + position score, divided by √192.
+
+74
+00:06:49,817 --> 00:06:55,197
+玩具：位置部分 2 维，头 1 给 4 个 token 打分。
+Toy: the positional part is 2-dim; head 1 scores 4 tokens.
+
+75
+00:06:55,217 --> 00:07:00,463
+内容分走吸收，位置分是旋转后的 2 维点积。
+Content score uses absorption; position score is a rotated 2-dim dot product.
+
+76
+00:07:00,483 --> 00:07:06,603
+两项相加、除以 √6、softmax：权重和为 1。
+Add the two, divide by √6, apply softmax: weights sum to 1.
+
+77
+00:07:07,550 --> 00:07:14,663
+要缓存的只多了 k_R：512 + 64 = 576 个。
+The cache only adds k_R: 512 + 64 = 576 numbers.
+
+78
+00:07:14,683 --> 00:07:22,773
+k_R 若每头一份：512 + 128 × 64 = 8704，
+If k_R were per head: 512 + 128 × 64 = 8704,
+
+79
+00:07:22,793 --> 00:07:24,930
+压缩白做。
+and the compression is wasted.
+
+80
+00:07:24,950 --> 00:07:30,322
+q_R 不进 cache，每头一份只多点计算。
+q_R isn't cached; one per head only costs a bit more compute.
+
+81
+00:07:31,683 --> 00:07:34,883
+面试这样答解耦 RoPE。
+Here is how to answer decoupled RoPE in an interview.
+
+82
+00:07:38,617 --> 00:07:43,222
+查询也压缩：h 先压成 1536 维的 c_Q，
+Queries are compressed too: h first goes to a 1536-dim c_Q,
+
+83
+00:07:43,242 --> 00:07:46,791
+再出每头的 q_C、q_R。
+then yields each head's q_C and q_R.
+
+84
+00:07:47,450 --> 00:07:53,297
+c_Q 不进 cache，压它只为省训练激活和参数。
+c_Q isn't cached; compressing it only saves training activations and params.
+
+85
+00:07:53,317 --> 00:07:58,818
+只有 c_KV 和 k_R 进 cache，其余都用完即丢。
+Only c_KV and k_R enter the cache; everything else is discarded after use.
+
+86
+00:07:59,050 --> 00:08:06,363
+实现里：W_DKV 和 W_KR 拼成一层，7168 → 576。
+In code, W_DKV and W_KR are fused into one layer, 7168 → 576.
+
+87
+00:08:06,383 --> 00:08:12,570
+c_Q、c_KV 后各有 RMSNorm，在 W_UK 之前，
+c_Q and c_KV each have an RMSNorm, placed before W_UK,
+
+88
+00:08:12,590 --> 00:08:15,175
+不影响吸收。
+so absorption is unaffected.
+
+89
+00:08:15,417 --> 00:08:18,613
+参数：一层 MLA 约 1.87 亿，
+Params: one MLA layer has about 187M,
+
+90
+00:08:18,633 --> 00:08:22,228
+同尺寸 MHA 约 4.70 亿。
+a same-size MHA layer about 470M.
+
+91
+00:08:22,483 --> 00:08:29,342
+常见误解：W_UQ 和 W_UK 再合并会更快？其实更慢。
+Common mistake: merging W_UQ and W_UK is faster? It's actually slower.
+
+92
+00:08:31,117 --> 00:08:34,611
+面试这样答查询压缩。
+Here is how to answer query compression in an interview.
+
+93
+00:08:38,350 --> 00:08:42,918
+不考虑 RoPE，GQA 是 MLA 的特例：
+Ignoring RoPE, GQA is a special case of MLA:
+
+94
+00:08:42,938 --> 00:08:46,197
+c 就是几组 K、V 拼起来。
+c is just a few groups of K and V concatenated.
+
+95
+00:08:46,217 --> 00:08:53,797
+W_UK、W_UV 取 0/1 选择矩阵：每头挑自己组那段。
+W_UK and W_UV are 0/1 selection matrices: each head picks its group's slice.
+
+96
+00:08:53,817 --> 00:09:00,082
+MLA 的上投影是学出来的：每头能取任意组合。
+MLA's up-projections are learned: each head can take any combination.
+
+97
+00:09:00,317 --> 00:09:07,050
+同样 cache 预算拟合 MHA 老师：MLA 误差约降一半。
+Fitting an MHA teacher on the same cache budget, MLA roughly halves the error.
+
+98
+00:09:07,583 --> 00:09:14,997
+大模型上：八项基准七项高于 MHA，cache 只有 4%。
+At scale: 7 of 8 benchmarks beat MHA, with only 4% of the cache.
+
+99
+00:09:15,250 --> 00:09:18,544
+误解一：MLA 就是 GQA。
+Misconception 1: MLA is just GQA.
+
+100
+00:09:21,283 --> 00:09:24,763
+误解二：吸收在 prefill 也划算。
+Misconception 2: absorption also pays off in prefill.
+
+101
+00:09:27,517 --> 00:09:32,316
+误解三：潜向量是有损缓存，会掉点。
+Misconception 3: the latent is a lossy cache that hurts accuracy.
+
+102
+00:09:35,550 --> 00:09:41,115
+面试题：MLA 为什么比 GQA 省，效果还更好？
+Interview question: why does MLA save more than GQA and still do better?
+
+103
+00:09:44,350 --> 00:09:50,271
+面试题：k_R 为什么共享，q_R 却每头一份？
+Interview question: why is k_R shared while q_R is per head?
+
+104
+00:09:54,317 --> 00:09:56,163
+记住这几点
+Key takeaways
+
+105
+00:09:56,183 --> 00:10:04,830
+每层每 token 只缓存 576 个数：c_KV 512 + k_R 64
+Each layer caches only 576 numbers per token: c_KV 512 + k_R 64
+
+106
+00:10:04,850 --> 00:10:10,763
+K、V 共用一个潜向量，每头由自己的上投影还原
+K and V share one latent; each head restores them via its own up-projection
+
+107
+00:10:10,783 --> 00:10:17,830
+W_UK 并进查询，W_UV 并进 W_O：精确等价
+W_UK folds into the query, W_UV into W_O: exactly equivalent
+
+108
+00:10:17,850 --> 00:10:20,328
+decode 用吸收（像 MQA），
+Decode uses absorption (like MQA),
+
+109
+00:10:20,348 --> 00:10:23,930
+prefill 先展开（像 MHA）
+prefill expands first (like MHA)
+
+110
+00:10:23,950 --> 00:10:29,263
+RoPE 的旋转随位置变，夹在中间就吸收不了
+RoPE's rotation varies with position; stuck in the middle, it can't be absorbed
+
+111
+00:10:29,283 --> 00:10:36,125
+解耦 RoPE：64 维位置 key 全头共享，缩放 1/√192
+Decoupled RoPE: a 64-dim positional key shared by all heads, scale 1/√192
+

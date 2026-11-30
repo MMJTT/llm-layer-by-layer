@@ -1,0 +1,616 @@
+1
+00:00:00,050 --> 00:00:02,872
+MTP: predicting several tokens at once
+
+2
+00:00:02,892 --> 00:00:05,829
+From next-token prediction to V3's sequential modules:
+
+3
+00:00:05,849 --> 00:00:08,855
+shapes, alignment, loss, inference
+
+4
+00:00:09,717 --> 00:00:14,614
+Position i predicts only the next token tᵢ₊₁: 8 tokens,
+
+5
+00:00:14,634 --> 00:00:16,330
+7 targets.
+
+6
+00:00:16,350 --> 00:00:19,438
+Many targets can be guessed from local collocations alone,
+
+7
+00:00:19,458 --> 00:00:21,797
+e.g. "guo" always follows "ping" (ping-guo = apple).
+
+8
+00:00:21,817 --> 00:00:26,297
+But the loss never asks position 3: what comes two steps ahead?
+
+9
+00:00:26,317 --> 00:00:32,463
+MTP makes every position also guess tᵢ₊₂: 6 extra targets.
+
+10
+00:00:32,483 --> 00:00:38,760
+D = 1 gives 13 in total, D = 2 gives 18; each extra depth
+
+11
+00:00:38,780 --> 00:00:41,212
+shortens the sequence by one.
+
+12
+00:00:42,250 --> 00:00:48,264
+V3's argument: denser signal, may let representations plan ahead; a motivation,
+
+13
+00:00:48,284 --> 00:00:49,963
+not a theorem.
+
+14
+00:00:49,983 --> 00:00:54,162
+Interview one-liner: MTP is first of all a training objective;
+
+15
+00:00:54,182 --> 00:00:57,176
+inference speedup is a side use.
+
+16
+00:00:57,917 --> 00:01:03,015
+Gloeckle et al.: a shared trunk computes zₜ,
+
+17
+00:01:03,035 --> 00:01:06,163
+with n independent heads side by side on top.
+
+18
+00:01:06,183 --> 00:01:11,579
+Head i predicts tₜ₊ᵢ; each head sees only zₜ, independent of the others,
+
+19
+00:01:11,599 --> 00:01:13,597
+so they can run in parallel.
+
+20
+00:01:13,617 --> 00:01:18,430
+The problem is head 2: it doesn't know what tₜ₊₁ is.
+
+21
+00:01:18,450 --> 00:01:24,244
+E.g. after "I love eating": 60% "ping" (apple), 40% "li" (pear),
+
+22
+00:01:24,264 --> 00:01:27,305
+and the token after each is fixed.
+
+23
+00:01:28,050 --> 00:01:32,656
+Head 2 can only learn the average: "guo" 0.6, period 0.4,
+
+24
+00:01:32,676 --> 00:01:35,887
+so cross-entropy is at least 0.67.
+
+25
+00:01:36,250 --> 00:01:42,119
+Paper: n = 4 gives up to 3× faster inference, better coding at 13B;
+
+26
+00:01:42,139 --> 00:01:44,807
+but worse on small models.
+
+27
+00:01:45,550 --> 00:01:50,896
+Interview: parallel heads can't see intermediate tokens, so they learn an average.
+
+28
+00:01:51,650 --> 00:01:56,161
+V3 switches to sequential modules. Module k takes two inputs:
+
+29
+00:01:56,181 --> 00:02:01,330
+hᵏ⁻¹ᵢ and Emb(tᵢ₊ₖ).
+
+30
+00:02:01,350 --> 00:02:07,497
+tᵢ₊ₖ is the real future token; the Emb table is shared with the main model.
+
+31
+00:02:07,517 --> 00:02:10,021
+Each path goes through its own RMSNorm:
+
+32
+00:02:10,041 --> 00:02:14,163
+the deep residual stream and looked-up embeddings differ greatly in scale.
+
+33
+00:02:14,183 --> 00:02:17,049
+Concatenate to 2d, then multiply by Mₖ to project back to d;
+
+34
+00:02:17,069 --> 00:02:22,906
+plain addition is just the special case Mₖ = [I, I].
+
+35
+00:02:23,150 --> 00:02:27,747
+Then one Transformer block, same structure as the main model's layers:
+
+36
+00:02:27,767 --> 00:02:30,097
+MLA plus MoE.
+
+37
+00:02:30,117 --> 00:02:35,578
+hᵏ goes on to the next depth, and through a norm and the shared output head
+
+38
+00:02:35,598 --> 00:02:38,163
+to predict tᵢ₊ₖ₊₁.
+
+39
+00:02:38,183 --> 00:02:41,187
+Cost: one extra set of logits per depth,
+
+40
+00:02:41,207 --> 00:02:44,363
+about 529 million numbers per sequence.
+
+41
+00:02:44,383 --> 00:02:50,384
+Green is shared with the main model; orange is each depth's own parameters.
+
+42
+00:02:50,617 --> 00:02:51,608
+Interview:
+
+43
+00:02:51,628 --> 00:02:54,943
+two RMSNorms, concat, Mₖ
+
+44
+00:02:54,963 --> 00:02:58,771
+projection, one block, shared output head.
+
+45
+00:02:59,517 --> 00:03:03,164
+Alignment table: t₁…t₆, T = 5.
+
+46
+00:03:03,184 --> 00:03:06,763
+All 5 main-model positions have label tᵢ₊₁.
+
+47
+00:03:06,783 --> 00:03:11,909
+Depth 1: add Emb(tᵢ₊₁), labels shift to tᵢ₊₂;
+
+48
+00:03:11,929 --> 00:03:16,393
+t₇ for position 5 doesn't exist, so only 4 remain.
+
+49
+00:03:16,750 --> 00:03:19,969
+Depth 2 shifts once more, leaving 3:
+
+50
+00:03:19,989 --> 00:03:23,331
+depth k has T − k positions.
+
+51
+00:03:23,583 --> 00:03:29,097
+Depth 1, column 1: h⁰₁ has read "I", adds Emb("love"),
+
+52
+00:03:29,117 --> 00:03:30,730
+and predicts "eating".
+
+53
+00:03:30,750 --> 00:03:35,419
+It has seen t₁ and t₂, as much as the main model at position 2:
+
+54
+00:03:35,439 --> 00:03:38,202
+that's the full causal chain.
+
+55
+00:03:39,050 --> 00:03:44,577
+The code is just three slices; with T = 10, depth 1 has length 9,
+
+56
+00:03:44,597 --> 00:03:46,800
+depth 2 has length 8.
+
+57
+00:03:47,650 --> 00:03:50,711
+Causality check: replace t₇
+
+58
+00:03:50,731 --> 00:03:53,997
+and see how much each position's output changes.
+
+59
+00:03:54,017 --> 00:03:58,582
+The main model changes from position 7, depth 1 one step earlier,
+
+60
+00:03:58,602 --> 00:04:03,092
+depth 2 one step earlier still; everything else is exactly 0.
+
+61
+00:04:03,950 --> 00:04:08,894
+Interview: depth k has T − k positions, takes tᵢ₊ₖ as input,
+
+62
+00:04:08,914 --> 00:04:11,770
+and predicts tᵢ₊ₖ₊₁.
+
+63
+00:04:12,517 --> 00:04:18,371
+Plug in real numbers with d = 4: the two RMS values are 1.31 and 0.64,
+
+64
+00:04:18,391 --> 00:04:21,569
+both 1 after RMSNorm.
+
+65
+00:04:22,317 --> 00:04:24,146
+Stack them into 8 dims,
+
+66
+00:04:24,166 --> 00:04:28,693
+multiply by the 4×8 M₁ back to 4 dims to get h′¹₁,
+
+67
+00:04:28,713 --> 00:04:31,963
+then TRM₁ gives h¹₁.
+
+68
+00:04:33,417 --> 00:04:37,522
+Through the shared output head: position 1's distribution over t₃;
+
+69
+00:04:37,542 --> 00:04:40,397
+the answer "eating" gets only 0.175.
+
+70
+00:04:40,417 --> 00:04:47,737
+Cross-entropy here is 1.74; weights are random, and training pushes that up.
+
+71
+00:04:47,983 --> 00:04:53,125
+Main model: 5 cells summing to 13.275, divided by 5:
+
+72
+00:04:53,145 --> 00:04:55,897
+L_main = 2.655.
+
+73
+00:04:55,917 --> 00:05:01,967
+Depth 1 has only 4 cells summing to 8.584, also divided by T = 5,
+
+74
+00:05:01,987 --> 00:05:06,443
+not 4: L¹ = 1.717.
+
+75
+00:05:06,783 --> 00:05:14,485
+Total loss: 2.655 + 0.3 × 1.717 = 3.170.
+
+76
+00:05:15,217 --> 00:05:20,930
+At random init, L¹ and L² are lower than random guessing, ln 32?
+
+77
+00:05:20,950 --> 00:05:25,527
+Because 9 and 8 cells are both divided by 10; as a per-cell average,
+
+78
+00:05:25,547 --> 00:05:28,664
+they sit right around ln 32.
+
+79
+00:05:28,917 --> 00:05:34,396
+Versus a naive per-position implementation, the error is only ~1e-7:
+
+80
+00:05:34,416 --> 00:05:37,021
+the slice alignment is correct.
+
+81
+00:05:37,783 --> 00:05:43,001
+V3: D = 1, λ = 0.3 for the first 10T tokens,
+
+82
+00:05:43,021 --> 00:05:45,930
+and 0.1 for the remaining 4.8T.
+
+83
+00:05:45,950 --> 00:05:49,717
+Interview: Lₖ is divided by T, not T − k,
+
+84
+00:05:49,737 --> 00:05:54,437
+then scaled by λ/D and added to the main loss.
+
+85
+00:05:55,183 --> 00:06:01,016
+Toy task: a random segment, then "|", then an exact copy of it,
+
+86
+00:06:01,036 --> 00:06:02,997
+ending with ";".
+
+87
+00:06:03,017 --> 00:06:08,197
+The copy is fully determined by the prefix: ticked cells are determined positions.
+
+88
+00:06:08,217 --> 00:06:14,174
+Each setup runs 3 seeds; we compare main-head accuracy on determined positions only.
+
+89
+00:06:14,917 --> 00:06:22,388
+With MTP, the main head is worse on all 3 seeds: 0.879 → 0.831,
+
+90
+00:06:22,408 --> 00:06:24,605
+and L_main rises too.
+
+91
+00:06:24,850 --> 00:06:30,754
+But seeds differ by 0.12–0.16, more than the gap between the two setups.
+
+92
+00:06:31,017 --> 00:06:37,875
+Honest conclusion: no benefit at this scale, but we can't say MTP hurts.
+
+93
+00:06:38,117 --> 00:06:42,543
+Possible reasons: copying is already directly supervised by next-token loss;
+
+94
+00:06:42,563 --> 00:06:46,126
+and a small trunk must split its capacity between two heads.
+
+95
+00:06:46,883 --> 00:06:48,883
+Also, the scale gap is huge;
+
+96
+00:06:48,903 --> 00:06:52,716
+Gloeckle also found it trails the baseline on small models
+
+97
+00:06:52,736 --> 00:06:54,988
+and only pulls ahead at larger scale.
+
+98
+00:06:56,250 --> 00:07:03,997
+Yet the MTP head itself predicts t+2 at 0.94–0.98: a good draft.
+
+99
+00:07:04,017 --> 00:07:07,252
+Common misconception: MTP always makes the main model stronger.
+
+100
+00:07:07,272 --> 00:07:10,513
+On V3, MMLU actually dropped.
+
+101
+00:07:11,750 --> 00:07:14,553
+Option 1: simply drop the MTP modules,
+
+102
+00:07:14,573 --> 00:07:17,697
+so inference costs the same as a regular model.
+
+103
+00:07:17,717 --> 00:07:22,032
+Load only the main-model weights; generation is identical token by token;
+
+104
+00:07:22,052 --> 00:07:25,291
+that's how V3's ablation compares them.
+
+105
+00:07:26,050 --> 00:07:31,163
+Option 2, self-speculative decoding: after "I love eating", the model gives "ping".
+
+106
+00:07:31,183 --> 00:07:36,200
+MTP passes h⁰₃ and Emb("ping") through one block and drafts the next:
+
+107
+00:07:36,220 --> 00:07:37,397
+"guo".
+
+108
+00:07:37,417 --> 00:07:42,830
+The next forward pass feeds "I love eating ping" plus the draft "guo".
+
+109
+00:07:42,850 --> 00:07:45,913
+The "ping" position wants exactly "guo": accept,
+
+110
+00:07:45,933 --> 00:07:50,299
+and the "guo" position yields a free period: 2 tokens out.
+
+111
+00:07:50,550 --> 00:07:56,861
+If the draft were a period: the model wants "guo", so reject, only 1 out.
+
+112
+00:07:57,117 --> 00:08:00,304
+Everything kept is the main model's argmax:
+
+113
+00:08:00,324 --> 00:08:03,311
+greedy output is unchanged token by token.
+
+114
+00:08:03,550 --> 00:08:06,803
+With probability p you get 2, with 1 − p you get 1:
+
+115
+00:08:06,823 --> 00:08:09,600
+on average E = 1 + p.
+
+116
+00:08:09,850 --> 00:08:16,325
+In the toy model p ≈ 0.5; forward passes drop from 1040 to about 700.
+
+117
+00:08:17,083 --> 00:08:23,326
+Slightly below 1 + p: the first pass yields only 1; with an untrained draft head
+
+118
+00:08:23,346 --> 00:08:26,088
+p is only 0.021.
+
+119
+00:08:26,450 --> 00:08:32,236
+p is below the MTP head's accuracy: acceptance must match the main model's argmax,
+
+120
+00:08:32,256 --> 00:08:34,783
+not the correct answer.
+
+121
+00:08:35,517 --> 00:08:40,589
+V3's measured acceptance rate is 85%–90%; by 1 + p,
+
+122
+00:08:40,609 --> 00:08:43,697
+the upper bound is 1.85–1.9.
+
+123
+00:08:43,717 --> 00:08:46,396
+Measured TPS improves 1.8×:
+
+124
+00:08:46,416 --> 00:08:50,077
+drafting, verification and scheduling all take time.
+
+125
+00:08:50,317 --> 00:08:53,788
+Misconception: MTP emits several tokens at once by default.
+
+126
+00:08:53,808 --> 00:08:56,397
+Actually it's dropped by default.
+
+127
+00:08:56,417 --> 00:09:01,518
+Interview: 1 + p tokens per forward pass on average, greedy output unchanged;
+
+128
+00:09:01,538 --> 00:09:04,525
+sampling needs a different acceptance rule.
+
+129
+00:09:05,283 --> 00:09:07,719
+One MTP module in V3:
+
+130
+00:09:07,739 --> 00:09:12,136
+the MoE's 257 experts account for the vast majority.
+
+131
+00:09:12,383 --> 00:09:18,797
+About 11.61B unique params, only ~1% off the official 11.5B.
+
+132
+00:09:18,817 --> 00:09:21,783
+Emb and the output head are shared with the main model;
+
+133
+00:09:21,803 --> 00:09:27,227
+the released 685B = 671B + 14B.
+
+134
+00:09:27,983 --> 00:09:34,585
+But only ~0.69B activated per token, and the KV cache grows just 1.6%.
+
+135
+00:09:35,317 --> 00:09:40,392
+Last misconception: parallel heads are about the same as V3's modules.
+
+136
+00:09:40,412 --> 00:09:44,958
+In fact V3's are sequential and consume real tokens.
+
+137
+00:09:45,717 --> 00:09:49,072
+Interview Q1: how does MTP relate to speculative decoding?
+
+138
+00:09:49,092 --> 00:09:54,305
+MTP is a training objective; its module doubles as a draft head.
+
+139
+00:09:54,850 --> 00:09:59,470
+Q2: why sequential modules? Each depth is fully conditioned;
+
+140
+00:09:59,490 --> 00:10:02,131
+the cost is computing them in sequence.
+
+141
+00:10:02,683 --> 00:10:05,755
+Q3: why share Emb and the output head?
+
+142
+00:10:05,775 --> 00:10:11,221
+No need to store 0.93B each twice, and the output space stays consistent.
+
+143
+00:10:11,783 --> 00:10:17,018
+Q4: why does 85% acceptance give less than 1.85×?
+
+144
+00:10:17,038 --> 00:10:21,965
+1 + p is only an upper bound, minus various overheads.
+
+145
+00:10:23,317 --> 00:10:25,163
+Key takeaways
+
+146
+00:10:25,183 --> 00:10:27,865
+Next-token: 1 target per position;
+
+147
+00:10:27,885 --> 00:10:31,397
+MTP also predicts tᵢ₊₂…
+
+148
+00:10:31,417 --> 00:10:34,084
+Parallel heads don't know the intermediate token;
+
+149
+00:10:34,104 --> 00:10:37,830
+V3's sequential modules take the real tᵢ₊ₖ
+
+150
+00:10:37,850 --> 00:10:42,759
+Two RMSNorms → concat → Mₖ → TRMₖ,
+
+151
+00:10:42,779 --> 00:10:45,497
+with shared Emb and output head
+
+152
+00:10:45,517 --> 00:10:52,763
+Depth k has only T − k positions; Lₖ is divided by T, then scaled by λ/D
+
+153
+00:10:52,783 --> 00:10:58,397
+Not always helpful on small models: run more seeds, mind the scale
+
+154
+00:10:58,417 --> 00:11:06,118
+Inference: drop it, or use it as a draft head; E = 1 + p; V3 measured 1.8×
+

@@ -1,0 +1,552 @@
+1
+00:00:00,050 --> 00:00:02,343
+Normalization, Pre-Norm & initialization
+
+2
+00:00:02,363 --> 00:00:07,057
+BN / LN / RMSNorm: which axis · which path gradients take
+
+3
+00:00:07,077 --> 00:00:10,328
+Why the residual stream needs scaling
+
+4
+00:00:11,183 --> 00:00:15,939
+One linear layer: each dim is a sum of n_in terms W·x,
+
+5
+00:00:15,959 --> 00:00:18,197
+so the variances simply add.
+
+6
+00:00:18,217 --> 00:00:24,357
+Measured at width 256: σ = 0.02 leaves 0.10,
+
+7
+00:00:24,377 --> 00:00:32,246
+σ = 1/16 gives exactly 1, σ = 0.1 gives 2.55.
+
+8
+00:00:33,883 --> 00:00:39,500
+ReLU cuts it in half again: each layer multiplies by n_in·σ²/2;
+
+9
+00:00:39,520 --> 00:00:42,230
+50 layers means 50 such factors multiplied.
+
+10
+00:00:42,250 --> 00:00:46,766
+With σ = 1/16 each layer scales by 0.5;
+
+11
+00:00:46,786 --> 00:00:50,607
+by layer 50 the RMS is only 1.4e−8;
+
+12
+00:00:50,627 --> 00:00:58,684
+with σ = 0.12 it's ×1.84 per layer, exploding to 2.1e6.
+
+13
+00:00:59,817 --> 00:01:06,544
+Kaiming sets σ = √(2/n_in): exactly ×1 per layer,
+
+14
+00:01:06,564 --> 00:01:09,853
+still 0.47 after 50 layers.
+
+15
+00:01:10,383 --> 00:01:16,383
+During training the factor won't stay at 1. 16-layer tanh, no normalization:
+
+16
+00:01:16,403 --> 00:01:20,748
+loss stalls at 1.374, no better than guessing.
+
+17
+00:01:21,083 --> 00:01:27,383
+Add BN or LN to every layer to pull the scale back: loss drops to 0.35,
+
+18
+00:01:27,403 --> 00:01:30,288
+trainable with the same hyperparameters.
+
+19
+00:01:30,850 --> 00:01:34,367
+In interviews, make this point clear first.
+
+20
+00:01:37,117 --> 00:01:38,990
+Flatten [B, T, D]:
+
+21
+00:01:39,010 --> 00:01:42,964
+2 sentences × 2 positions = 4 rows of tokens,
+
+22
+00:01:42,984 --> 00:01:45,563
+each row with D = 5 features.
+
+23
+00:01:45,583 --> 00:01:50,014
+Every norm uses one formula: subtract μ, divide by σ,
+
+24
+00:01:50,034 --> 00:01:56,397
+then scale by γ and add β; they differ only in which cells give μ and σ.
+
+25
+00:01:56,417 --> 00:02:02,254
+BatchNorm goes down columns: column d₁ is 2, 1, 4, 5,
+
+26
+00:02:02,274 --> 00:02:04,397
+with mean μ = 3.
+
+27
+00:02:04,417 --> 00:02:08,242
+Variance 2.5, σ = 1.58;
+
+28
+00:02:08,262 --> 00:02:15,172
+the column becomes −0.63, −1.26, 0.63, 1.26.
+
+29
+00:02:15,817 --> 00:02:18,499
+Note these 4 numbers come from two sentences:
+
+30
+00:02:18,519 --> 00:02:22,476
+sentence 1's tokens are normalized together with sentence 2's.
+
+31
+00:02:22,517 --> 00:02:27,123
+LayerNorm goes along rows: sentence 1, position 2 is 1 to 5,
+
+32
+00:02:27,143 --> 00:02:30,430
+μ = 3, σ² = 2.
+
+33
+00:02:30,450 --> 00:02:37,506
+The row becomes −1.41, −0.71, 0, 0.71, 1.41:
+
+34
+00:02:37,526 --> 00:02:41,800
+mean 0, variance 1, using only itself.
+
+35
+00:02:41,850 --> 00:02:46,019
+BN keeps one set of stats per feature, D sets in total;
+
+36
+00:02:46,039 --> 00:02:50,746
+LN keeps one per token, B·T sets in total.
+
+37
+00:02:50,983 --> 00:02:54,220
+In interviews, name the statistics axis first.
+
+38
+00:02:56,983 --> 00:03:00,382
+BN uses the current batch's μ and σ during training,
+
+39
+00:03:00,402 --> 00:03:05,030
+and running averages at inference: two different behaviors.
+
+40
+00:03:05,050 --> 00:03:07,686
+Problem one: variable lengths need padding:
+
+41
+00:03:07,706 --> 00:03:12,297
+say sentence 2 has only 1 token, so position 2 is padded with 0.
+
+42
+00:03:12,317 --> 00:03:16,915
+Column d₁ becomes 2, 1, 4, 0: μ drops from 3 to 1.75,
+
+43
+00:03:16,935 --> 00:03:20,497
+and σ goes from 1.58 to 1.48.
+
+44
+00:03:20,517 --> 00:03:23,144
+Sentence 1, position 1's own value is unchanged,
+
+45
+00:03:23,164 --> 00:03:28,911
+yet its BN output jumps from −0.63 to 0.17; LN looks only at its row,
+
+46
+00:03:28,931 --> 00:03:31,011
+so its output stays the same.
+
+47
+00:03:31,550 --> 00:03:37,091
+Likewise, position 1 shifts with position 2 of its sentence: BN bypasses the causal mask
+
+48
+00:03:37,111 --> 00:03:39,282
+and peeks at the future.
+
+49
+00:03:39,817 --> 00:03:43,792
+Problem two, small batches: noise scales as 1/√n;
+
+50
+00:03:43,812 --> 00:03:47,263
+batch 2 is 11.3× noisier than 256.
+
+51
+00:03:47,283 --> 00:03:51,557
+Smaller groups, higher loss: groups of 4 give 0.835,
+
+52
+00:03:51,577 --> 00:03:56,404
+groups of 2 go straight to NaN; LN gets 0.247.
+
+53
+00:03:58,250 --> 00:04:01,984
+Interview: BN's three problems in LLMs.
+
+54
+00:04:04,717 --> 00:04:09,247
+LN subtracts the mean, divides by the std, scales by γ and adds β;
+
+55
+00:04:09,267 --> 00:04:14,926
+RMSNorm drops the mean subtraction and β, dividing only by RMS.
+
+56
+00:04:15,583 --> 00:04:22,203
+Same row 1 to 5: mean(x²) = 55/5 = 11,
+
+57
+00:04:22,223 --> 00:04:26,697
+RMS = √11 = 3.32.
+
+58
+00:04:26,717 --> 00:04:32,054
+RMSNorm outputs 0.30 to 1.51: RMS is exactly 1,
+
+59
+00:04:32,074 --> 00:04:35,031
+and the mean 0.90 is not removed.
+
+60
+00:04:35,683 --> 00:04:41,112
+Identity: RMS² = μ² + σ².
+
+61
+00:04:41,132 --> 00:04:44,173
+For this row μ/σ = 2.12,
+
+62
+00:04:44,193 --> 00:04:48,004
+and the cosine between the two outputs is only 0.43.
+
+63
+00:04:48,850 --> 00:04:51,862
+But real hidden states have tiny means:
+
+64
+00:04:51,882 --> 00:04:57,347
+median |μ|/σ is 0.07 to 0.18,
+
+65
+00:04:57,367 --> 00:05:00,693
+and the cosine stays above 0.976.
+
+66
+00:05:00,750 --> 00:05:04,579
+Swapping only the norm: val loss 0.908 vs 0.912;
+
+67
+00:05:04,599 --> 00:05:09,112
+changing the seed alone shifts it by 0.02, even more.
+
+68
+00:05:09,150 --> 00:05:13,872
+The savings: one mean(x²) pass, half the parameters;
+
+69
+00:05:13,892 --> 00:05:18,346
+no quality loss, and the whole network runs 7% to 64% faster.
+
+70
+00:05:19,083 --> 00:05:22,361
+Misconception: RMSNorm has no parameters.
+
+71
+00:05:24,617 --> 00:05:27,772
+How to answer RMSNorm in an interview.
+
+72
+00:05:30,517 --> 00:05:35,268
+Post-Norm: add first, then LN. LN sits on the main path,
+
+73
+00:05:35,288 --> 00:05:37,870
+and every layer must pass through it.
+
+74
+00:05:38,417 --> 00:05:41,074
+Pre-Norm: LN only at the branch input;
+
+75
+00:05:41,094 --> 00:05:44,833
+the main path is a straight, addition-only highway.
+
+76
+00:05:45,883 --> 00:05:50,638
+Unrolled, Pre-Norm is x₀ plus each layer's F; differentiate w.r.t. xₗ,
+
+77
+00:05:50,658 --> 00:05:55,813
+and the expanded product always keeps an I term, however small F is.
+
+78
+00:05:56,950 --> 00:06:00,088
+Post-Norm multiplies in an extra LN Jacobian per layer;
+
+79
+00:06:00,108 --> 00:06:05,004
+no standalone I on the main path, just layer-by-layer products.
+
+80
+00:06:05,750 --> 00:06:13,010
+Each layer divides by σ ≈ 1.14 and F multiplies back; a 5% net bias,
+
+81
+00:06:13,030 --> 00:06:17,234
+over 48 layers gives 0.085 or 10.4.
+
+82
+00:06:17,783 --> 00:06:20,508
+A 12-layer toy network at init:
+
+83
+00:06:20,528 --> 00:06:26,188
+Post-Norm gradients grow toward the output, from 0.46 to 0.68;
+
+84
+00:06:26,208 --> 00:06:28,530
+Pre-Norm declines slowly.
+
+85
+00:06:28,550 --> 00:06:33,914
+Extreme 50-layer case: without residuals, layer-1 gradients underflow to 0;
+
+86
+00:06:33,934 --> 00:06:37,720
+Pre-Norm stays at 0.2 to 0.3 in every layer.
+
+87
+00:06:38,250 --> 00:06:41,249
+How to answer gradient paths in an interview.
+
+88
+00:06:43,983 --> 00:06:46,790
+A small 12-layer Transformer trained for 100 steps,
+
+89
+00:06:46,810 --> 00:06:49,364
+three configs × three learning rates;
+
+90
+00:06:49,384 --> 00:06:54,545
+at lr = 1e−3 all three train.
+
+91
+00:06:55,283 --> 00:07:00,667
+At lr = 1e−2: Post-Norm without warmup stalls at 3.20,
+
+92
+00:07:00,687 --> 00:07:04,295
+close to the unigram-only baseline of 3.41.
+
+93
+00:07:04,350 --> 00:07:07,987
+50 warmup steps rescue it to 1.40;
+
+94
+00:07:08,007 --> 00:07:12,430
+Pre-Norm needs no warmup and hits 0.99 directly.
+
+95
+00:07:12,483 --> 00:07:15,210
+At lr = 3e−2:
+
+96
+00:07:15,230 --> 00:07:18,194
+Post-Norm collapses to 3.42 even with warmup;
+
+97
+00:07:18,214 --> 00:07:20,973
+Pre-Norm gets 1.24.
+
+98
+00:07:21,517 --> 00:07:24,388
+Misconception: Pre-Norm is better in every way.
+
+99
+00:07:26,650 --> 00:07:29,187
+How to answer warmup in an interview.
+
+100
+00:07:31,950 --> 00:07:36,851
+Pre-Norm's main path only accumulates: in a trained 4-layer model,
+
+101
+00:07:36,871 --> 00:07:40,869
+residual-stream RMS grows from 0.05 to 1.40.
+
+102
+00:07:41,817 --> 00:07:46,501
+Cost one: each layer adds about the same, but the denominator keeps growing,
+
+103
+00:07:46,521 --> 00:07:51,101
+so the relative update falls from 58% to 26%.
+
+104
+00:07:52,350 --> 00:07:55,406
+Cost two: the scale of x_L drifts with depth;
+
+105
+00:07:55,426 --> 00:08:01,197
+in a 12-layer model it rises from 3.76 to 15.69, 4.2×.
+
+106
+00:08:01,217 --> 00:08:03,196
+The logits get amplified too.
+
+107
+00:08:03,216 --> 00:08:08,697
+softmax of 2, 1, 0 is 0.67, 0.24, 0.09;
+
+108
+00:08:08,717 --> 00:08:13,995
+scaled by 4.2× it becomes 0.98, 0.02, 0.00:
+
+109
+00:08:14,015 --> 00:08:17,055
+depth has quietly changed the temperature.
+
+110
+00:08:17,117 --> 00:08:21,467
+Hence a final norm at the end: pull back to a fixed scale first,
+
+111
+00:08:21,487 --> 00:08:24,763
+so temperature depends only on γ and lm_head.
+
+112
+00:08:24,783 --> 00:08:29,813
+Post-Norm doesn't need one: each layer already ends with LN.
+
+113
+00:08:30,050 --> 00:08:33,058
+Misconception: the final norm is optional.
+
+114
+00:08:35,317 --> 00:08:38,497
+How to answer Pre-Norm's costs in an interview.
+
+115
+00:08:41,250 --> 00:08:45,604
+The residual stream keeps adding: sublayer outputs are roughly independent,
+
+116
+00:08:45,624 --> 00:08:48,463
+so variance grows linearly with depth.
+
+117
+00:08:48,483 --> 00:08:52,992
+Let Var(x₀) = 1 and each sublayer v = 1:
+
+118
+00:08:53,012 --> 00:08:58,397
+after 48 additions variance is 49 and the norm grows 7×.
+
+119
+00:08:58,417 --> 00:09:03,917
+Scale the projection back into the main path by 1/√N: each add is only v/N,
+
+120
+00:09:03,937 --> 00:09:09,131
+48 adds total just 1 more, and the norm grows only 1.41×.
+
+121
+00:09:09,183 --> 00:09:13,561
+N is the number of residual additions: two per block,
+
+122
+00:09:13,581 --> 00:09:19,100
+so N = 2L; only the projection back into the main path is scaled.
+
+123
+00:09:20,050 --> 00:09:27,379
+24-layer model at init: unscaled goes from 0.16 to 0.89, 5.6×;
+
+124
+00:09:27,399 --> 00:09:31,915
+scaled reaches only 0.18, 1.12×.
+
+125
+00:09:32,550 --> 00:09:37,479
+The gap widens with depth: 48 layers unscaled grows 8×,
+
+126
+00:09:37,499 --> 00:09:41,997
+scaled is still 1.12×, independent of depth.
+
+127
+00:09:42,017 --> 00:09:47,485
+In training: at step 20, scaled is 2.00 vs unscaled 2.49;
+
+128
+00:09:47,505 --> 00:09:51,531
+after 100 steps they converge to 0.94 and 0.93.
+
+129
+00:09:52,083 --> 00:09:55,571
+Misconception: with norms you can ignore initialization.
+
+130
+00:09:57,817 --> 00:10:01,030
+How to answer residual scaling in an interview.
+
+131
+00:10:03,583 --> 00:10:05,430
+Key takeaways
+
+132
+00:10:05,450 --> 00:10:11,563
+Variance multiplies layer by layer: init sets the start, norms pull it back
+
+133
+00:10:11,583 --> 00:10:17,163
+BN computes stats across the batch; LN and RMSNorm per token
+
+134
+00:10:17,183 --> 00:10:22,263
+RMSNorm drops mean subtraction and β, but keeps γ
+
+135
+00:10:22,283 --> 00:10:25,956
+Post-Norm gradients chain through LN, needing warmup;
+
+136
+00:10:25,976 --> 00:10:28,463
+Pre-Norm has an identity path
+
+137
+00:10:28,483 --> 00:10:30,884
+Pre-Norm's residual stream keeps growing:
+
+138
+00:10:30,904 --> 00:10:34,182
+use a final norm and scale projections by 1/√(2L)
+

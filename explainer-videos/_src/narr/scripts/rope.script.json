@@ -1,0 +1,1083 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "RoPE：用旋转写进位置｜一对数的旋转 · 只看相对距离 · 频率 · 配对约定 · 外推",
+   "chunks": [
+    {
+     "zh": "RoPE：用旋转写进位置｜一对数的旋转",
+     "say": "RoPE：用旋转写进位置。一对数的旋转、",
+     "en": "RoPE: encoding position by rotation | Rotating a pair of numbers"
+    },
+    {
+     "zh": "只看相对距离 · 频率 · 配对约定 · 外推",
+     "say": "只看相对距离、频率、配对约定，还有外推。",
+     "en": "Relative distance only · frequencies · pairing conventions · extrapolation"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "注意力只用 q·k 打分。理想：分数只看两个词隔多远。",
+   "chunks": [
+    {
+     "zh": "注意力只用 q·k 打分。理想：",
+     "say": "注意力只用 q 点乘 k 来打分。理想的情况是：",
+     "en": "Attention scores with q·k alone. Ideally,"
+    },
+    {
+     "zh": "分数只看两个词隔多远。",
+     "say": "分数只看两个词隔了多远。",
+     "en": "the score depends only on how far apart two tokens are."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "老办法：把位置向量 p 加到输入上。",
+   "chunks": [
+    {
+     "zh": "老办法：把位置向量 p 加到输入上。",
+     "say": "老办法是：把位置向量 p 加到输入上。",
+     "en": "The old way: add a position vector p to the input."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "展开后有三项含 p_m、p_n：绝对位置混进来了。",
+   "chunks": [
+    {
+     "zh": "展开后有三项含 p_m、p_n：绝对位置混进来了。",
+     "say": "展开后，有三项含有 p m 和 p n：绝对位置就混进来了。",
+     "en": "Expanded, three terms contain p_m and p_n: absolute position leaks in."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "RoPE 不加，而是按位置把 q、k 转一个角度。",
+   "chunks": [
+    {
+     "zh": "RoPE 不加，而是按位置把 q、k 转一个角度。",
+     "say": "RoPE 不做加法，而是按位置把 q 和 k 转一个角度。",
+     "en": "RoPE adds nothing; it rotates q and k by an angle set by position."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "看一对数 x = (1.0, 0.5)，在位置 2，每步转 30°。",
+   "chunks": [
+    {
+     "zh": "看一对数 x = (1.0, 0.5)，在位置 2，每步转 30°。",
+     "say": "看一对数，x 等于一点零和零点五，在位置 2，每步转 30 度。",
+     "en": "Take a pair x = (1.0, 0.5) at position 2, rotating 30° per step."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "位置 2 转 60°：cos = 0.500，sin = 0.866。",
+   "chunks": [
+    {
+     "zh": "位置 2 转 60°：cos = 0.500，sin = 0.866。",
+     "say": "位置 2 转 60 度：cos 等于零点五零零，sin 等于零点八六六。",
+     "en": "Position 2 rotates 60°: cos = 0.500, sin = 0.866."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "新的 x0′ 算出来是 0.067。",
+   "chunks": [
+    {
+     "zh": "新的 x0′ 算出来是 0.067。",
+     "say": "新的 x0 撇，算出来是零点零六七。",
+     "en": "The new x0′ comes out to 0.067."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "新的 x1′ 算出来是 1.116。",
+   "chunks": [
+    {
+     "zh": "新的 x1′ 算出来是 1.116。",
+     "say": "新的 x1 撇，算出来是一点一一六。",
+     "en": "The new x1′ comes out to 1.116."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "长度转前转后都是 1.118：旋转只改方向，不改大小。",
+   "chunks": [
+    {
+     "zh": "长度转前转后都是 1.118：旋转只改方向，不改大小。",
+     "say": "长度转前转后都是一点一一八：旋转只改方向，不改大小。",
+     "en": "Length is 1.118 before and after: rotation changes direction, not size."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试先讲清它和加法位置编码的区别。",
+   "chunks": [
+    {
+     "zh": "面试先讲清它和加法位置编码的区别。",
+     "say": "面试时，先讲清它和加法位置编码的区别。",
+     "en": "In interviews, first explain how it differs from additive position encoding."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "推导：q 转 R_m，k 转 R_n，再点积。",
+   "chunks": [
+    {
+     "zh": "推导：q 转 R_m，k 转 R_n，再点积。",
+     "say": "推导：q 转 R m，k 转 R n，再做点积。",
+     "en": "Derivation: rotate q by R_m, k by R_n, then take the dot product."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二步：转置拆开，顺序反过来。",
+   "chunks": [
+    {
+     "zh": "第二步：转置拆开，顺序反过来。",
+     "say": "第二步：把转置拆开，顺序反过来。",
+     "en": "Step 2: expand the transpose; the order reverses."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第三步：转置只是 sin 变号，等于反着转。",
+   "chunks": [
+    {
+     "zh": "第三步：转置只是 sin 变号，等于反着转。",
+     "say": "第三步：转置只是让 sin 变号，等于反着转。",
+     "en": "Step 3: transposing just flips the sign of sin, i.e. rotating backward."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第四步：倒转 m 步再正转 n 步，合起来转 n − m 步。",
+   "chunks": [
+    {
+     "zh": "第四步：倒转 m 步再正转 n 步，",
+     "say": "第四步：倒转 m 步，再正转 n 步，",
+     "en": "Step 4: rotate back m steps, then forward n steps,"
+    },
+    {
+     "zh": "合起来转 n − m 步。",
+     "say": "合起来就是转 n 减 m 步。",
+     "en": "a net rotation of n − m steps."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "m、n 只以 n − m 出现：位置是绝对的，打分是相对的。",
+   "chunks": [
+    {
+     "zh": "m、n 只以 n − m 出现：位置是绝对的，",
+     "say": "m 和 n 只以 n 减 m 的形式出现：位置是绝对的，",
+     "en": "m and n only appear as n − m: positions are absolute,"
+    },
+    {
+     "zh": "打分是相对的。",
+     "say": "打分却是相对的。",
+     "en": "but scores are relative."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "验证：θ = 30°，q 在位置 2，k 在位置 5。",
+   "chunks": [
+    {
+     "zh": "验证：θ = 30°，q 在位置 2，k 在位置 5。",
+     "say": "验证一下：西塔等于 30 度，q 在位置 2，k 在位置 5。",
+     "en": "Check: θ = 30°, q at position 2, k at position 5."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两个一起往后挪 8 步：夹角一直是 10.3°。",
+   "chunks": [
+    {
+     "zh": "两个一起往后挪 8 步：夹角一直是 10.3°。",
+     "say": "两个一起往后挪 8 步：夹角一直是十点三度。",
+     "en": "Shift both forward 8 steps: the angle stays at 10.3°."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "距离都是 3，点积都是 1.100；距离 4 就变成 0.853。",
+   "chunks": [
+    {
+     "zh": "距离都是 3，点积都是 1.100；",
+     "say": "距离都是 3，点积都是一点一零零；",
+     "en": "Same distance 3, same dot product 1.100;"
+    },
+    {
+     "zh": "距离 4 就变成 0.853。",
+     "say": "距离变成 4，就成了零点八五三。",
+     "en": "at distance 4 it becomes 0.853."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真实的头：96 维、48 对，随机 q 和 k。",
+   "chunks": [
+    {
+     "zh": "真实的头：96 维、48 对，随机 q 和 k。",
+     "say": "换成真实的头：96 维、48 对，随机的 q 和 k。",
+     "en": "A real head: 96 dims, 48 pairs, random q and k."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "距离都是 7，打分都是 −6.909；距离 47 就变了。",
+   "chunks": [
+    {
+     "zh": "距离都是 7，打分都是 −6.909；距离 47 就变了。",
+     "say": "距离都是 7，打分都是负六点九零九；距离 47 就变了。",
+     "en": "Distance 7 always scores −6.909; at distance 47 it changes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试必问：证明它是相对位置编码。",
+   "chunks": [
+    {
+     "zh": "面试必问：证明它是相对位置编码。",
+     "say": "面试必问：证明它是相对位置编码。",
+     "en": "Interview must-ask: prove it is a relative position encoding."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 i 对的频率：θᵢ = base^(−2i/d)。",
+   "chunks": [
+    {
+     "zh": "第 i 对的频率：θᵢ = base^(−2i/d)。",
+     "say": "第 i 对的频率：西塔 i 等于 base 的负 d 分之 2i 次方。",
+     "en": "Frequency of pair i: θᵢ = base^(−2i/d)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MiniMind：d = 96，base = 1e6，化简成 10^(−i/8)。",
+   "chunks": [
+    {
+     "zh": "MiniMind：d = 96，base = 1e6，",
+     "say": "MiniMind 里，d 等于 96，base 等于十的六次方，",
+     "en": "MiniMind: d = 96, base = 1e6,"
+    },
+    {
+     "zh": "化简成 10^(−i/8)。",
+     "say": "化简成 10 的负 8 分之 i 次方。",
+     "en": "which simplifies to 10^(−i/8)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 0 对每步转 1 弧度，57.3°，6.3 步一圈。",
+   "chunks": [
+    {
+     "zh": "第 0 对每步转 1 弧度，57.3°，6.3 步一圈。",
+     "say": "第 0 对每步转 1 弧度，也就是五十七点三度，六点三步转一圈。",
+     "en": "Pair 0 turns 1 radian (57.3°) per step: a full turn every 6.3 steps."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每往后 8 对，频率降 10 倍。",
+   "chunks": [
+    {
+     "zh": "每往后 8 对，频率降 10 倍。",
+     "say": "每往后 8 对，频率就降 10 倍。",
+     "en": "Every 8 pairs further, the frequency drops 10×."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最后一对转一圈要 471 万步。",
+   "chunks": [
+    {
+     "zh": "最后一对转一圈要 471 万步。",
+     "say": "最后一对，转一圈要 471 万步。",
+     "en": "The last pair needs 4.71 million steps for one full turn."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "绿色在 2048 步内转得满一圈，红色转不满。",
+   "chunks": [
+    {
+     "zh": "绿色在 2048 步内转得满一圈，红色转不满。",
+     "say": "绿色的在 2048 步内能转满一圈，红色的转不满。",
+     "en": "Green pairs complete a full turn within 2048 steps; red ones don't."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "画成三根指针：第 0、8、16 对。",
+   "chunks": [
+    {
+     "zh": "画成三根指针：第 0、8、16 对。",
+     "say": "画成三根指针：第 0、8、16 对。",
+     "en": "Drawn as three clock hands: pairs 0, 8 and 16."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "m 走到 44：快针转了 7 圈多，慢针才 25°。",
+   "chunks": [
+    {
+     "zh": "m 走到 44：快针转了 7 圈多，慢针才 25°。",
+     "say": "m 走到 44：快针转了 7 圈多，慢针才转了 25 度。",
+     "en": "At m = 44: the fast hand has spun 7+ turns, the slow one only 25°."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "快针几乎回到原点：单看它，分不清 0 和 44。",
+   "chunks": [
+    {
+     "zh": "快针几乎回到原点：单看它，分不清 0 和 44。",
+     "say": "快针几乎回到原点：单看它，分不清 0 和 44。",
+     "en": "The fast hand is almost back at start: alone, it can't tell 0 from 44."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "慢针一眼分开：近处靠快针，远处靠慢针。",
+   "chunks": [
+    {
+     "zh": "慢针一眼分开：近处靠快针，远处靠慢针。",
+     "say": "慢针一眼就能分开：近处靠快针，远处靠慢针。",
+     "en": "The slow hand separates them at once: fast hands for near, slow for far."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答频率设计。",
+   "chunks": [
+    {
+     "zh": "面试这样答频率设计。",
+     "say": "面试这样答频率设计。",
+     "en": "How to answer frequency design in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代码里哪两维配成一对？有两种约定。",
+   "chunks": [
+    {
+     "zh": "代码里哪两维配成一对？有两种约定。",
+     "say": "代码里，哪两维配成一对？有两种约定。",
+     "en": "In code, which two dims form a pair? There are two conventions."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "interleaved：相邻两维一对，Meta 原版 LLaMA。",
+   "chunks": [
+    {
+     "zh": "interleaved：相邻两维一对，Meta 原版 LLaMA。",
+     "say": "interleaved：相邻两维配一对，用在 Meta 原版 LLaMA 里。",
+     "en": "interleaved: adjacent dims pair up, as in Meta's original LLaMA."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "rotate_half：前一半配后一半，HF、MiniMind 用它。",
+   "chunks": [
+    {
+     "zh": "rotate_half：前一半配后一半，",
+     "say": "rotate half：前一半配后一半，",
+     "en": "rotate_half: the first half pairs with the second half,"
+    },
+    {
+     "zh": "HF、MiniMind 用它。",
+     "say": "HF 和 MiniMind 用的是它。",
+     "en": "used by HF and MiniMind."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具：d = 8，四对 θ = 1、0.1、0.01、0.001，位置 1。",
+   "chunks": [
+    {
+     "zh": "玩具：d = 8，四对 θ = 1、0.1、0.01、0.001，",
+     "say": "玩具例子：d 等于 8，四对的西塔分别是 1、零点一、零点零一、零点零零一，",
+     "en": "Toy: d = 8, four pairs with θ = 1, 0.1, 0.01, 0.001,"
+    },
+    {
+     "zh": "位置 1。",
+     "say": "位置是 1。",
+     "en": "at position 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "rotate_half：后一半取负挪到前面。",
+   "chunks": [
+    {
+     "zh": "rotate_half：后一半取负挪到前面。",
+     "say": "rotate half：把后一半取负，挪到前面。",
+     "en": "rotate_half: negate the second half and move it to the front."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "cos、sin 前后两半相同：第 0、4 维是同一对。",
+   "chunks": [
+    {
+     "zh": "cos、sin 前后两半相同：第 0、4 维是同一对。",
+     "say": "cos 和 sin 前后两半相同：第 0 维和第 4 维是同一对。",
+     "en": "cos and sin match across halves: dims 0 and 4 are one pair."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "x′ = x⊙cos + rotate_half(x)⊙sin：第 0 维 −0.571。",
+   "chunks": [
+    {
+     "zh": "x′ = x⊙cos + rotate_half(x)⊙sin：",
+     "say": "x 撇等于 x 逐元素乘 cos，加上 rotate half 的 x 逐元素乘 sin：",
+     "en": "x′ = x⊙cos + rotate_half(x)⊙sin:"
+    },
+    {
+     "zh": "第 0 维 −0.571。",
+     "say": "第 0 维是负零点五七一。",
+     "en": "dim 0 is −0.571."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "8 维都这样算，得到 x′。",
+   "chunks": [
+    {
+     "zh": "8 维都这样算，得到 x′。",
+     "say": "8 维都这样算，就得到 x 撇。",
+     "en": "Compute all 8 dims this way to get x′."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这正是 (x0, x4) 这一对转了 1 弧度。",
+   "chunks": [
+    {
+     "zh": "这正是 (x0, x4) 这一对转了 1 弧度。",
+     "say": "这正是 x0 和 x4 这一对，转了 1 弧度。",
+     "en": "That is exactly the pair (x0, x4) rotated by 1 radian."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "cos、sin 只看位置：预计算一张表，按位置切出 [T, 96]。",
+   "chunks": [
+    {
+     "zh": "cos、sin 只看位置：预计算一张表，",
+     "say": "cos 和 sin 只看位置：预先算好一张表，",
+     "en": "cos and sin depend only on position: precompute one table,"
+    },
+    {
+     "zh": "按位置切出 [T, 96]。",
+     "say": "按位置切出 T 乘 96 的一块。",
+     "en": "then slice out [T, 96] by position."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "广播到每个 batch、每个头：q 的 8 头、k 的 4 头共用一张。",
+   "chunks": [
+    {
+     "zh": "广播到每个 batch、每个头：",
+     "say": "广播到每个 batch、每个头：",
+     "en": "Broadcast over every batch and head:"
+    },
+    {
+     "zh": "q 的 8 头、k 的 4 头共用一张。",
+     "say": "q 的 8 个头、k 的 4 个头共用一张表。",
+     "en": "q's 8 heads and k's 4 heads share one table."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两种约定直接比：结果不同，最大差 1.68。",
+   "chunks": [
+    {
+     "zh": "两种约定直接比：结果不同，最大差 1.68。",
+     "say": "两种约定直接比：结果不同，最大差一点六八。",
+     "en": "Compare the two directly: results differ, by up to 1.68."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先排一下维度，两者完全相同：只差一次排列。",
+   "chunks": [
+    {
+     "zh": "先排一下维度，两者完全相同：只差一次排列。",
+     "say": "先把维度排一下，两者就完全相同：只差一次排列。",
+     "en": "Permute the dims first and they match exactly: one permutation apart."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：混用约定不报错，打分却悄悄变了。",
+   "chunks": [
+    {
+     "zh": "常见误解：混用约定不报错，打分却悄悄变了。",
+     "say": "常见误解：混用约定不会报错，打分却悄悄变了。",
+     "en": "Common pitfall: mixing conventions raises no error, but scores silently change."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答实现细节。",
+   "chunks": [
+    {
+     "zh": "面试这样答实现细节。",
+     "say": "面试这样答实现细节。",
+     "en": "How to answer implementation details in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "RoPE 加在哪？先投影，再拆成头，然后才转。",
+   "chunks": [
+    {
+     "zh": "RoPE 加在哪？先投影，再拆成头，然后才转。",
+     "say": "RoPE 加在哪里？先投影，再拆成头，然后才转。",
+     "en": "Where does RoPE go? Project first, split into heads, then rotate."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "只转 q 和 k，v 不动；每层都转，每个头各转各的。",
+   "chunks": [
+    {
+     "zh": "只转 q 和 k，v 不动；每层都转，每个头各转各的。",
+     "say": "只转 q 和 k，v 不动；每层都转，每个头各转各的。",
+     "en": "Only q and k rotate, v stays; every layer, each head on its own."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么不先转 x 再投影？W_Q、W_K 会夹在旋转中间。",
+   "chunks": [
+    {
+     "zh": "为什么不先转 x 再投影？W_Q、W_K 会夹在旋转中间。",
+     "say": "为什么不先转 x 再投影？因为 W Q 和 W K 会夹在旋转中间。",
+     "en": "Why not rotate x before projecting? W_Q and W_K get stuck between rotations."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "矩阵和旋转不能交换：R_m、R_n 合不到一起。",
+   "chunks": [
+    {
+     "zh": "矩阵和旋转不能交换：R_m、R_n 合不到一起。",
+     "say": "矩阵和旋转不能交换：R m 和 R n 就合不到一起了。",
+     "en": "Matrices don't commute with rotations: R_m and R_n can't merge."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "距离同为 7：先转再投影，分数 −5.24 对 −2.45，不再相等。",
+   "chunks": [
+    {
+     "zh": "距离同为 7：先转再投影，分数 −5.24 对 −2.45，",
+     "say": "距离同样是 7：先转再投影，分数是负五点二四对负二点四五，",
+     "en": "Same distance 7: rotate-then-project gives −5.24 vs −2.45,"
+    },
+    {
+     "zh": "不再相等。",
+     "say": "不再相等。",
+     "en": "no longer equal."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么不转 v？位置信息已经在权重 a 里了。",
+   "chunks": [
+    {
+     "zh": "为什么不转 v？位置信息已经在权重 a 里了。",
+     "say": "为什么不转 v？位置信息已经在权重 a 里了。",
+     "en": "Why not rotate v? Position is already in the weights a."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "v 也转的话，每个 vⱼ 带着绝对位置 j 进输出。",
+   "chunks": [
+    {
+     "zh": "v 也转的话，每个 vⱼ 带着绝对位置 j 进输出。",
+     "say": "如果 v 也转，每个 v j 都会带着绝对位置 j 进入输出。",
+     "en": "If v were rotated, each vⱼ would carry absolute position j into the output."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "整句平移 100 位：v 不转输出不变，v 也转差 2.40。",
+   "chunks": [
+    {
+     "zh": "整句平移 100 位：v 不转输出不变，v 也转差 2.40。",
+     "say": "整句平移 100 位：v 不转，输出不变；v 也转，就差了二点四零。",
+     "en": "Shift the sentence by 100: unrotated v, same output; rotated v, off by 2.40."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "KV cache 存转好的 k；新 token 按 past_len 转。",
+   "chunks": [
+    {
+     "zh": "KV cache 存转好的 k；新 token 按 past_len 转。",
+     "say": "KV cache 存的是转好的 k；新 token 按 past len 来转。",
+     "en": "The KV cache stores rotated k; new tokens rotate by past_len."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "忘了偏移：打分从 −23.43 变成 −9.99。",
+   "chunks": [
+    {
+     "zh": "忘了偏移：打分从 −23.43 变成 −9.99。",
+     "say": "忘了加偏移：打分从负二十三点四三变成负九点九九。",
+     "en": "Forget the offset: the score goes from −23.43 to −9.99."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：RoPE 不加在 embedding 上，也不碰 v。",
+   "chunks": [
+    {
+     "zh": "常见误解：RoPE 不加在 embedding 上，也不碰 v。",
+     "say": "常见误解：RoPE 不加在 embedding 上，也不碰 v。",
+     "en": "Common misconception: RoPE isn't added to embeddings and never touches v."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试追问：为什么只加在 q、k？",
+   "chunks": [
+    {
+     "zh": "面试追问：为什么只加在 q、k？",
+     "say": "面试追问：为什么只加在 q 和 k 上？",
+     "en": "Interview follow-up: why only q and k?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "令 q = k = 全 1，看打分随距离 Δ 怎么变。",
+   "chunks": [
+    {
+     "zh": "令 q = k = 全 1，看打分随距离 Δ 怎么变。",
+     "say": "令 q 和 k 都是全 1，看打分随距离德尔塔怎么变。",
+     "en": "Set q = k = all ones and watch the score change with distance Δ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "震荡下降：Δ = 1000 时只剩 0.52，远处天然得分低。",
+   "chunks": [
+    {
+     "zh": "震荡下降：Δ = 1000 时只剩 0.52，",
+     "say": "震荡着下降：德尔塔等于 1000 时，只剩零点五二，",
+     "en": "It oscillates downward: at Δ = 1000 only 0.52 remains,"
+    },
+    {
+     "zh": "远处天然得分低。",
+     "say": "远处天然得分低。",
+     "en": "so distant tokens naturally score lower."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "base = 1e4 掉得更快，只剩 0.19：长上下文因此调大 base。",
+   "chunks": [
+    {
+     "zh": "base = 1e4 掉得更快，只剩 0.19：",
+     "say": "base 等于十的四次方时掉得更快，只剩零点一九：",
+     "en": "With base = 1e4 it drops faster, to 0.19:"
+    },
+    {
+     "zh": "长上下文因此调大 base。",
+     "say": "所以长上下文要调大 base。",
+     "en": "which is why long-context models raise the base."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练只到 2048：第 0 对转了 326 圈，角度全见过。",
+   "chunks": [
+    {
+     "zh": "训练只到 2048：第 0 对转了 326 圈，角度全见过。",
+     "say": "训练只到 2048：第 0 对转了 326 圈，所有角度都见过。",
+     "en": "Trained to 2048 only: pair 0 spun 326 turns and saw every angle."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 30 对训练只转到 21°，推到 32K 要转到 334°。",
+   "chunks": [
+    {
+     "zh": "第 30 对训练只转到 21°，推到 32K 要转到 334°。",
+     "say": "第 30 对训练时只转到 21 度，推到 32 K 就要转到 334 度。",
+     "en": "Pair 30 reaches only 21° in training, but 334° at 32K."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "红色这片角度，训练时从没出现过。",
+   "chunks": [
+    {
+     "zh": "红色这片角度，训练时从没出现过。",
+     "say": "红色这片角度，训练时从来没出现过。",
+     "en": "This red range of angles never appeared during training."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "周期超过 2048 的：从第 21 对起共 27 对。",
+   "chunks": [
+    {
+     "zh": "周期超过 2048 的：从第 21 对起共 27 对。",
+     "say": "周期超过 2048 的：从第 21 对起，一共 27 对。",
+     "en": "Periods over 2048: from pair 21 on, 27 pairs in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：「RoPE 天生能外推」。",
+   "chunks": [
+    {
+     "zh": "常见误解：「RoPE 天生能外推」。",
+     "say": "常见误解：「RoPE 天生能外推」。",
+     "en": "Common misconception: “RoPE extrapolates naturally.”"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答外推问题。",
+   "chunks": [
+    {
+     "zh": "面试这样答外推问题。",
+     "say": "面试这样答外推问题。",
+     "en": "How to answer extrapolation in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "目标：训练 2048，推理 32768，放大 16 倍。",
+   "chunks": [
+    {
+     "zh": "目标：训练 2048，推理 32768，放大 16 倍。",
+     "say": "目标：训练 2048，推理 32768，放大 16 倍。",
+     "en": "Goal: train at 2048, infer at 32768, a 16× stretch."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "PI：位置除以 16，32767 变成 2047.9，回到训练范围。",
+   "chunks": [
+    {
+     "zh": "PI：位置除以 16，32767 变成 2047.9，",
+     "say": "PI：位置除以 16，32767 变成二千零四十七点九，",
+     "en": "PI: divide positions by 16; 32767 becomes 2047.9,"
+    },
+    {
+     "zh": "回到训练范围。",
+     "say": "回到了训练范围。",
+     "en": "back within the training range."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代价：第 0 对相邻两词只差 3.6°，近处挤在一起。",
+   "chunks": [
+    {
+     "zh": "代价：第 0 对相邻两词只差 3.6°，近处挤在一起。",
+     "say": "代价是：第 0 对相邻两个词只差三点六度，近处挤在一起。",
+     "en": "The cost: neighbors in pair 0 differ by only 3.6°, so nearby positions crowd."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "NTK：位置不动，base 放大到约 1.70e7。",
+   "chunks": [
+    {
+     "zh": "NTK：位置不动，base 放大到约 1.70e7。",
+     "say": "NTK：位置不动，把 base 放大到约一点七零乘十的七次方。",
+     "en": "NTK: keep positions, scale the base up to about 1.70e7."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 0 对 ×1 不动，第 47 对 ×1/16，等于 PI。",
+   "chunks": [
+    {
+     "zh": "第 0 对 ×1 不动，第 47 对 ×1/16，等于 PI。",
+     "say": "第 0 对乘 1 不动，第 47 对乘十六分之一，等于 PI。",
+     "en": "Pair 0 scales by 1 (unchanged); pair 47 by 1/16, same as PI."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "但中间偏慢的没压够：第 40 对仍超出 1.5 倍。",
+   "chunks": [
+    {
+     "zh": "但中间偏慢的没压够：第 40 对仍超出 1.5 倍。",
+     "say": "但中间偏慢的维度没压够：第 40 对仍然超出一点五倍。",
+     "en": "But mid-slow pairs aren't compressed enough: pair 40 still overshoots 1.5×."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "YaRN 分三段：前 8 对不动，第 21 对起除以 16。",
+   "chunks": [
+    {
+     "zh": "YaRN 分三段：前 8 对不动，第 21 对起除以 16。",
+     "say": "YaRN 分三段：前 8 对不动，从第 21 对起除以 16。",
+     "en": "YaRN uses three bands: first 8 pairs unchanged, pair 21 onward divided by 16."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "分界看圈数：转满 32 圈不动，一圈都不满的全插值。",
+   "chunks": [
+    {
+     "zh": "分界看圈数：转满 32 圈不动，一圈都不满的全插值。",
+     "say": "分界看圈数：转满 32 圈的不动，一圈都转不满的全部插值。",
+     "en": "Bands by turn count: 32+ turns untouched, under one turn fully interpolated."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "汇总：推理最大角度 ÷ 训练最大角度，大于 1 就没见过。",
+   "chunks": [
+    {
+     "zh": "汇总：推理最大角度 ÷ 训练最大角度，",
+     "say": "汇总：推理最大角度除以训练最大角度，",
+     "en": "Summary: max inference angle ÷ max training angle;"
+    },
+    {
+     "zh": "大于 1 就没见过。",
+     "say": "大于 1 就是没见过。",
+     "en": "above 1 means unseen."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "原版全是 16 倍；PI 全压到 1，连高频也压了。",
+   "chunks": [
+    {
+     "zh": "原版全是 16 倍；PI 全压到 1，连高频也压了。",
+     "say": "原版全是 16 倍；PI 全压到 1，连高频也压了。",
+     "en": "Vanilla is 16× everywhere; PI squeezes all to 1, high frequencies too."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "NTK 平滑下降，危险区里还在 1 到 4.6 倍。",
+   "chunks": [
+    {
+     "zh": "NTK 平滑下降，危险区里还在 1 到 4.6 倍。",
+     "say": "NTK 平滑下降，危险区里还在 1 到四点六倍。",
+     "en": "NTK falls smoothly, still 1 to 4.6× in the danger zone."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "YaRN 高频不动，危险区正好压到 1。",
+   "chunks": [
+    {
+     "zh": "YaRN 高频不动，危险区正好压到 1。",
+     "say": "YaRN 高频不动，危险区正好压到 1。",
+     "en": "YaRN leaves high frequencies alone and brings the danger zone exactly to 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答三种扩展方法。",
+   "chunks": [
+    {
+     "zh": "面试这样答三种扩展方法。",
+     "say": "面试这样答三种扩展方法。",
+     "en": "How to answer the three extension methods in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "每对维度在位置 m 转 m·θᵢ，θᵢ = base^(−2i/d)",
+   "chunks": [
+    {
+     "zh": "每对维度在位置 m 转 m·θᵢ，",
+     "say": "每对维度在位置 m，转 m 乘西塔 i，",
+     "en": "Each dim pair rotates by m·θᵢ at position m,"
+    },
+    {
+     "zh": "θᵢ = base^(−2i/d)",
+     "say": "西塔 i 等于 base 的负 d 分之 2i 次方。",
+     "en": "with θᵢ = base^(−2i/d)."
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "R_mᵀ R_n = R_(n−m)：绝对位置的旋转，得到相对位置的打分",
+   "chunks": [
+    {
+     "zh": "R_mᵀ R_n = R_(n−m)：绝对位置的旋转，",
+     "say": "R m 的转置乘 R n，等于 R n 减 m：绝对位置的旋转，",
+     "en": "R_mᵀ R_n = R_(n−m): rotation by absolute position"
+    },
+    {
+     "zh": "得到相对位置的打分",
+     "say": "得到相对位置的打分。",
+     "en": "yields scores by relative position."
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "投影、拆头之后只转 q 和 k：不加在 embedding 上，也不碰 v",
+   "chunks": [
+    {
+     "zh": "投影、拆头之后只转 q 和 k：不加在 embedding 上，",
+     "say": "投影、拆头之后，只转 q 和 k：不加在 embedding 上，",
+     "en": "After projection and head split, rotate only q and k: not on embeddings,"
+    },
+    {
+     "zh": "也不碰 v",
+     "say": "也不碰 v。",
+     "en": "and never v."
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "interleaved 和 rotate_half 只差一次排列，权重和代码必须一致",
+   "chunks": [
+    {
+     "zh": "interleaved 和 rotate_half 只差一次排列，",
+     "say": "interleaved 和 rotate half 只差一次排列，",
+     "en": "interleaved and rotate_half differ by one permutation;"
+    },
+    {
+     "zh": "权重和代码必须一致",
+     "say": "权重和代码必须一致。",
+     "en": "weights and code must match."
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "慢维度训练时没转满一圈，所以原版 RoPE 外推很差",
+   "chunks": [
+    {
+     "zh": "慢维度训练时没转满一圈，所以原版 RoPE 外推很差",
+     "say": "慢维度训练时没转满一圈，所以原版 RoPE 外推很差。",
+     "en": "Slow dims never finish a turn in training, so vanilla RoPE extrapolates poorly."
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "PI 压位置，NTK 改 base，YaRN 按维度分段插值",
+   "chunks": [
+    {
+     "zh": "PI 压位置，NTK 改 base，YaRN 按维度分段插值",
+     "say": "PI 压位置，NTK 改 base，YaRN 按维度分段插值。",
+     "en": "PI scales positions, NTK changes the base, YaRN interpolates piecewise per dim."
+    }
+   ]
+  }
+ ]
+}

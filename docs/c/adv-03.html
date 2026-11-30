@@ -116,7 +116,7 @@ P^k_{i+k+1}        深度 k 在位置 i 对 t_{i+k+1} 的预测分布，[B, T−
 D = 1：监督目标 7 + 6 = 13 个（深度 k 只剩 T−k 个位置有标签）
 D = 2：监督目标 7 + 11 = 18 个（深度 k 只剩 T−k 个位置有标签）</pre></div></div><div class="md"><p>深度 <span class="mjx">\(k\)</span> 的位置 <span class="mjx">\(i\)</span> 要预测 <span class="mjx">\(t_{i+k+1}\)</span>，所以最后 <span class="mjx">\(k\)</span> 个位置没有标签，<strong>每多一个深度序列就短一格</strong>。这是后面所有形状推导的出发点。</p>
 <hr />
-<h2 id="adv-03-s2">3.2 两种做法：并行独立头 vs 顺序 MTP 模块</h2></div><figure class="vid" data-vid="mtp"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>MTP：一次多预测几个 token</b><span class="vid-meta">9:29 · 9.5 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：MTP：一次多预测几个 token"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="adv-03-s3">(a) Gloeckle et al. 2024：共享主干 + n 个独立输出头</h3>
+<h2 id="adv-03-s2">3.2 两种做法：并行独立头 vs 顺序 MTP 模块</h2></div><figure class="vid" data-vid="mtp"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>MTP：一次多预测几个 token</b><span class="vid-meta">11:09 · 15.2 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：MTP：一次多预测几个 token"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="adv-03-s3">(a) Gloeckle et al. 2024：共享主干 + n 个独立输出头</h3>
 <p>论文（arXiv 2404.19737 §2）把 <span class="mjx">\(n\)</span> 个未来 token 的预测写成</p>
 <p><span class="mjx d">\[P_\theta(x_{t+i}\mid x_{t:1})=\text{softmax}\Big(f_u\big(f_{h_i}(f_s(x_{t:1}))\big)\Big),\quad i=1,\dots,n\]</span></p>
 <ul>

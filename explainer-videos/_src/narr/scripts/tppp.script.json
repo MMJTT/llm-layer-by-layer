@@ -1,0 +1,1116 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "张量并行与流水线并行｜为什么要切模型、TP 怎么切一层、PP 的 bubble、3D 并行怎么配",
+   "chunks": [
+    {
+     "zh": "张量并行与流水线并行",
+     "say": "张量并行与流水线并行：",
+     "en": "Tensor Parallelism and Pipeline Parallelism"
+    },
+    {
+     "zh": "为什么要切模型、TP 怎么切一层、",
+     "say": "为什么要切模型，TP 怎么切一层，",
+     "en": "Why split the model, how TP splits a layer,"
+    },
+    {
+     "zh": "PP 的 bubble、3D 并行怎么配",
+     "say": "PP 的 bubble，还有 3D 并行怎么配。",
+     "en": "PP's bubble, and how to configure 3D parallelism"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先算账：一张训练卡大约 80 GB 显存",
+   "chunks": [
+    {
+     "zh": "先算账：一张训练卡大约 80 GB 显存",
+     "say": "先算一笔账：一张训练卡大约有 80 G B 显存。",
+     "en": "First, the math: one training GPU has about 80 GB of memory."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "70B 光是 bf16 权重就要 140 GB，一张卡放不下",
+   "chunks": [
+    {
+     "zh": "70B 光是 bf16 权重就要 140 GB，一张卡放不下",
+     "say": "70 B 的模型光是 B F 16 权重就要 140 G B，一张卡放不下。",
+     "en": "A 70B model needs 140 GB for bf16 weights alone; one GPU can't hold it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练还要梯度、fp32 主权重和 Adam 的 m、v",
+   "chunks": [
+    {
+     "zh": "训练还要梯度、fp32 主权重和 Adam 的 m、v",
+     "say": "训练还要存梯度、F P 32 主权重，以及 Adam 的 m 和 v。",
+     "en": "Training also needs gradients, fp32 master weights, and Adam's m and v."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每参数 16 字节：70B 要 1120 GB，是一张卡的 14 倍",
+   "chunks": [
+    {
+     "zh": "每参数 16 字节：70B 要 1120 GB，是一张卡的 14 倍",
+     "say": "每个参数 16 字节：70 B 就要 1120 G B，是一张卡的 14 倍。",
+     "en": "16 bytes per parameter: 70B needs 1120 GB, 14× one GPU."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "纯数据并行每卡放一整份：走不通",
+   "chunks": [
+    {
+     "zh": "纯数据并行每卡放一整份：走不通",
+     "say": "纯数据并行每张卡放一整份，走不通。",
+     "en": "Pure data parallelism keeps a full copy per GPU: doesn't work."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ZeRO-3 切开了存储，但每张卡仍要算完整的一层",
+   "chunks": [
+    {
+     "zh": "ZeRO-3 切开了存储，但每张卡仍要算完整的一层",
+     "say": "ZeRO 3 切开了存储，但每张卡仍然要算完整的一层。",
+     "en": "ZeRO-3 shards storage, but each GPU still computes a whole layer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以要切模型本身：层内切是 TP，按层切是 PP",
+   "chunks": [
+    {
+     "zh": "所以要切模型本身：层内切是 TP，按层切是 PP",
+     "say": "所以要切模型本身：层内切是 TP，按层切是 PP。",
+     "en": "So split the model itself: within a layer is TP, across layers is PP."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "TP = 8 每卡 17.5 GB；再加 PP = 2 只要 8.75 GB",
+   "chunks": [
+    {
+     "zh": "TP = 8 每卡 17.5 GB；再加 PP = 2 只要 8.75 GB",
+     "say": "TP 等于 8 时每卡十七点五 G B；再加上 PP 等于 2，只要八点七五 G B。",
+     "en": "TP = 8 gives 17.5 GB per GPU; adding PP = 2 needs only 8.75 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试答法：每参数 16 字节，放不下才切模型",
+   "chunks": [
+    {
+     "zh": "面试答法：每参数 16 字节，放不下才切模型",
+     "say": "面试答法：每个参数 16 字节，放不下才切模型。",
+     "en": "Interview answer: 16 bytes per param; split the model only if it won't fit."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一个 MLP：Y = GeLU(X·W1)·W2，两张卡做 TP",
+   "chunks": [
+    {
+     "zh": "一个 MLP：Y = GeLU(X·W1)·W2，两张卡做 TP",
+     "say": "一个 MLP：Y 等于 GeLU 括号 X 乘 W 1，再乘 W 2，用两张卡做 TP。",
+     "en": "An MLP: Y = GeLU(X·W1)·W2, with TP over two GPUs."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "W1 按列切：左两列给 GPU0，右两列给 GPU1",
+   "chunks": [
+    {
+     "zh": "W1 按列切：左两列给 GPU0，右两列给 GPU1",
+     "say": "W 1 按列切：左两列给 GPU 0，右两列给 GPU 1。",
+     "en": "Split W1 by columns: left two to GPU0, right two to GPU1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每张卡拿完整的 X，各算 h 的两列",
+   "chunks": [
+    {
+     "zh": "每张卡拿完整的 X，各算 h 的两列",
+     "say": "每张卡拿完整的 X，各自算 h 的两列。",
+     "en": "Each GPU gets the full X and computes two columns of h."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "比如 h[0]：X 点乘 W1 的第 0 列，得 2",
+   "chunks": [
+    {
+     "zh": "比如 h[0]：X 点乘 W1 的第 0 列，得 2",
+     "say": "比如 h 0：X 点乘 W 1 的第 0 列，得到 2。",
+     "en": "E.g. h[0]: X dot column 0 of W1 gives 2."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GeLU 逐元素，只在自己的列上算，不用通信",
+   "chunks": [
+    {
+     "zh": "GeLU 逐元素，只在自己的列上算，不用通信",
+     "say": "GeLU 是逐元素的，只在自己的列上算，不用通信。",
+     "en": "GeLU is elementwise, computed on local columns, no communication."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "W2 按行切：上两行给 GPU0，正好接住它的两列 h",
+   "chunks": [
+    {
+     "zh": "W2 按行切：上两行给 GPU0，正好接住它的两列 h",
+     "say": "W 2 按行切：上两行给 GPU 0，正好接住它那两列 h。",
+     "en": "Split W2 by rows: top two rows to GPU0, matching its two columns of h."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每张卡乘完，得到一个部分和",
+   "chunks": [
+    {
+     "zh": "每张卡乘完，得到一个部分和",
+     "say": "每张卡乘完，得到一个部分和。",
+     "en": "After multiplying, each GPU holds a partial sum."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一次 all-reduce 相加，和不切时完全一样",
+   "chunks": [
+    {
+     "zh": "一次 all-reduce 相加，和不切时完全一样",
+     "say": "一次 all reduce 把它们相加，结果和不切时完全一样。",
+     "en": "One all-reduce sums them, exactly matching the unsplit result."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "反过来先按行切 W1：每卡只算出 h 的部分和",
+   "chunks": [
+    {
+     "zh": "反过来先按行切 W1：每卡只算出 h 的部分和",
+     "say": "反过来，如果先按行切 W 1，每张卡只能算出 h 的部分和。",
+     "en": "Conversely, splitting W1 by rows gives each GPU only a partial sum of h."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GeLU 非线性：GeLU(1) + GeLU(1) = 1.68 ≠ GeLU(2) = 1.95",
+   "chunks": [
+    {
+     "zh": "GeLU 非线性：",
+     "say": "而 GeLU 是非线性的：",
+     "en": "But GeLU is nonlinear:"
+    },
+    {
+     "zh": "GeLU(1) + GeLU(1) = 1.68 ≠ GeLU(2) = 1.95",
+     "say": "GeLU 1 加 GeLU 1 等于一点六八，不等于 GeLU 2 的一点九五。",
+     "en": "GeLU(1) + GeLU(1) = 1.68 ≠ GeLU(2) = 1.95"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以 GeLU 前就要通信，输出还要再拼一次：翻倍",
+   "chunks": [
+    {
+     "zh": "所以 GeLU 前就要通信，输出还要再拼一次：翻倍",
+     "say": "所以 GeLU 之前就要通信，输出还要再拼一次，通信翻倍。",
+     "en": "So you must communicate before GeLU and again at output: double the cost."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "SwiGLU 同理：gate、up 同一组列切，逐元素不通信",
+   "chunks": [
+    {
+     "zh": "SwiGLU 同理：gate、up 同一组列切，逐元素不通信",
+     "say": "SwiGLU 同理：gate 和 up 用同一组列切，逐元素运算不用通信。",
+     "en": "SwiGLU likewise: gate and up share the column split; elementwise, no comms."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试答法：先列后行，前向只要 1 次 all-reduce",
+   "chunks": [
+    {
+     "zh": "面试答法：先列后行，前向只要 1 次 all-reduce",
+     "say": "面试答法：先列后行，前向只要 1 次 all reduce。",
+     "en": "Interview answer: column then row; forward needs just 1 all-reduce."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "f 是 TP 区的入口，g 是出口",
+   "chunks": [
+    {
+     "zh": "f 是 TP 区的入口，g 是出口",
+     "say": "f 是 TP 区的入口，g 是出口。",
+     "en": "f is the entry of the TP region, g is the exit."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前向：f 什么都不做，g 把部分和加起来",
+   "chunks": [
+    {
+     "zh": "前向：f 什么都不做，g 把部分和加起来",
+     "say": "前向时，f 什么都不做，g 把部分和加起来。",
+     "en": "Forward: f does nothing; g sums the partial results."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "反向：dY 每卡本来就有，g 的反向是恒等",
+   "chunks": [
+    {
+     "zh": "反向：dY 每卡本来就有，g 的反向是恒等",
+     "say": "反向时，d Y 每张卡本来就有，g 的反向是恒等。",
+     "en": "Backward: every GPU already has dY, so g's backward is identity."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "f 的反向要 all-reduce：dX 是两卡贡献之和",
+   "chunks": [
+    {
+     "zh": "f 的反向要 all-reduce：dX 是两卡贡献之和",
+     "say": "f 的反向要做 all reduce：d X 是两张卡贡献之和。",
+     "en": "f's backward needs an all-reduce: dX sums both GPUs' contributions."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "设 dh = [1, 0, 0, 1]：两张卡各算一份 dX",
+   "chunks": [
+    {
+     "zh": "设 dh = [1, 0, 0, 1]：两张卡各算一份 dX",
+     "say": "设 d h 等于 1、0、0、1：两张卡各算一份 d X。",
+     "en": "Let dh = [1, 0, 0, 1]: each GPU computes its own dX."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "相加得 [2, 0, −2, 1]，正是不切时的 dh·W1ᵀ",
+   "chunks": [
+    {
+     "zh": "相加得 [2, 0, −2, 1]，正是不切时的 dh·W1ᵀ",
+     "say": "相加得到 2、0、负 2、1，正是不切时的 d h 乘 W 1 的转置。",
+     "en": "Summed: [2, 0, −2, 1], exactly the unsplit dh·W1ᵀ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一层两个 TP 块：前向 2 次、反向 2 次",
+   "chunks": [
+    {
+     "zh": "一层两个 TP 块：前向 2 次、反向 2 次",
+     "say": "一层有两个 TP 块：前向 2 次，反向 2 次。",
+     "en": "Two TP blocks per layer: 2 in forward, 2 in backward."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每次消息 b×s×h：玩具模型实测 8192 B",
+   "chunks": [
+    {
+     "zh": "每次消息 b×s×h：玩具模型实测 8192 B",
+     "say": "每次消息大小是 b 乘 s 乘 h：玩具模型实测 8192 字节。",
+     "en": "Each message is b×s×h: measured 8192 B in the toy model."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "gate、up 分开包实测 3 次；Megatron 合成一层省 1 次",
+   "chunks": [
+    {
+     "zh": "gate、up 分开包实测 3 次；",
+     "say": "gate 和 up 分开包，实测是 3 次；",
+     "en": "Wrapping gate and up separately measures 3;"
+    },
+    {
+     "zh": "Megatron 合成一层省 1 次",
+     "say": "Megatron 把它们合成一层，省掉 1 次。",
+     "en": "Megatron fuses them into one layer, saving 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试答法：f、g 互为共轭，每层 4 次 all-reduce",
+   "chunks": [
+    {
+     "zh": "面试答法：f、g 互为共轭，每层 4 次 all-reduce",
+     "say": "面试答法：f 和 g 互为共轭，每层 4 次 all reduce。",
+     "en": "Interview answer: f and g are conjugates; 4 all-reduces per layer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "注意力按头切：各个头互相独立，q/k/v 列切就是分头",
+   "chunks": [
+    {
+     "zh": "注意力按头切：各个头互相独立，q/k/v 列切就是分头",
+     "say": "注意力按头切：各个头互相独立，q、k、v 列切就是分头。",
+     "en": "Attention splits by head: heads are independent; column-split q/k/v = split heads."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "o_proj 行切出部分和，再一次 all-reduce",
+   "chunks": [
+    {
+     "zh": "o_proj 行切出部分和，再一次 all-reduce",
+     "say": "o proj 行切，得到部分和，再做一次 all reduce。",
+     "en": "o_proj is row-split into partial sums, then one all-reduce."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具模型 TP = 2：每卡 2 个 Q 头、1 个 KV 头",
+   "chunks": [
+    {
+     "zh": "玩具模型 TP = 2：每卡 2 个 Q 头、1 个 KV 头",
+     "say": "玩具模型 TP 等于 2：每张卡 2 个 Q 头、1 个 KV 头。",
+     "en": "Toy model with TP = 2: 2 Q heads and 1 KV head per GPU."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GQA：每卡至少一个 KV 头，所以 TP ≤ KV 头数",
+   "chunks": [
+    {
+     "zh": "GQA：每卡至少一个 KV 头，所以 TP ≤ KV 头数",
+     "say": "GQA 下每张卡至少要一个 KV 头，所以 TP 小于等于 KV 头数。",
+     "en": "With GQA each GPU needs at least one KV head, so TP ≤ number of KV heads."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "坑：QK-Norm 每卡复制一份，梯度要再 all-reduce",
+   "chunks": [
+    {
+     "zh": "坑：QK-Norm 每卡复制一份，梯度要再 all-reduce",
+     "say": "有个坑：QK Norm 每张卡复制一份，梯度还要再 all reduce。",
+     "en": "Pitfall: QK-Norm is replicated per GPU; its gradients need another all-reduce."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "norm、dropout 在每张卡上重复算、重复存",
+   "chunks": [
+    {
+     "zh": "norm、dropout 在每张卡上重复算、重复存",
+     "say": "norm 和 dropout 在每张卡上重复算、重复存。",
+     "en": "Norm and dropout are recomputed and stored redundantly on every GPU."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "all-reduce 能拆成 reduce-scatter + all-gather",
+   "chunks": [
+    {
+     "zh": "all-reduce 能拆成 reduce-scatter + all-gather",
+     "say": "all reduce 可以拆成 reduce scatter 加 all gather。",
+     "en": "All-reduce can be split into reduce-scatter + all-gather."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "reduce-scatter：求和的同时切开，每卡拿一半",
+   "chunks": [
+    {
+     "zh": "reduce-scatter：求和的同时切开，每卡拿一半",
+     "say": "reduce scatter：求和的同时切开，每张卡拿一半。",
+     "en": "Reduce-scatter: sum and shard at once; each GPU gets half."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "all-gather 拼回来：和 all-reduce 结果一样",
+   "chunks": [
+    {
+     "zh": "all-gather 拼回来：和 all-reduce 结果一样",
+     "say": "all gather 再拼回来，结果和 all reduce 一样。",
+     "en": "All-gather puts it back together: same result as all-reduce."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "序列并行：f 换成 all-gather，g 换成 reduce-scatter",
+   "chunks": [
+    {
+     "zh": "序列并行：f 换成 all-gather，",
+     "say": "序列并行：f 换成 all gather，",
+     "en": "Sequence parallelism: f becomes all-gather,"
+    },
+    {
+     "zh": "g 换成 reduce-scatter",
+     "say": "g 换成 reduce scatter。",
+     "en": "g becomes reduce-scatter."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "norm 区激活降到 1/N，通信总量不变",
+   "chunks": [
+    {
+     "zh": "norm 区激活降到 1/N，通信总量不变",
+     "say": "norm 区的激活降到 N 分之一，通信总量不变。",
+     "en": "Norm-region activations drop to 1/N; total communication is unchanged."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：SP 不是上下文并行，后者切注意力本身",
+   "chunks": [
+    {
+     "zh": "常见误解：SP 不是上下文并行，后者切注意力本身",
+     "say": "常见误解：SP 不是上下文并行，后者切的是注意力本身。",
+     "en": "Misconception: SP isn't context parallelism, which splits attention itself."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试答法：SP 拆开 all-reduce，norm 激活降到 1/N",
+   "chunks": [
+    {
+     "zh": "面试答法：SP 拆开 all-reduce，norm 激活降到 1/N",
+     "say": "面试答法：SP 拆开 all reduce，norm 激活降到 N 分之一。",
+     "en": "Interview answer: SP splits the all-reduce; norm activations drop to 1/N."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "TP 的代价：每层 4 次 all-reduce，计算要等它",
+   "chunks": [
+    {
+     "zh": "TP 的代价：每层 4 次 all-reduce，计算要等它",
+     "say": "TP 的代价：每层 4 次 all reduce，计算要等它。",
+     "en": "TP's cost: 4 all-reduces per layer, and compute waits on them."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "算一笔：7B、TP = 8，每次消息 32 MiB",
+   "chunks": [
+    {
+     "zh": "算一笔：7B、TP = 8，每次消息 32 MiB",
+     "say": "算一笔：7 B 模型，TP 等于 8，每次消息 32 MiB。",
+     "en": "Let's compute: 7B, TP = 8, 32 MiB per message."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个 micro-batch 128 次，环形 all-reduce 每卡共发约 7.5 GB",
+   "chunks": [
+    {
+     "zh": "每个 micro-batch 128 次，",
+     "say": "每个 micro batch 要 128 次，",
+     "en": "128 times per micro-batch;"
+    },
+    {
+     "zh": "环形 all-reduce 每卡共发约 7.5 GB",
+     "say": "用环形 all reduce，每张卡一共发约七点五 G B。",
+     "en": "with ring all-reduce, each GPU sends about 7.5 GB in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "而这个 micro-batch 的计算只要约 132 ms",
+   "chunks": [
+    {
+     "zh": "而这个 micro-batch 的计算只要约 132 ms",
+     "say": "而这个 micro batch 的计算只要约 132 毫秒。",
+     "en": "Yet this micro-batch's compute takes only about 132 ms."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "走机内 NVLink 只要 25 ms",
+   "chunks": [
+    {
+     "zh": "走机内 NVLink 只要 25 ms",
+     "say": "走机内 NVLink 只要 25 毫秒。",
+     "en": "Over intra-node NVLink it takes just 25 ms."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "跨机 IB 要 150～301 ms，比计算还长",
+   "chunks": [
+    {
+     "zh": "跨机 IB 要 150～301 ms，比计算还长",
+     "say": "跨机走 IB 要 150 到 301 毫秒，比计算还长。",
+     "en": "Across nodes over IB it takes 150–301 ms, longer than compute."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：TP 平分计算就没代价；其实 GPU 在干等",
+   "chunks": [
+    {
+     "zh": "常见误解：TP 平分计算就没代价；其实 GPU 在干等",
+     "say": "常见误解：TP 平分了计算就没有代价；其实 GPU 在干等。",
+     "en": "Misconception: TP splits compute so it's free; in fact GPUs sit waiting."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试答法：TP 组放在一台机器内，≤ 8 卡",
+   "chunks": [
+    {
+     "zh": "面试答法：TP 组放在一台机器内，≤ 8 卡",
+     "say": "面试答法：TP 组放在一台机器内，不超过 8 张卡。",
+     "en": "Interview answer: keep the TP group inside one node, ≤ 8 GPUs."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一台机器放不下时，跨机按层切：流水线并行",
+   "chunks": [
+    {
+     "zh": "一台机器放不下时，跨机按层切：流水线并行",
+     "say": "一台机器放不下时，就跨机按层切：这就是流水线并行。",
+     "en": "When one node isn't enough, split layers across nodes: pipeline parallelism."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "段与段之间只传激活：7B 每次 32 MiB",
+   "chunks": [
+    {
+     "zh": "段与段之间只传激活：7B 每次 32 MiB",
+     "say": "段与段之间只传激活：7 B 模型每次 32 MiB。",
+     "en": "Stages pass only activations: 32 MiB each time for 7B."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "朴素做法：同一时刻只有一张卡在干活",
+   "chunks": [
+    {
+     "zh": "朴素做法：同一时刻只有一张卡在干活",
+     "say": "朴素做法：同一时刻只有一张卡在干活。",
+     "en": "Naive approach: only one GPU works at any moment."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "红色是空等：m = 1 时 bubble 是 75%",
+   "chunks": [
+    {
+     "zh": "红色是空等：m = 1 时 bubble 是 75%",
+     "say": "红色是空等：m 等于 1 时，bubble 是百分之七十五。",
+     "en": "Red is idle time: with m = 1, the bubble is 75%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GPipe 切成 4 个 micro-batch 灌进去：42.9%",
+   "chunks": [
+    {
+     "zh": "GPipe 切成 4 个 micro-batch 灌进去：42.9%",
+     "say": "GPipe 切成 4 个 micro batch 灌进去：百分之四十二点九。",
+     "en": "GPipe feeds in 4 micro-batches: 42.9%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "m = 8：降到 27.3%",
+   "chunks": [
+    {
+     "zh": "m = 8：降到 27.3%",
+     "say": "m 等于 8 时，降到百分之二十七点三。",
+     "en": "m = 8: down to 27.3%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个 micro-batch 占 3 格：总时间 (8+3)×3 = 33",
+   "chunks": [
+    {
+     "zh": "每个 micro-batch 占 3 格：总时间 (8+3)×3 = 33",
+     "say": "每个 micro batch 占 3 格：总时间是 8 加 3 再乘 3，等于 33。",
+     "en": "Each micro-batch takes 3 slots: total time (8+3)×3 = 33."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每卡空等 (p−1)×3 = 9 格：灌水加排水",
+   "chunks": [
+    {
+     "zh": "每卡空等 (p−1)×3 = 9 格：灌水加排水",
+     "say": "每张卡空等 p 减 1 乘以 3，等于 9 格：就是灌水加排水。",
+     "en": "Each GPU idles (p−1)×3 = 9 slots: fill plus drain."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "bubble = (p−1)/(m+p−1)：m 越大越小",
+   "chunks": [
+    {
+     "zh": "bubble = (p−1)/(m+p−1)：m 越大越小",
+     "say": "bubble 等于 p 减 1，除以 m 加 p 减 1：m 越大，它越小。",
+     "en": "bubble = (p−1)/(m+p−1): larger m, smaller bubble."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：m 少也行。m = 4 时近一半在空等",
+   "chunks": [
+    {
+     "zh": "常见误解：m 少也行。m = 4 时近一半在空等",
+     "say": "常见误解：m 少一点也行。其实 m 等于 4 时，近一半时间在空等。",
+     "en": "Misconception: small m is fine. At m = 4, nearly half the time is idle."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试答法：靠加大 m 压 bubble，经验上 m ≥ 4p",
+   "chunks": [
+    {
+     "zh": "面试答法：靠加大 m 压 bubble，经验上 m ≥ 4p",
+     "say": "面试答法：靠加大 m 来压 bubble，经验上 m 大于等于 4 p。",
+     "en": "Interview answer: shrink the bubble with larger m; rule of thumb m ≥ 4p."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GPipe：全部前向做完才反向，每卡存 m 份激活",
+   "chunks": [
+    {
+     "zh": "GPipe：全部前向做完才反向，每卡存 m 份激活",
+     "say": "GPipe：全部前向做完才做反向，每张卡要存 m 份激活。",
+     "en": "GPipe: all forwards finish before backward; each GPU stores m activations."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "1F1B：热身 p−d−1 个前向，之后一前一后",
+   "chunks": [
+    {
+     "zh": "1F1B：热身 p−d−1 个前向，之后一前一后",
+     "say": "1F1B：先热身 p 减 d 减 1 个前向，之后一前一后交替。",
+     "en": "1F1B: p−d−1 warmup forwards, then alternate one forward, one backward."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "总时间都是 33：1F1B 没有缩小 bubble",
+   "chunks": [
+    {
+     "zh": "总时间都是 33：1F1B 没有缩小 bubble",
+     "say": "两者总时间都是 33：1F1B 并没有缩小 bubble。",
+     "en": "Both total 33: 1F1B doesn't shrink the bubble."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "激活要等反向做完才释放：看 GPU0 存几份",
+   "chunks": [
+    {
+     "zh": "激活要等反向做完才释放：看 GPU0 存几份",
+     "say": "激活要等反向做完才释放：看看 GPU 0 存了几份。",
+     "en": "Activations are freed only after backward: see how many GPU0 stores."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GPipe 存 8 份；1F1B 只存 4、3、2、1 份",
+   "chunks": [
+    {
+     "zh": "GPipe 存 8 份；1F1B 只存 4、3、2、1 份",
+     "say": "GPipe 存 8 份；1F1B 只存 4、3、2、1 份。",
+     "en": "GPipe stores 8; 1F1B stores only 4, 3, 2, 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "峰值从 m 降到 p，于是能放心加大 m",
+   "chunks": [
+    {
+     "zh": "峰值从 m 降到 p，于是能放心加大 m",
+     "say": "峰值从 m 降到 p，于是可以放心加大 m。",
+     "en": "Peak drops from m to p, so m can safely grow."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "交错式：每卡放 v 段不连续的层",
+   "chunks": [
+    {
+     "zh": "交错式：每卡放 v 段不连续的层",
+     "say": "交错式：每张卡放 v 段不连续的层。",
+     "en": "Interleaved: each GPU holds v non-contiguous chunks of layers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每块只有一半：总时间 33 → 28.5",
+   "chunks": [
+    {
+     "zh": "每块只有一半：总时间 33 → 28.5",
+     "say": "每块只有一半大小：总时间从 33 降到二十八点五。",
+     "en": "Each chunk is half the size: total time 33 → 28.5."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "bubble 按 1/v 缩小：27.3% → 15.8%",
+   "chunks": [
+    {
+     "zh": "bubble 按 1/v 缩小：27.3% → 15.8%",
+     "say": "bubble 按 v 分之一缩小：从百分之二十七点三降到百分之十五点八。",
+     "en": "Bubble shrinks by 1/v: 27.3% → 15.8%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代价：传输变 v 倍，激活峰值涨到 5.5 份",
+   "chunks": [
+    {
+     "zh": "代价：传输变 v 倍，激活峰值涨到 5.5 份",
+     "say": "代价是：传输变成 v 倍，激活峰值涨到五点五份。",
+     "en": "Cost: v× the transfers, and peak activations rise to 5.5 copies."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Zero Bubble：反向拆成 B 和 W",
+   "chunks": [
+    {
+     "zh": "Zero Bubble：反向拆成 B 和 W",
+     "say": "Zero Bubble：把反向拆成 B 和 W。",
+     "en": "Zero Bubble: split backward into B and W."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "W 挪去填空：9 格 → 3 格，ZB-H2 可到 0",
+   "chunks": [
+    {
+     "zh": "W 挪去填空：9 格 → 3 格，ZB-H2 可到 0",
+     "say": "把 W 挪去填空：从 9 格降到 3 格，ZB H2 甚至可以到 0。",
+     "en": "Move W into the gaps: 9 slots → 3; ZB-H2 can reach 0."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试答法：1F1B 省激活，压 bubble 靠交错和 ZB",
+   "chunks": [
+    {
+     "zh": "面试答法：1F1B 省激活，压 bubble 靠交错和 ZB",
+     "say": "面试答法：1F1B 省激活，压 bubble 要靠交错和 ZB。",
+     "en": "Interview answer: 1F1B saves activations; interleaving and ZB cut bubbles."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "总卡数 = TP × PP × DP；编号时 TP 变化最快，PP 在最外层",
+   "chunks": [
+    {
+     "zh": "总卡数 = TP × PP × DP；编号时 TP 变化最快，",
+     "say": "总卡数等于 TP 乘 PP 乘 DP；编号时 TP 变化最快，",
+     "en": "Total GPUs = TP × PP × DP; in rank ordering TP varies fastest,"
+    },
+    {
+     "zh": "PP 在最外层",
+     "say": "PP 在最外层。",
+     "en": "PP is outermost."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "TP 组是相邻的 rank，放进同一台机器",
+   "chunks": [
+    {
+     "zh": "TP 组是相邻的 rank，放进同一台机器",
+     "say": "TP 组是相邻的 rank，放进同一台机器。",
+     "en": "A TP group is adjacent ranks, placed in the same node."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "rank 0 的 DP 伙伴是 2，PP 伙伴是 4",
+   "chunks": [
+    {
+     "zh": "rank 0 的 DP 伙伴是 2，PP 伙伴是 4",
+     "say": "rank 0 的 DP 伙伴是 2，PP 伙伴是 4。",
+     "en": "Rank 0's DP partner is 2; its PP partner is 4."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "16 卡：TP = 8 在机内，PP = 2 跨两台",
+   "chunks": [
+    {
+     "zh": "16 卡：TP = 8 在机内，PP = 2 跨两台",
+     "say": "16 张卡：TP 等于 8 在机内，PP 等于 2 跨两台机器。",
+     "en": "16 GPUs: TP = 8 within a node, PP = 2 across two nodes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "rank 13 = 1·8 + 0·8 + 5 → (1, 0, 5)",
+   "chunks": [
+    {
+     "zh": "rank 13 = 1·8 + 0·8 + 5 → (1, 0, 5)",
+     "say": "rank 13 等于 1 乘 8，加 0 乘 8，加 5，对应坐标 1、0、5。",
+     "en": "rank 13 = 1·8 + 0·8 + 5 → (1, 0, 5)"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "流水线复制 4 份做 DP：一共 64 卡",
+   "chunks": [
+    {
+     "zh": "流水线复制 4 份做 DP：一共 64 卡",
+     "say": "把流水线复制 4 份做 DP：一共 64 张卡。",
+     "en": "Replicate the pipeline 4× for DP: 64 GPUs in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "TP 走 NVLink；PP、DP 走机间 IB",
+   "chunks": [
+    {
+     "zh": "TP 走 NVLink；PP、DP 走机间 IB",
+     "say": "TP 走 NVLink；PP 和 DP 走机间的 IB。",
+     "en": "TP uses NVLink; PP and DP use inter-node IB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "练习：70B、80 层、8 个 KV 头、64 张卡怎么配？",
+   "chunks": [
+    {
+     "zh": "练习：70B、80 层、8 个 KV 头、64 张卡怎么配？",
+     "say": "练习：70 B、80 层、8 个 KV 头、64 张卡，该怎么配？",
+     "en": "Exercise: 70B, 80 layers, 8 KV heads, 64 GPUs: how to configure?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "TP = 8、PP = 2，剩下 DP = 4，每条流水线 m = 128",
+   "chunks": [
+    {
+     "zh": "TP = 8、PP = 2，剩下 DP = 4，每条流水线 m = 128",
+     "say": "TP 等于 8，PP 等于 2，剩下 DP 等于 4，每条流水线 m 等于 128。",
+     "en": "TP = 8, PP = 2, leaving DP = 4; m = 128 per pipeline."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每卡模型状态：不开 ZeRO-1 要 70 GB，开了只要 30.6 GB",
+   "chunks": [
+    {
+     "zh": "每卡模型状态：不开 ZeRO-1 要 70 GB，",
+     "say": "每张卡的模型状态：不开 ZeRO 1 要 70 G B，",
+     "en": "Model states per GPU: 70 GB without ZeRO-1,"
+    },
+    {
+     "zh": "开了只要 30.6 GB",
+     "say": "开了只要三十点六 G B。",
+     "en": "only 30.6 GB with it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "经验规则：先放得下，再把卡尽量给 DP",
+   "chunks": [
+    {
+     "zh": "经验规则：先放得下，再把卡尽量给 DP",
+     "say": "经验规则：先保证放得下，再把卡尽量给 DP。",
+     "en": "Rule of thumb: fit the model first, then give as many GPUs as possible to DP."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试答法：TP 放机内，PP 跨机，DP 在最外层",
+   "chunks": [
+    {
+     "zh": "面试答法：TP 放机内，PP 跨机，DP 在最外层",
+     "say": "面试答法：TP 放机内，PP 跨机，DP 在最外层。",
+     "en": "Interview answer: TP within a node, PP across nodes, DP outermost."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "每参数 16 字节：70B 训练要 1120 GB，必须切模型",
+   "chunks": [
+    {
+     "zh": "每参数 16 字节：70B 训练要 1120 GB，必须切模型",
+     "say": "每个参数 16 字节：70 B 训练要 1120 G B，必须切模型。",
+     "en": "16 bytes per param: training 70B needs 1120 GB, so the model must be split."
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "MLP 先列后行：中间不通信，前向 1 次 all-reduce",
+   "chunks": [
+    {
+     "zh": "MLP 先列后行：中间不通信，前向 1 次 all-reduce",
+     "say": "MLP 先列后行：中间不通信，前向 1 次 all reduce。",
+     "en": "MLP column then row: no mid communication, 1 all-reduce in forward."
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "每层前向 2 次、反向 2 次 all-reduce：TP 留在机内",
+   "chunks": [
+    {
+     "zh": "每层前向 2 次、反向 2 次 all-reduce：TP 留在机内",
+     "say": "每层前向 2 次、反向 2 次 all reduce：TP 要留在机内。",
+     "en": "2 all-reduces forward, 2 backward per layer: keep TP within a node."
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "序列并行 = RS + AG：通信不变，norm 激活降到 1/N",
+   "chunks": [
+    {
+     "zh": "序列并行 = RS + AG：通信不变，norm 激活降到 1/N",
+     "say": "序列并行等于 RS 加 AG：通信不变，norm 激活降到 N 分之一。",
+     "en": "Sequence parallelism = RS + AG: same comms, norm activations down to 1/N."
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "bubble = (p−1)/(m+p−1)：1F1B 不改它，激活 m → p",
+   "chunks": [
+    {
+     "zh": "bubble = (p−1)/(m+p−1)：1F1B 不改它，",
+     "say": "bubble 等于 p 减 1，除以 m 加 p 减 1：1F1B 不改变它，",
+     "en": "bubble = (p−1)/(m+p−1): 1F1B doesn't change it,"
+    },
+    {
+     "zh": "激活 m → p",
+     "say": "但激活从 m 降到 p。",
+     "en": "but activations drop from m to p."
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "TP 机内、PP 跨机、DP 最外层：编号 TP 变化最快",
+   "chunks": [
+    {
+     "zh": "TP 机内、PP 跨机、DP 最外层：编号 TP 变化最快",
+     "say": "TP 机内、PP 跨机、DP 最外层：编号时 TP 变化最快。",
+     "en": "TP in-node, PP cross-node, DP outermost: TP varies fastest in rank order."
+    }
+   ]
+  }
+ ]
+}

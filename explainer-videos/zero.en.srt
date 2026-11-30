@@ -1,0 +1,540 @@
+1
+00:00:00,050 --> 00:00:05,169
+ZeRO and FSDP: cut each GPU's full copy down to 1/N
+
+2
+00:00:05,189 --> 00:00:09,096
+Where the 16 bytes come from, how much each of the three stages
+
+3
+00:00:09,116 --> 00:00:13,165
+saves, and why communication is 2Ψ vs 3Ψ
+
+4
+00:00:14,017 --> 00:00:17,205
+Mixed precision: forward and backward both run in 16 bits,
+
+5
+00:00:17,225 --> 00:00:20,897
+params take 2 bytes, gradients 2 bytes.
+
+6
+00:00:20,917 --> 00:00:23,833
+But the update can't be done in bf16:
+
+7
+00:00:23,853 --> 00:00:27,663
+near 1.0, adjacent representable values differ by 0.0078.
+
+8
+00:00:27,683 --> 00:00:32,535
+One update step is often just 0.0001, less than half a gap,
+
+9
+00:00:32,555 --> 00:00:34,962
+so adding it still gives 1.0.
+
+10
+00:00:35,817 --> 00:00:42,331
+After 100 additions, bf16 is still 1.0 while fp32 reaches 1.0100:
+
+11
+00:00:42,351 --> 00:00:46,315
+so we need 4-byte fp32 master weights.
+
+12
+00:00:47,350 --> 00:00:51,728
+Adam's m and v are also fp32, 4 bytes each:
+
+13
+00:00:51,748 --> 00:00:54,830
+optimizer states total 12 bytes.
+
+14
+00:00:54,850 --> 00:00:59,321
+16 bytes per parameter; let Ψ be the parameter count,
+
+15
+00:00:59,341 --> 00:01:02,430
+then model states take 16Ψ.
+
+16
+00:01:02,450 --> 00:01:09,777
+7B: 14 + 14 + 84 = 112 GB, too big for an 80 GB GPU,
+
+17
+00:01:09,797 --> 00:01:12,472
+and that's before activations.
+
+18
+00:01:13,217 --> 00:01:14,500
+Interview tip:
+
+19
+00:01:14,520 --> 00:01:22,095
+16Ψ = 2Ψ params + 2Ψ grads + 12Ψ optimizer states.
+
+20
+00:01:23,050 --> 00:01:28,824
+DDP: each of 8 GPUs stores a full 112 GB copy, over 80 GB;
+
+21
+00:01:28,844 --> 00:01:32,709
+8 identical copies of optimizer states are pure redundancy.
+
+22
+00:01:33,650 --> 00:01:35,899
+Adam updates element-wise:
+
+23
+00:01:35,919 --> 00:01:40,263
+parameter i only uses the i-th g, m and v.
+
+24
+00:01:40,283 --> 00:01:43,296
+Split into 8 shards; GPU i only handles shard i,
+
+25
+00:01:43,316 --> 00:01:46,597
+so it needn't store states for the other 7.
+
+26
+00:01:46,617 --> 00:01:53,397
+ZeRO-1: 84 ÷ 8 = 10.5 GB, so each GPU drops to 38.5 GB.
+
+27
+00:01:53,417 --> 00:01:58,187
+Gradients too: each GPU only needs its own shard's average: ZeRO-2,
+
+28
+00:01:58,207 --> 00:02:04,391
+14 ÷ 8 = 1.75, so 26.25 GB per GPU.
+
+29
+00:02:05,550 --> 00:02:12,291
+Params also keep only 1/8, gathered layer by layer when needed: ZeRO-3,
+
+30
+00:02:12,311 --> 00:02:16,737
+14 GB per GPU, exactly 1/8.
+
+31
+00:02:18,383 --> 00:02:23,105
+At 64 GPUs: ZeRO-3 drops to 1.75 GB,
+
+32
+00:02:23,125 --> 00:02:26,597
+while ZeRO-1 only drops to 29.3 GB.
+
+33
+00:02:26,617 --> 00:02:29,186
+Misconception: more GPUs always saves more?
+
+34
+00:02:29,206 --> 00:02:35,563
+In ZeRO-1/2 the unsharded 16-bit params are still a full copy per GPU.
+
+35
+00:02:35,583 --> 00:02:39,704
+Interview tip: know these three per-GPU formulas by heart.
+
+36
+00:02:40,650 --> 00:02:45,736
+After backward, DDP runs all-reduce: 4 GPUs, 4 gradients each,
+
+37
+00:02:45,756 --> 00:02:48,497
+and everyone needs the sum.
+
+38
+00:02:48,517 --> 00:02:50,369
+Step 1, reduce-scatter:
+
+39
+00:02:50,389 --> 00:02:53,662
+rank i sums only shard i.
+
+40
+00:02:55,250 --> 00:02:59,333
+Step 2, all-gather sends the summed shards to everyone:
+
+41
+00:02:59,353 --> 00:03:02,448
+together the two steps are an all-reduce.
+
+42
+00:03:04,317 --> 00:03:10,913
+Ring: GPUs form a ring; each step every GPU passes 1/N to its neighbor.
+
+43
+00:03:11,750 --> 00:03:17,122
+Each half takes N − 1 steps: each GPU sends 2(N−1)/N
+
+44
+00:03:17,142 --> 00:03:22,243
+· Ψ ≈ 2Ψ in total, nearly independent of GPU count.
+
+45
+00:03:23,783 --> 00:03:31,347
+7B, 8 GPUs, 16-bit grads: each GPU sends 24.5 GB per step.
+
+46
+00:03:31,583 --> 00:03:37,830
+ZeRO-1/2 insert a step between the halves: update only your own 1/N.
+
+47
+00:03:38,483 --> 00:03:45,363
+RS costs Ψ, AG costs Ψ: memory saved, no extra communication.
+
+48
+00:03:45,383 --> 00:03:50,358
+Measured on our hand-written version: DDP and ZeRO-2 are both 2.00Ψ;
+
+49
+00:03:50,378 --> 00:03:55,490
+ZeRO-1 with all-reduce costs 3.00Ψ.
+
+50
+00:03:55,950 --> 00:03:59,503
+Interview tip: ZeRO-1/2 is just an all-reduce split in two,
+
+51
+00:03:59,523 --> 00:04:03,075
+and they differ only in whether the gradient buffer is kept.
+
+52
+00:04:04,217 --> 00:04:10,597
+ZeRO-3: a layer's W is split into 4 shards; GPU i normally keeps only Wi.
+
+53
+00:04:10,617 --> 00:04:16,530
+When forward reaches this layer, all-gather first; each GPU rebuilds the full W.
+
+54
+00:04:16,550 --> 00:04:22,745
+Compute y = x·Wᵀ with the full W, each GPU on its own batch;
+
+55
+00:04:22,765 --> 00:04:26,145
+then immediately free the other 3 shards.
+
+56
+00:04:26,883 --> 00:04:31,748
+Backward dx = g·W also needs the full W:
+
+57
+00:04:31,768 --> 00:04:34,297
+so all-gather once more.
+
+58
+00:04:34,317 --> 00:04:38,711
+Compute the full layer gradient dW, then reduce-scatter:
+
+59
+00:04:38,731 --> 00:04:43,515
+GPU i keeps only shard i and discards the rest.
+
+60
+00:04:45,050 --> 00:04:52,868
+As a timeline: ① forward AG, ② backward AG, ③ gradient RS;
+
+61
+00:04:52,888 --> 00:04:55,770
+the rest of the time only 1/N stays resident.
+
+62
+00:04:58,517 --> 00:05:04,578
+Each of the three costs about Ψ, 3Ψ total, 1.5× DDP:
+
+63
+00:05:04,598 --> 00:05:08,363
+36.75 GB per GPU for 7B.
+
+64
+00:05:08,383 --> 00:05:14,630
+Why not keep the full W? Then you're back to ZeRO-2's memory.
+
+65
+00:05:14,650 --> 00:05:20,753
+Interview tip: forward AG + backward AG + gradient RS;
+
+66
+00:05:20,773 --> 00:05:23,801
+no extra AG is needed after the optimizer step.
+
+67
+00:05:24,950 --> 00:05:32,863
+All four schemes side by side: each cell shows a full copy or 1/N per GPU.
+
+68
+00:05:32,883 --> 00:05:36,929
+ZeRO-2 reduce-scatters bucket by bucket during backward,
+
+69
+00:05:36,949 --> 00:05:40,530
+so the full gradient never exists all at once.
+
+70
+00:05:40,550 --> 00:05:43,717
+ZeRO-3's peak adds only the largest layer:
+
+71
+00:05:43,737 --> 00:05:47,497
+on a toy MLP we measured an extra 514 KB.
+
+72
+00:05:47,517 --> 00:05:52,792
+Repeatedly gathering tiny params isn't worth it: RMSNorm stays resident,
+
+73
+00:05:52,812 --> 00:05:56,010
+while q_proj is normally absent.
+
+74
+00:05:56,250 --> 00:06:00,105
+Activations aren't in the table: ZeRO shards only model states,
+
+75
+00:06:00,125 --> 00:06:02,997
+and each GPU computes its own activations.
+
+76
+00:06:03,017 --> 00:06:07,450
+Rough estimate: activations per layer are 34·s·b·h bytes:
+
+77
+00:06:07,470 --> 00:06:12,197
+with b = 4, one layer takes 2.28 GB.
+
+78
+00:06:12,217 --> 00:06:17,487
+32 layers make 73 GB: plus ZeRO-3's 14 GB,
+
+79
+00:06:17,507 --> 00:06:20,197
+87 GB still doesn't fit.
+
+80
+00:06:20,217 --> 00:06:27,271
+Saving activations takes checkpointing: store only layer inputs, ~6.6 GB total.
+
+81
+00:06:27,517 --> 00:06:32,945
+Misconception: does ZeRO-3 also shard activations to 1/N? No.
+
+82
+00:06:34,083 --> 00:06:39,314
+Interview tip: ZeRO shards model states; activations are separate.
+
+83
+00:06:40,250 --> 00:06:43,354
+FSDP is PyTorch's native full sharding:
+
+84
+00:06:43,374 --> 00:06:45,697
+FULL_SHARD is ZeRO-3.
+
+85
+00:06:45,717 --> 00:06:51,269
+SHARD_GRAD_OP keeps params after forward, equivalent to ZeRO-2.
+
+86
+00:06:51,517 --> 00:06:56,597
+Call fully_shard once per block, then once on the root module.
+
+87
+00:06:56,617 --> 00:07:02,822
+Each unit is gathered and freed together; measured, every param is cut to 1/4.
+
+88
+00:07:03,083 --> 00:07:06,858
+One measured step: in forward, each block all-gathers before computing,
+
+89
+00:07:06,878 --> 00:07:11,461
+in backward it all-gathers again, then reduce-scatters when done.
+
+90
+00:07:13,017 --> 00:07:20,536
+Per step, 10 AGs total 2.00× the param bytes, RS 1.00×;
+
+91
+00:07:20,556 --> 00:07:24,276
+with reshard off, it's 2.00.
+
+92
+00:07:24,517 --> 00:07:30,163
+No prefetch: each layer waits for its AG before computing; 4 layers take 6.4.
+
+93
+00:07:30,183 --> 00:07:36,263
+Prefetch: while computing layer i, all-gather layer i+1; only 4.6.
+
+94
+00:07:36,283 --> 00:07:39,796
+The cost: full params of two units live at once;
+
+95
+00:07:39,816 --> 00:07:43,363
+wrap too coarsely and the whole model is gathered together.
+
+96
+00:07:43,383 --> 00:07:46,016
+Interview tip: one block per unit,
+
+97
+00:07:46,036 --> 00:07:49,744
+and prefetching hides AG behind compute.
+
+98
+00:07:50,883 --> 00:07:55,931
+Few GPUs and not enough memory: move optimizer states to the CPU,
+
+99
+00:07:55,951 --> 00:07:58,297
+that's ZeRO-Offload.
+
+100
+00:07:58,317 --> 00:08:04,338
+The CPU holds fp32 master weights plus m and v, 84 GB for 7B,
+
+101
+00:08:04,358 --> 00:08:07,097
+and Adam runs on the CPU.
+
+102
+00:08:07,117 --> 00:08:13,830
+The GPU keeps only 16-bit params for forward/backward: ~14 GB for 7B on one GPU.
+
+103
+00:08:13,850 --> 00:08:15,969
+The cost is on PCIe:
+
+104
+00:08:15,989 --> 00:08:21,746
+each step 14 GB of gradients go down and 14 GB of new params come back,
+
+105
+00:08:21,766 --> 00:08:24,530
+and Adam on the CPU is slow too.
+
+106
+00:08:24,550 --> 00:08:31,872
+In exchange, capacity: a single 32 GB V100 trains up to 13B params.
+
+107
+00:08:32,117 --> 00:08:36,818
+ZeRO-3 can also offload params, even to NVMe:
+
+108
+00:08:36,838 --> 00:08:40,378
+the GPU holds only the current layer.
+
+109
+00:08:41,017 --> 00:08:45,024
+Interview tip: offload trades PCIe and CPU time for GPU memory,
+
+110
+00:08:45,044 --> 00:08:47,299
+so skip it if you have enough GPUs.
+
+111
+00:08:48,250 --> 00:08:54,530
+Most common confusion: ZeRO-3 also shards W, so is it tensor parallelism?
+
+112
+00:08:54,550 --> 00:09:00,263
+ZeRO-3: gather the full W back; each GPU computes the whole layer on its own data.
+
+113
+00:09:00,283 --> 00:09:05,004
+Tensor parallelism: W is permanently split by columns; same data,
+
+114
+00:09:05,024 --> 00:09:07,330
+each GPU computes part of the output.
+
+115
+00:09:07,350 --> 00:09:14,703
+ZeRO-3 moves parameters, TP moves activations: ZeRO-3 is still data parallel.
+
+116
+00:09:14,950 --> 00:09:19,203
+ZeRO-3 is not tensor parallelism; nor does it change the math,
+
+117
+00:09:19,223 --> 00:09:22,068
+the loss curves overlap exactly.
+
+118
+00:09:24,217 --> 00:09:31,330
+Choosing: full fine-tuning 7B on 8 × 80 GB GPUs, how much is left for activations?
+
+119
+00:09:31,350 --> 00:09:37,653
+ZeRO-2 uses 26.25 GB with unchanged communication, leaving 53.75 GB:
+
+120
+00:09:37,673 --> 00:09:39,630
+usually the first choice.
+
+121
+00:09:39,650 --> 00:09:45,063
+If activations don't fit, go ZeRO-3 and pay 50% more communication.
+
+122
+00:09:45,083 --> 00:09:49,681
+Interview tip: first compute 16Ψ and activations, prefer ZeRO-2,
+
+123
+00:09:49,701 --> 00:09:52,187
+and move to ZeRO-3 only if it doesn't fit.
+
+124
+00:09:53,150 --> 00:09:54,997
+Key takeaways
+
+125
+00:09:55,017 --> 00:09:58,459
+Per parameter, 2 + 2 + 12 = 16 bytes:
+
+126
+00:09:58,479 --> 00:10:02,163
+7B model states alone take 112 GB
+
+127
+00:10:02,183 --> 00:10:06,426
+ZeRO-1 shards optimizer states, ZeRO-2 adds gradients,
+
+128
+00:10:06,446 --> 00:10:08,830
+ZeRO-3 adds parameters
+
+129
+00:10:08,850 --> 00:10:15,510
+ZeRO-1/2 = RS + AG, 2Ψ communication like DDP;
+
+130
+00:10:15,530 --> 00:10:20,330
+ZeRO-3 adds another AG in backward, 3Ψ
+
+131
+00:10:20,350 --> 00:10:26,330
+ZeRO shards model states only, not activations; more GPUs never shrink unsharded parts
+
+132
+00:10:26,350 --> 00:10:31,507
+FSDP = PyTorch-native ZeRO-3: wrap units per block,
+
+133
+00:10:31,527 --> 00:10:34,163
+and prefetching hides the AG
+
+134
+00:10:34,183 --> 00:10:38,792
+Offload trades PCIe and CPU for memory: use it only when GPUs are few,
+
+135
+00:10:38,812 --> 00:10:40,458
+otherwise add GPUs
+

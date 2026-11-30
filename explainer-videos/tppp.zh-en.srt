@@ -1,0 +1,530 @@
+1
+00:00:00,050 --> 00:00:02,588
+张量并行与流水线并行
+Tensor Parallelism and Pipeline Parallelism
+
+2
+00:00:02,608 --> 00:00:06,482
+为什么要切模型、TP 怎么切一层、
+Why split the model, how TP splits a layer,
+
+3
+00:00:06,502 --> 00:00:10,261
+PP 的 bubble、3D 并行怎么配
+PP's bubble, and how to configure 3D parallelism
+
+4
+00:00:11,117 --> 00:00:16,530
+先算账：一张训练卡大约 80 GB 显存
+First, the math: one training GPU has about 80 GB of memory.
+
+5
+00:00:16,550 --> 00:00:23,630
+70B 光是 bf16 权重就要 140 GB，一张卡放不下
+A 70B model needs 140 GB for bf16 weights alone; one GPU can't hold it.
+
+6
+00:00:23,650 --> 00:00:30,644
+训练还要梯度、fp32 主权重和 Adam 的 m、v
+Training also needs gradients, fp32 master weights, and Adam's m and v.
+
+7
+00:00:30,883 --> 00:00:38,263
+每参数 16 字节：70B 要 1120 GB，是一张卡的 14 倍
+16 bytes per parameter: 70B needs 1120 GB, 14× one GPU.
+
+8
+00:00:38,283 --> 00:00:43,284
+纯数据并行每卡放一整份：走不通
+Pure data parallelism keeps a full copy per GPU: doesn't work.
+
+9
+00:00:43,517 --> 00:00:49,422
+ZeRO-3 切开了存储，但每张卡仍要算完整的一层
+ZeRO-3 shards storage, but each GPU still computes a whole layer.
+
+10
+00:00:49,683 --> 00:00:55,863
+所以要切模型本身：层内切是 TP，按层切是 PP
+So split the model itself: within a layer is TP, across layers is PP.
+
+11
+00:00:55,883 --> 00:01:03,763
+TP = 8 每卡 17.5 GB；再加 PP = 2 只要 8.75 GB
+TP = 8 gives 17.5 GB per GPU; adding PP = 2 needs only 8.75 GB.
+
+12
+00:01:03,783 --> 00:01:09,496
+面试答法：每参数 16 字节，放不下才切模型
+Interview answer: 16 bytes per param; split the model only if it won't fit.
+
+13
+00:01:10,250 --> 00:01:18,563
+一个 MLP：Y = GeLU(X·W1)·W2，两张卡做 TP
+An MLP: Y = GeLU(X·W1)·W2, with TP over two GPUs.
+
+14
+00:01:18,583 --> 00:01:25,097
+W1 按列切：左两列给 GPU0，右两列给 GPU1
+Split W1 by columns: left two to GPU0, right two to GPU1.
+
+15
+00:01:25,117 --> 00:01:29,697
+每张卡拿完整的 X，各算 h 的两列
+Each GPU gets the full X and computes two columns of h.
+
+16
+00:01:29,717 --> 00:01:34,715
+比如 h[0]：X 点乘 W1 的第 0 列，得 2
+E.g. h[0]: X dot column 0 of W1 gives 2.
+
+17
+00:01:35,250 --> 00:01:41,772
+GeLU 逐元素，只在自己的列上算，不用通信
+GeLU is elementwise, computed on local columns, no communication.
+
+18
+00:01:42,017 --> 00:01:48,897
+W2 按行切：上两行给 GPU0，正好接住它的两列 h
+Split W2 by rows: top two rows to GPU0, matching its two columns of h.
+
+19
+00:01:48,917 --> 00:01:53,101
+每张卡乘完，得到一个部分和
+After multiplying, each GPU holds a partial sum.
+
+20
+00:01:54,050 --> 00:01:59,919
+一次 all-reduce 相加，和不切时完全一样
+One all-reduce sums them, exactly matching the unsplit result.
+
+21
+00:02:00,650 --> 00:02:06,863
+反过来先按行切 W1：每卡只算出 h 的部分和
+Conversely, splitting W1 by rows gives each GPU only a partial sum of h.
+
+22
+00:02:06,883 --> 00:02:09,476
+GeLU 非线性：
+But GeLU is nonlinear:
+
+23
+00:02:09,496 --> 00:02:16,346
+GeLU(1) + GeLU(1) = 1.68 ≠ GeLU(2) = 1.95
+GeLU(1) + GeLU(1) = 1.68 ≠ GeLU(2) = 1.95
+
+24
+00:02:16,583 --> 00:02:23,972
+所以 GeLU 前就要通信，输出还要再拼一次：翻倍
+So you must communicate before GeLU and again at output: double the cost.
+
+25
+00:02:24,217 --> 00:02:32,146
+SwiGLU 同理：gate、up 同一组列切，逐元素不通信
+SwiGLU likewise: gate and up share the column split; elementwise, no comms.
+
+26
+00:02:32,383 --> 00:02:37,760
+面试答法：先列后行，前向只要 1 次 all-reduce
+Interview answer: column then row; forward needs just 1 all-reduce.
+
+27
+00:02:38,517 --> 00:02:42,597
+f 是 TP 区的入口，g 是出口
+f is the entry of the TP region, g is the exit.
+
+28
+00:02:42,617 --> 00:02:47,497
+前向：f 什么都不做，g 把部分和加起来
+Forward: f does nothing; g sums the partial results.
+
+29
+00:02:47,517 --> 00:02:53,030
+反向：dY 每卡本来就有，g 的反向是恒等
+Backward: every GPU already has dY, so g's backward is identity.
+
+30
+00:02:53,050 --> 00:02:58,463
+f 的反向要 all-reduce：dX 是两卡贡献之和
+f's backward needs an all-reduce: dX sums both GPUs' contributions.
+
+31
+00:02:58,483 --> 00:03:03,882
+设 dh = [1, 0, 0, 1]：两张卡各算一份 dX
+Let dh = [1, 0, 0, 1]: each GPU computes its own dX.
+
+32
+00:03:04,617 --> 00:03:10,878
+相加得 [2, 0, −2, 1]，正是不切时的 dh·W1ᵀ
+Summed: [2, 0, −2, 1], exactly the unsplit dh·W1ᵀ.
+
+33
+00:03:11,617 --> 00:03:16,497
+一层两个 TP 块：前向 2 次、反向 2 次
+Two TP blocks per layer: 2 in forward, 2 in backward.
+
+34
+00:03:16,517 --> 00:03:23,258
+每次消息 b×s×h：玩具模型实测 8192 B
+Each message is b×s×h: measured 8192 B in the toy model.
+
+35
+00:03:23,517 --> 00:03:26,963
+gate、up 分开包实测 3 次；
+Wrapping gate and up separately measures 3;
+
+36
+00:03:26,983 --> 00:03:32,263
+Megatron 合成一层省 1 次
+Megatron fuses them into one layer, saving 1.
+
+37
+00:03:32,817 --> 00:03:38,362
+面试答法：f、g 互为共轭，每层 4 次 all-reduce
+Interview answer: f and g are conjugates; 4 all-reduces per layer.
+
+38
+00:03:39,117 --> 00:03:46,207
+注意力按头切：各个头互相独立，q/k/v 列切就是分头
+Attention splits by head: heads are independent; column-split q/k/v = split heads.
+
+39
+00:03:46,450 --> 00:03:52,563
+o_proj 行切出部分和，再一次 all-reduce
+o_proj is row-split into partial sums, then one all-reduce.
+
+40
+00:03:52,583 --> 00:03:59,233
+玩具模型 TP = 2：每卡 2 个 Q 头、1 个 KV 头
+Toy model with TP = 2: 2 Q heads and 1 KV head per GPU.
+
+41
+00:03:59,483 --> 00:04:06,423
+GQA：每卡至少一个 KV 头，所以 TP ≤ KV 头数
+With GQA each GPU needs at least one KV head, so TP ≤ number of KV heads.
+
+42
+00:04:06,683 --> 00:04:12,836
+坑：QK-Norm 每卡复制一份，梯度要再 all-reduce
+Pitfall: QK-Norm is replicated per GPU; its gradients need another all-reduce.
+
+43
+00:04:13,683 --> 00:04:18,820
+norm、dropout 在每张卡上重复算、重复存
+Norm and dropout are recomputed and stored redundantly on every GPU.
+
+44
+00:04:19,083 --> 00:04:22,763
+all-reduce 能拆成 reduce-scatter + all-gather
+All-reduce can be split into reduce-scatter + all-gather.
+
+45
+00:04:22,783 --> 00:04:27,905
+reduce-scatter：求和的同时切开，每卡拿一半
+Reduce-scatter: sum and shard at once; each GPU gets half.
+
+46
+00:04:28,250 --> 00:04:33,074
+all-gather 拼回来：和 all-reduce 结果一样
+All-gather puts it back together: same result as all-reduce.
+
+47
+00:04:33,317 --> 00:04:35,936
+序列并行：f 换成 all-gather，
+Sequence parallelism: f becomes all-gather,
+
+48
+00:04:35,956 --> 00:04:38,536
+g 换成 reduce-scatter
+g becomes reduce-scatter.
+
+49
+00:04:39,083 --> 00:04:44,409
+norm 区激活降到 1/N，通信总量不变
+Norm-region activations drop to 1/N; total communication is unchanged.
+
+50
+00:04:44,750 --> 00:04:51,047
+常见误解：SP 不是上下文并行，后者切注意力本身
+Misconception: SP isn't context parallelism, which splits attention itself.
+
+51
+00:04:51,283 --> 00:04:57,255
+面试答法：SP 拆开 all-reduce，norm 激活降到 1/N
+Interview answer: SP splits the all-reduce; norm activations drop to 1/N.
+
+52
+00:04:58,017 --> 00:05:03,663
+TP 的代价：每层 4 次 all-reduce，计算要等它
+TP's cost: 4 all-reduces per layer, and compute waits on them.
+
+53
+00:05:03,683 --> 00:05:10,513
+算一笔：7B、TP = 8，每次消息 32 MiB
+Let's compute: 7B, TP = 8, 32 MiB per message.
+
+54
+00:05:11,250 --> 00:05:14,145
+每个 micro-batch 128 次，
+128 times per micro-batch;
+
+55
+00:05:14,165 --> 00:05:19,563
+环形 all-reduce 每卡共发约 7.5 GB
+with ring all-reduce, each GPU sends about 7.5 GB in total.
+
+56
+00:05:20,317 --> 00:05:24,859
+而这个 micro-batch 的计算只要约 132 ms
+Yet this micro-batch's compute takes only about 132 ms.
+
+57
+00:05:25,917 --> 00:05:29,197
+走机内 NVLink 只要 25 ms
+Over intra-node NVLink it takes just 25 ms.
+
+58
+00:05:29,217 --> 00:05:35,038
+跨机 IB 要 150～301 ms，比计算还长
+Across nodes over IB it takes 150–301 ms, longer than compute.
+
+59
+00:05:35,383 --> 00:05:41,831
+常见误解：TP 平分计算就没代价；其实 GPU 在干等
+Misconception: TP splits compute so it's free; in fact GPUs sit waiting.
+
+60
+00:05:42,083 --> 00:05:47,753
+面试答法：TP 组放在一台机器内，≤ 8 卡
+Interview answer: keep the TP group inside one node, ≤ 8 GPUs.
+
+61
+00:05:48,483 --> 00:05:55,230
+一台机器放不下时，跨机按层切：流水线并行
+When one node isn't enough, split layers across nodes: pipeline parallelism.
+
+62
+00:05:55,250 --> 00:06:01,166
+段与段之间只传激活：7B 每次 32 MiB
+Stages pass only activations: 32 MiB each time for 7B.
+
+63
+00:06:01,417 --> 00:06:05,297
+朴素做法：同一时刻只有一张卡在干活
+Naive approach: only one GPU works at any moment.
+
+64
+00:06:05,317 --> 00:06:11,297
+红色是空等：m = 1 时 bubble 是 75%
+Red is idle time: with m = 1, the bubble is 75%.
+
+65
+00:06:11,317 --> 00:06:17,330
+GPipe 切成 4 个 micro-batch 灌进去：42.9%
+GPipe feeds in 4 micro-batches: 42.9%.
+
+66
+00:06:17,350 --> 00:06:21,863
+m = 8：降到 27.3%
+m = 8: down to 27.3%.
+
+67
+00:06:21,883 --> 00:06:29,246
+每个 micro-batch 占 3 格：总时间 (8+3)×3 = 33
+Each micro-batch takes 3 slots: total time (8+3)×3 = 33.
+
+68
+00:06:29,783 --> 00:06:36,230
+每卡空等 (p−1)×3 = 9 格：灌水加排水
+Each GPU idles (p−1)×3 = 9 slots: fill plus drain.
+
+69
+00:06:36,483 --> 00:06:42,900
+bubble = (p−1)/(m+p−1)：m 越大越小
+bubble = (p−1)/(m+p−1): larger m, smaller bubble.
+
+70
+00:06:44,150 --> 00:06:51,800
+常见误解：m 少也行。m = 4 时近一半在空等
+Misconception: small m is fine. At m = 4, nearly half the time is idle.
+
+71
+00:06:52,050 --> 00:06:57,983
+面试答法：靠加大 m 压 bubble，经验上 m ≥ 4p
+Interview answer: shrink the bubble with larger m; rule of thumb m ≥ 4p.
+
+72
+00:06:58,717 --> 00:07:06,130
+GPipe：全部前向做完才反向，每卡存 m 份激活
+GPipe: all forwards finish before backward; each GPU stores m activations.
+
+73
+00:07:06,150 --> 00:07:12,429
+1F1B：热身 p−d−1 个前向，之后一前一后
+1F1B: p−d−1 warmup forwards, then alternate one forward, one backward.
+
+74
+00:07:12,983 --> 00:07:18,902
+总时间都是 33：1F1B 没有缩小 bubble
+Both total 33: 1F1B doesn't shrink the bubble.
+
+75
+00:07:19,450 --> 00:07:25,330
+激活要等反向做完才释放：看 GPU0 存几份
+Activations are freed only after backward: see how many GPU0 stores.
+
+76
+00:07:25,350 --> 00:07:31,713
+GPipe 存 8 份；1F1B 只存 4、3、2、1 份
+GPipe stores 8; 1F1B stores only 4, 3, 2, 1.
+
+77
+00:07:32,650 --> 00:07:37,840
+峰值从 m 降到 p，于是能放心加大 m
+Peak drops from m to p, so m can safely grow.
+
+78
+00:07:38,083 --> 00:07:42,028
+交错式：每卡放 v 段不连续的层
+Interleaved: each GPU holds v non-contiguous chunks of layers.
+
+79
+00:07:42,583 --> 00:07:48,717
+每块只有一半：总时间 33 → 28.5
+Each chunk is half the size: total time 33 → 28.5.
+
+80
+00:07:48,950 --> 00:07:55,773
+bubble 按 1/v 缩小：27.3% → 15.8%
+Bubble shrinks by 1/v: 27.3% → 15.8%.
+
+81
+00:07:56,317 --> 00:08:02,075
+代价：传输变 v 倍，激活峰值涨到 5.5 份
+Cost: v× the transfers, and peak activations rise to 5.5 copies.
+
+82
+00:08:02,817 --> 00:08:06,513
+Zero Bubble：反向拆成 B 和 W
+Zero Bubble: split backward into B and W.
+
+83
+00:08:06,850 --> 00:08:14,325
+W 挪去填空：9 格 → 3 格，ZB-H2 可到 0
+Move W into the gaps: 9 slots → 3; ZB-H2 can reach 0.
+
+84
+00:08:15,083 --> 00:08:21,094
+面试答法：1F1B 省激活，压 bubble 靠交错和 ZB
+Interview answer: 1F1B saves activations; interleaving and ZB cut bubbles.
+
+85
+00:08:21,850 --> 00:08:27,414
+总卡数 = TP × PP × DP；编号时 TP 变化最快，
+Total GPUs = TP × PP × DP; in rank ordering TP varies fastest,
+
+86
+00:08:27,434 --> 00:08:29,935
+PP 在最外层
+PP is outermost.
+
+87
+00:08:30,483 --> 00:08:35,474
+TP 组是相邻的 rank，放进同一台机器
+A TP group is adjacent ranks, placed in the same node.
+
+88
+00:08:35,717 --> 00:08:40,640
+rank 0 的 DP 伙伴是 2，PP 伙伴是 4
+Rank 0's DP partner is 2; its PP partner is 4.
+
+89
+00:08:41,683 --> 00:08:47,730
+16 卡：TP = 8 在机内，PP = 2 跨两台
+16 GPUs: TP = 8 within a node, PP = 2 across two nodes.
+
+90
+00:08:47,750 --> 00:08:55,348
+rank 13 = 1·8 + 0·8 + 5 → (1, 0, 5)
+rank 13 = 1·8 + 0·8 + 5 → (1, 0, 5)
+
+91
+00:08:56,083 --> 00:09:01,363
+流水线复制 4 份做 DP：一共 64 卡
+Replicate the pipeline 4× for DP: 64 GPUs in total.
+
+92
+00:09:01,383 --> 00:09:06,762
+TP 走 NVLink；PP、DP 走机间 IB
+TP uses NVLink; PP and DP use inter-node IB.
+
+93
+00:09:07,617 --> 00:09:15,238
+练习：70B、80 层、8 个 KV 头、64 张卡怎么配？
+Exercise: 70B, 80 layers, 8 KV heads, 64 GPUs: how to configure?
+
+94
+00:09:15,483 --> 00:09:24,257
+TP = 8、PP = 2，剩下 DP = 4，每条流水线 m = 128
+TP = 8, PP = 2, leaving DP = 4; m = 128 per pipeline.
+
+95
+00:09:25,517 --> 00:09:30,102
+每卡模型状态：不开 ZeRO-1 要 70 GB，
+Model states per GPU: 70 GB without ZeRO-1,
+
+96
+00:09:30,122 --> 00:09:33,309
+开了只要 30.6 GB
+only 30.6 GB with it.
+
+97
+00:09:35,050 --> 00:09:40,447
+经验规则：先放得下，再把卡尽量给 DP
+Rule of thumb: fit the model first, then give as many GPUs as possible to DP.
+
+98
+00:09:41,183 --> 00:09:46,963
+面试答法：TP 放机内，PP 跨机，DP 在最外层
+Interview answer: TP within a node, PP across nodes, DP outermost.
+
+99
+00:09:47,517 --> 00:09:49,363
+记住这几点
+Key takeaways
+
+100
+00:09:49,383 --> 00:09:56,530
+每参数 16 字节：70B 训练要 1120 GB，必须切模型
+16 bytes per param: training 70B needs 1120 GB, so the model must be split.
+
+101
+00:09:56,550 --> 00:10:02,863
+MLP 先列后行：中间不通信，前向 1 次 all-reduce
+MLP column then row: no mid communication, 1 all-reduce in forward.
+
+102
+00:10:02,883 --> 00:10:09,397
+每层前向 2 次、反向 2 次 all-reduce：TP 留在机内
+2 all-reduces forward, 2 backward per layer: keep TP within a node.
+
+103
+00:10:09,417 --> 00:10:15,530
+序列并行 = RS + AG：通信不变，norm 激活降到 1/N
+Sequence parallelism = RS + AG: same comms, norm activations down to 1/N.
+
+104
+00:10:15,550 --> 00:10:21,560
+bubble = (p−1)/(m+p−1)：1F1B 不改它，
+bubble = (p−1)/(m+p−1): 1F1B doesn't change it,
+
+105
+00:10:21,580 --> 00:10:24,230
+激活 m → p
+but activations drop from m to p.
+
+106
+00:10:24,250 --> 00:10:30,671
+TP 机内、PP 跨机、DP 最外层：编号 TP 变化最快
+TP in-node, PP cross-node, DP outermost: TP varies fastest in rank order.
+

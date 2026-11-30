@@ -1,0 +1,1159 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "ZeRO 与 FSDP：把每张卡的一整份切成 1/N｜16 字节从哪来、三级切分各省多少、通信为什么 2Ψ 和 3Ψ",
+   "chunks": [
+    {
+     "zh": "ZeRO 与 FSDP：把每张卡的一整份切成 1/N",
+     "say": "ZeRO 与 FSDP：把每张卡的一整份切成 N 分之一。",
+     "en": "ZeRO and FSDP: cut each GPU's full copy down to 1/N"
+    },
+    {
+     "zh": "16 字节从哪来、三级切分各省",
+     "say": "16 字节从哪来，三级切分各省",
+     "en": "Where the 16 bytes come from, how much each of the three stages"
+    },
+    {
+     "zh": "多少、通信为什么 2Ψ 和 3Ψ",
+     "say": "多少，通信为什么是 2 普赛和 3 普赛。",
+     "en": "saves, and why communication is 2Ψ vs 3Ψ"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "混合精度：前向反向都用 16 位，参数 2 字节、梯度 2 字节。",
+   "chunks": [
+    {
+     "zh": "混合精度：前向反向都用 16 位，",
+     "say": "混合精度：前向和反向都用 16 位，",
+     "en": "Mixed precision: forward and backward both run in 16 bits,"
+    },
+    {
+     "zh": "参数 2 字节、梯度 2 字节。",
+     "say": "参数 2 字节，梯度 2 字节。",
+     "en": "params take 2 bytes, gradients 2 bytes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "但更新不能在 bf16 里做：1.0 附近相邻两个数差 0.0078。",
+   "chunks": [
+    {
+     "zh": "但更新不能在 bf16 里做：",
+     "say": "但是更新不能在 B F 16 里做：",
+     "en": "But the update can't be done in bf16:"
+    },
+    {
+     "zh": "1.0 附近相邻两个数差 0.0078。",
+     "say": "在 1 附近，相邻两个数差零点零零七八。",
+     "en": "near 1.0, adjacent representable values differ by 0.0078."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一步更新常只有 0.0001，不到半个间隔，加上去还是 1.0。",
+   "chunks": [
+    {
+     "zh": "一步更新常只有 0.0001，不到半个间隔，",
+     "say": "一步更新常常只有零点零零零一，不到半个间隔，",
+     "en": "One update step is often just 0.0001, less than half a gap,"
+    },
+    {
+     "zh": "加上去还是 1.0。",
+     "say": "加上去还是 1。",
+     "en": "so adding it still gives 1.0."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "连加 100 次 bf16 还是 1.0，fp32 到了 1.0100：所以要 4 字节的 fp32 主权重。",
+   "chunks": [
+    {
+     "zh": "连加 100 次 bf16 还是 1.0，fp32 到了 1.0100：",
+     "say": "连加 100 次，B F 16 还是 1，F P 32 到了一点零一零零：",
+     "en": "After 100 additions, bf16 is still 1.0 while fp32 reaches 1.0100:"
+    },
+    {
+     "zh": "所以要 4 字节的 fp32 主权重。",
+     "say": "所以要 4 字节的 F P 32 主权重。",
+     "en": "so we need 4-byte fp32 master weights."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Adam 的 m、v 也是 fp32，各 4 字节：优化器状态共 12 字节。",
+   "chunks": [
+    {
+     "zh": "Adam 的 m、v 也是 fp32，各 4 字节：",
+     "say": "Adam 的 m 和 v 也是 F P 32，各 4 字节：",
+     "en": "Adam's m and v are also fp32, 4 bytes each:"
+    },
+    {
+     "zh": "优化器状态共 12 字节。",
+     "say": "优化器状态一共 12 字节。",
+     "en": "optimizer states total 12 bytes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每参数 16 字节；Ψ 记参数个数，模型状态就是 16Ψ。",
+   "chunks": [
+    {
+     "zh": "每参数 16 字节；Ψ 记参数个数，",
+     "say": "每个参数 16 字节；用普赛记参数个数，",
+     "en": "16 bytes per parameter; let Ψ be the parameter count,"
+    },
+    {
+     "zh": "模型状态就是 16Ψ。",
+     "say": "模型状态就是 16 普赛。",
+     "en": "then model states take 16Ψ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "7B：14 + 14 + 84 = 112 GB，80 GB 的卡放不下，还没算激活。",
+   "chunks": [
+    {
+     "zh": "7B：14 + 14 + 84 = 112 GB，80 GB 的卡放不下，",
+     "say": "7B 模型：14 加 14 加 84 等于 112 G B，80 G B 的卡放不下，",
+     "en": "7B: 14 + 14 + 84 = 112 GB, too big for an 80 GB GPU,"
+    },
+    {
+     "zh": "还没算激活。",
+     "say": "而且还没算激活。",
+     "en": "and that's before activations."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：16Ψ 就是参数 2Ψ、梯度 2Ψ、优化器状态 12Ψ。",
+   "chunks": [
+    {
+     "zh": "面试：",
+     "say": "面试要点：",
+     "en": "Interview tip:"
+    },
+    {
+     "zh": "16Ψ 就是参数 2Ψ、梯度 2Ψ、优化器状态 12Ψ。",
+     "say": "16 普赛就是参数 2 普赛、梯度 2 普赛、优化器状态 12 普赛。",
+     "en": "16Ψ = 2Ψ params + 2Ψ grads + 12Ψ optimizer states."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "DDP：8 张卡各存一整份 112 GB，超过 80 GB；8 份一样的优化器状态全是冗余。",
+   "chunks": [
+    {
+     "zh": "DDP：8 张卡各存一整份 112 GB，超过 80 GB；",
+     "say": "DDP：8 张卡各存一整份 112 G B，超过了 80 G B；",
+     "en": "DDP: each of 8 GPUs stores a full 112 GB copy, over 80 GB;"
+    },
+    {
+     "zh": "8 份一样的优化器状态全是冗余。",
+     "say": "8 份一样的优化器状态全是冗余。",
+     "en": "8 identical copies of optimizer states are pure redundancy."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Adam 逐元素更新：第 i 个参数只用第 i 个 g、m、v。",
+   "chunks": [
+    {
+     "zh": "Adam 逐元素更新：",
+     "say": "Adam 是逐元素更新的：",
+     "en": "Adam updates element-wise:"
+    },
+    {
+     "zh": "第 i 个参数只用第 i 个 g、m、v。",
+     "say": "第 i 个参数只用第 i 个 g、m 和 v。",
+     "en": "parameter i only uses the i-th g, m and v."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "切成 8 段，GPU i 只负责第 i 段，其余 7 段的状态不必存。",
+   "chunks": [
+    {
+     "zh": "切成 8 段，GPU i 只负责第 i 段，",
+     "say": "切成 8 段，GPU i 只负责第 i 段，",
+     "en": "Split into 8 shards; GPU i only handles shard i,"
+    },
+    {
+     "zh": "其余 7 段的状态不必存。",
+     "say": "其余 7 段的状态就不必存了。",
+     "en": "so it needn't store states for the other 7."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ZeRO-1：84 ÷ 8 = 10.5 GB，每卡降到 38.5 GB。",
+   "chunks": [
+    {
+     "zh": "ZeRO-1：84 ÷ 8 = 10.5 GB，每卡降到 38.5 GB。",
+     "say": "ZeRO 1：84 除以 8 等于 10点5 G B，每张卡降到 38点5 G B。",
+     "en": "ZeRO-1: 84 ÷ 8 = 10.5 GB, so each GPU drops to 38.5 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "梯度也只需自己那段的平均值：ZeRO-2，14 ÷ 8 = 1.75，每卡 26.25 GB。",
+   "chunks": [
+    {
+     "zh": "梯度也只需自己那段的平均值：ZeRO-2，",
+     "say": "梯度也只需要自己那段的平均值：这就是 ZeRO 2，",
+     "en": "Gradients too: each GPU only needs its own shard's average: ZeRO-2,"
+    },
+    {
+     "zh": "14 ÷ 8 = 1.75，每卡 26.25 GB。",
+     "say": "14 除以 8 等于一点七五，每张卡 26点25 G B。",
+     "en": "14 ÷ 8 = 1.75, so 26.25 GB per GPU."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "参数平时也只存 1/8，用到哪层再拼：ZeRO-3，每卡 14 GB，正好 1/8。",
+   "chunks": [
+    {
+     "zh": "参数平时也只存 1/8，用到哪层再拼：ZeRO-3，",
+     "say": "参数平时也只存八分之一，用到哪层再拼起来：这就是 ZeRO 3，",
+     "en": "Params also keep only 1/8, gathered layer by layer when needed: ZeRO-3,"
+    },
+    {
+     "zh": "每卡 14 GB，正好 1/8。",
+     "say": "每卡 14 G B，正好是八分之一。",
+     "en": "14 GB per GPU, exactly 1/8."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "加到 64 卡：ZeRO-3 降到 1.75 GB，ZeRO-1 只降到 29.3 GB。",
+   "chunks": [
+    {
+     "zh": "加到 64 卡：ZeRO-3 降到 1.75 GB，",
+     "say": "加到 64 张卡：ZeRO 3 降到一点七五 G B，",
+     "en": "At 64 GPUs: ZeRO-3 drops to 1.75 GB,"
+    },
+    {
+     "zh": "ZeRO-1 只降到 29.3 GB。",
+     "say": "而 ZeRO 1 只降到 29点3 G B。",
+     "en": "while ZeRO-1 only drops to 29.3 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解：卡越多越省？ZeRO-1/2 没切的 16 位参数每卡仍是整份。",
+   "chunks": [
+    {
+     "zh": "误解：卡越多越省？",
+     "say": "一个误解：卡越多就越省吗？",
+     "en": "Misconception: more GPUs always saves more?"
+    },
+    {
+     "zh": "ZeRO-1/2 没切的 16 位参数每卡仍是整份。",
+     "say": "ZeRO 1 和 ZeRO 2 没切的 16 位参数，每张卡上仍然是整份。",
+     "en": "In ZeRO-1/2 the unsharded 16-bit params are still a full copy per GPU."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：这三条每卡公式要能脱口而出。",
+   "chunks": [
+    {
+     "zh": "面试：这三条每卡公式要能脱口而出。",
+     "say": "面试要点：这三条每卡公式要能脱口而出。",
+     "en": "Interview tip: know these three per-GPU formulas by heart."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "DDP 反向后 all-reduce：4 张卡各 4 个梯度，人人要拿到总和。",
+   "chunks": [
+    {
+     "zh": "DDP 反向后 all-reduce：4 张卡各 4 个梯度，",
+     "say": "DDP 反向之后做 all reduce：4 张卡各有 4 个梯度，",
+     "en": "After backward, DDP runs all-reduce: 4 GPUs, 4 gradients each,"
+    },
+    {
+     "zh": "人人要拿到总和。",
+     "say": "每个人都要拿到总和。",
+     "en": "and everyone needs the sum."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第一步 reduce-scatter：rank i 只把第 i 段加起来。",
+   "chunks": [
+    {
+     "zh": "第一步 reduce-scatter：",
+     "say": "第一步是 reduce scatter：",
+     "en": "Step 1, reduce-scatter:"
+    },
+    {
+     "zh": "rank i 只把第 i 段加起来。",
+     "say": "rank i 只把第 i 段加起来。",
+     "en": "rank i sums only shard i."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二步 all-gather 把加好的段发给所有人：两步合起来就是 all-reduce。",
+   "chunks": [
+    {
+     "zh": "第二步 all-gather 把加好的段发给所有人：",
+     "say": "第二步 all gather，把加好的段发给所有人：",
+     "en": "Step 2, all-gather sends the summed shards to everyone:"
+    },
+    {
+     "zh": "两步合起来就是 all-reduce。",
+     "say": "两步合起来就是 all reduce。",
+     "en": "together the two steps are an all-reduce."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ring：卡连成环，每步每卡只传 1/N 段给邻居。",
+   "chunks": [
+    {
+     "zh": "ring：卡连成环，每步每卡只传 1/N 段给邻居。",
+     "say": "ring 算法：卡连成一个环，每一步每张卡只传 N 分之一段给邻居。",
+     "en": "Ring: GPUs form a ring; each step every GPU passes 1/N to its neighbor."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两半各走 N − 1 步：每卡共发 2(N−1)/N·Ψ ≈ 2Ψ，和卡数几乎无关。",
+   "chunks": [
+    {
+     "zh": "两半各走 N − 1 步：每卡共发 2(N−1)/N",
+     "say": "两半各走 N 减 1 步：每张卡一共发 N 分之 2 括号 N 减 1",
+     "en": "Each half takes N − 1 steps: each GPU sends 2(N−1)/N"
+    },
+    {
+     "zh": "Ψ ≈ 2Ψ，和卡数几乎无关。",
+     "say": "乘以普赛，约等于 2 普赛，和卡数几乎无关。",
+     "en": "· Ψ ≈ 2Ψ in total, nearly independent of GPU count."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "7B、8 卡、16 位梯度：每步每卡发 24.5 GB。",
+   "chunks": [
+    {
+     "zh": "7B、8 卡、16 位梯度：每步每卡发 24.5 GB。",
+     "say": "7B 模型、8 张卡、16 位梯度：每一步每张卡发 24点5 G B。",
+     "en": "7B, 8 GPUs, 16-bit grads: each GPU sends 24.5 GB per step."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ZeRO-1/2 在两半中间插一步：只更新自己那 1/N。",
+   "chunks": [
+    {
+     "zh": "ZeRO-1/2 在两半中间插一步：只更新自己那 1/N。",
+     "say": "ZeRO 1 和 2 在两半中间插了一步：只更新自己那 N 分之一。",
+     "en": "ZeRO-1/2 insert a step between the halves: update only your own 1/N."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "RS 一个 Ψ，AG 一个 Ψ：显存省了，通信没多。",
+   "chunks": [
+    {
+     "zh": "RS 一个 Ψ，AG 一个 Ψ：显存省了，通信没多。",
+     "say": "reduce scatter 一个普赛，all gather 一个普赛：显存省了，通信没有变多。",
+     "en": "RS costs Ψ, AG costs Ψ: memory saved, no extra communication."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "手写版实测：DDP、ZeRO-2 都是 2.00Ψ；ZeRO-1 若用 all-reduce，3.00Ψ。",
+   "chunks": [
+    {
+     "zh": "手写版实测：DDP、ZeRO-2 都是 2.00Ψ；",
+     "say": "手写版实测：DDP 和 ZeRO 2 都是 2点00 普赛；",
+     "en": "Measured on our hand-written version: DDP and ZeRO-2 are both 2.00Ψ;"
+    },
+    {
+     "zh": "ZeRO-1 若用 all-reduce，3.00Ψ。",
+     "say": "ZeRO 1 如果用 all reduce，就是 3点00 普赛。",
+     "en": "ZeRO-1 with all-reduce costs 3.00Ψ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：ZeRO-1/2 是拆开的 all-reduce，两者只差梯度缓冲留不留。",
+   "chunks": [
+    {
+     "zh": "面试：ZeRO-1/2 是拆开的 all-reduce，",
+     "say": "面试要点：ZeRO 1 和 2 就是拆开的 all reduce，",
+     "en": "Interview tip: ZeRO-1/2 is just an all-reduce split in two,"
+    },
+    {
+     "zh": "两者只差梯度缓冲留不留。",
+     "say": "两者只差梯度缓冲留不留。",
+     "en": "and they differ only in whether the gradient buffer is kept."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ZeRO-3：一层的 W 切成 4 片，GPU i 平时只存 Wi。",
+   "chunks": [
+    {
+     "zh": "ZeRO-3：一层的 W 切成 4 片，GPU i 平时只存 Wi。",
+     "say": "ZeRO 3：把一层的 W 切成 4 片，GPU i 平时只存 W i。",
+     "en": "ZeRO-3: a layer's W is split into 4 shards; GPU i normally keeps only Wi."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前向到这层，先 all-gather，每张卡拼出完整 W。",
+   "chunks": [
+    {
+     "zh": "前向到这层，先 all-gather，每张卡拼出完整 W。",
+     "say": "前向走到这一层，先做 all gather，每张卡拼出完整的 W。",
+     "en": "When forward reaches this layer, all-gather first; each GPU rebuilds the full W."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "用完整 W 算 y = x·Wᵀ，各卡算自己那批数据；算完立刻释放别人的 3 片。",
+   "chunks": [
+    {
+     "zh": "用完整 W 算 y = x·Wᵀ，各卡算自己那批数据；",
+     "say": "用完整的 W 算 y 等于 x 乘 W 的转置，各卡算自己那批数据；",
+     "en": "Compute y = x·Wᵀ with the full W, each GPU on its own batch;"
+    },
+    {
+     "zh": "算完立刻释放别人的 3 片。",
+     "say": "算完立刻释放别人的 3 片。",
+     "en": "then immediately free the other 3 shards."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "反向算 dx = g·W 还要完整 W：再 all-gather 一次。",
+   "chunks": [
+    {
+     "zh": "反向算 dx = g·W 还要完整 W：",
+     "say": "反向算 d x 等于 g 乘 W，还需要完整的 W：",
+     "en": "Backward dx = g·W also needs the full W:"
+    },
+    {
+     "zh": "再 all-gather 一次。",
+     "say": "所以再 all gather 一次。",
+     "en": "so all-gather once more."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "算出整层梯度 dW，再 reduce-scatter：GPU i 只留第 i 片，其余全扔。",
+   "chunks": [
+    {
+     "zh": "算出整层梯度 dW，再 reduce-scatter：",
+     "say": "算出整层的梯度 d W，再做 reduce scatter：",
+     "en": "Compute the full layer gradient dW, then reduce-scatter:"
+    },
+    {
+     "zh": "GPU i 只留第 i 片，其余全扔。",
+     "say": "GPU i 只留第 i 片，其余全部扔掉。",
+     "en": "GPU i keeps only shard i and discards the rest."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "画成时间线：① 前向 AG，② 反向 AG，③ 梯度 RS；平时只有 1/N。",
+   "chunks": [
+    {
+     "zh": "画成时间线：① 前向 AG，② 反向 AG，③ 梯度 RS；",
+     "say": "画成时间线：第一，前向 all gather；第二，反向 all gather；第三，梯度 reduce scatter；",
+     "en": "As a timeline: ① forward AG, ② backward AG, ③ gradient RS;"
+    },
+    {
+     "zh": "平时只有 1/N。",
+     "say": "平时只有 N 分之一。",
+     "en": "the rest of the time only 1/N stays resident."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "三段各约 Ψ，共 3Ψ，是 DDP 的 1.5 倍：7B 每卡 36.75 GB。",
+   "chunks": [
+    {
+     "zh": "三段各约 Ψ，共 3Ψ，是 DDP 的 1.5 倍：",
+     "say": "三段各约一个普赛，一共 3 普赛，是 DDP 的一点五倍：",
+     "en": "Each of the three costs about Ψ, 3Ψ total, 1.5× DDP:"
+    },
+    {
+     "zh": "7B 每卡 36.75 GB。",
+     "say": "7B 模型每张卡 36点75 G B。",
+     "en": "36.75 GB per GPU for 7B."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么不留着完整 W？那就退回 ZeRO-2 的显存。",
+   "chunks": [
+    {
+     "zh": "为什么不留着完整 W？那就退回 ZeRO-2 的显存。",
+     "say": "为什么不把完整的 W 留着？那样就退回到 ZeRO 2 的显存了。",
+     "en": "Why not keep the full W? Then you're back to ZeRO-2's memory."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：前向 AG + 反向 AG + 梯度 RS；step 后不用再 AG。",
+   "chunks": [
+    {
+     "zh": "面试：前向 AG + 反向 AG + 梯度 RS；",
+     "say": "面试要点：前向 all gather，加反向 all gather，加梯度 reduce scatter；",
+     "en": "Interview tip: forward AG + backward AG + gradient RS;"
+    },
+    {
+     "zh": "step 后不用再 AG。",
+     "say": "step 之后不用再 all gather。",
+     "en": "no extra AG is needed after the optimizer step."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "四种方案摆一起：每格是这项在每卡存整份还是 1/N。",
+   "chunks": [
+    {
+     "zh": "四种方案摆一起：每格是这项在每卡存整份还是 1/N。",
+     "say": "四种方案摆在一起：每一格表示这一项在每张卡上存整份还是 N 分之一。",
+     "en": "All four schemes side by side: each cell shows a full copy or 1/N per GPU."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ZeRO-2 反向中按桶边算边 RS，完整梯度从不同时存在。",
+   "chunks": [
+    {
+     "zh": "ZeRO-2 反向中按桶边算边 RS，",
+     "say": "ZeRO 2 在反向过程中按桶边算边做 reduce scatter，",
+     "en": "ZeRO-2 reduce-scatters bucket by bucket during backward,"
+    },
+    {
+     "zh": "完整梯度从不同时存在。",
+     "say": "完整的梯度从来不会同时存在。",
+     "en": "so the full gradient never exists all at once."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ZeRO-3 峰值只多最大一层：玩具 MLP 实测多 514 KB。",
+   "chunks": [
+    {
+     "zh": "ZeRO-3 峰值只多最大一层：",
+     "say": "ZeRO 3 的峰值只多出最大的一层：",
+     "en": "ZeRO-3's peak adds only the largest layer:"
+    },
+    {
+     "zh": "玩具 MLP 实测多 514 KB。",
+     "say": "玩具 MLP 实测多了 514 K B。",
+     "en": "on a toy MLP we measured an extra 514 KB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小参数反复 gather 不划算：RMSNorm 常驻，q_proj 平时不在。",
+   "chunks": [
+    {
+     "zh": "小参数反复 gather 不划算：RMSNorm 常驻，",
+     "say": "小参数反复 gather 不划算：RMSNorm 常驻显存，",
+     "en": "Repeatedly gathering tiny params isn't worth it: RMSNorm stays resident,"
+    },
+    {
+     "zh": "q_proj 平时不在。",
+     "say": "而 q proj 平时不在。",
+     "en": "while q_proj is normally absent."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "表里没有激活：ZeRO 只切模型状态，激活每卡各算各的。",
+   "chunks": [
+    {
+     "zh": "表里没有激活：ZeRO 只切模型状态，",
+     "say": "表里没有激活：ZeRO 只切模型状态，",
+     "en": "Activations aren't in the table: ZeRO shards only model states,"
+    },
+    {
+     "zh": "激活每卡各算各的。",
+     "say": "激活是每张卡各算各的。",
+     "en": "and each GPU computes its own activations."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "粗估每层激活 34·s·b·h 字节：b = 4 时一层 2.28 GB。",
+   "chunks": [
+    {
+     "zh": "粗估每层激活 34·s·b·h 字节：",
+     "say": "粗略估算，每层激活是 34 乘 s 乘 b 乘 h 字节：",
+     "en": "Rough estimate: activations per layer are 34·s·b·h bytes:"
+    },
+    {
+     "zh": "b = 4 时一层 2.28 GB。",
+     "say": "b 等于 4 时，一层就是 2点28 G B。",
+     "en": "with b = 4, one layer takes 2.28 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "32 层 73 GB：加上 ZeRO-3 的 14 GB，87 GB 照样超。",
+   "chunks": [
+    {
+     "zh": "32 层 73 GB：加上 ZeRO-3 的 14 GB，",
+     "say": "32 层就是 73 G B：加上 ZeRO 3 的 14 G B，",
+     "en": "32 layers make 73 GB: plus ZeRO-3's 14 GB,"
+    },
+    {
+     "zh": "87 GB 照样超。",
+     "say": "87 G B 照样超了。",
+     "en": "87 GB still doesn't fit."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "省激活靠检查点：每层只存输入，共约 6.6 GB。",
+   "chunks": [
+    {
+     "zh": "省激活靠检查点：每层只存输入，共约 6.6 GB。",
+     "say": "省激活要靠检查点：每层只存输入，一共约 6点6 G B。",
+     "en": "Saving activations takes checkpointing: store only layer inputs, ~6.6 GB total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解：ZeRO-3 也把激活切成 1/N？不会。",
+   "chunks": [
+    {
+     "zh": "误解：ZeRO-3 也把激活切成 1/N？不会。",
+     "say": "一个误解：ZeRO 3 也会把激活切成 N 分之一吗？不会。",
+     "en": "Misconception: does ZeRO-3 also shard activations to 1/N? No."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：ZeRO 切的是模型状态，激活另算。",
+   "chunks": [
+    {
+     "zh": "面试：ZeRO 切的是模型状态，激活另算。",
+     "say": "面试要点：ZeRO 切的是模型状态，激活另外算。",
+     "en": "Interview tip: ZeRO shards model states; activations are separate."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "FSDP 是 PyTorch 原生的全切分：FULL_SHARD 就是 ZeRO-3。",
+   "chunks": [
+    {
+     "zh": "FSDP 是 PyTorch 原生的全切分：",
+     "say": "FSDP 是 PyTorch 原生的全切分：",
+     "en": "FSDP is PyTorch's native full sharding:"
+    },
+    {
+     "zh": "FULL_SHARD 就是 ZeRO-3。",
+     "say": "FULL SHARD 就是 ZeRO 3。",
+     "en": "FULL_SHARD is ZeRO-3."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "SHARD_GRAD_OP 前向后不释放参数，相当于 ZeRO-2。",
+   "chunks": [
+    {
+     "zh": "SHARD_GRAD_OP 前向后不释放参数，相当于 ZeRO-2。",
+     "say": "SHARD GRAD OP 前向之后不释放参数，相当于 ZeRO 2。",
+     "en": "SHARD_GRAD_OP keeps params after forward, equivalent to ZeRO-2."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个 block 调一次 fully_shard，根模块再调一次。",
+   "chunks": [
+    {
+     "zh": "每个 block 调一次 fully_shard，根模块再调一次。",
+     "say": "每个 block 调用一次 fully shard，根模块再调用一次。",
+     "en": "Call fully_shard once per block, then once on the root module."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一个单元一起拼、一起扔；实测每个参数切成 1/4。",
+   "chunks": [
+    {
+     "zh": "一个单元一起拼、一起扔；实测每个参数切成 1/4。",
+     "say": "一个单元一起拼、一起扔；实测每个参数都切成了四分之一。",
+     "en": "Each unit is gathered and freed together; measured, every param is cut to 1/4."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "实测一步：前向每个 block 算之前先 AG，反向再 AG、算完就 RS。",
+   "chunks": [
+    {
+     "zh": "实测一步：前向每个 block 算之前先 AG，",
+     "say": "实测一步：前向时每个 block 计算之前先 all gather，",
+     "en": "One measured step: in forward, each block all-gathers before computing,"
+    },
+    {
+     "zh": "反向再 AG、算完就 RS。",
+     "say": "反向时再 all gather，算完就 reduce scatter。",
+     "en": "in backward it all-gathers again, then reduce-scatters when done."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一步 AG 10 次共 2.00 倍参数字节，RS 1.00 倍；关掉 reshard 是 2.00。",
+   "chunks": [
+    {
+     "zh": "一步 AG 10 次共 2.00 倍参数字节，RS 1.00 倍；",
+     "say": "一步里 all gather 10 次，一共是 2点00 倍参数字节，reduce scatter 是 1点00 倍；",
+     "en": "Per step, 10 AGs total 2.00× the param bytes, RS 1.00×;"
+    },
+    {
+     "zh": "关掉 reshard 是 2.00。",
+     "say": "关掉 reshard 就是 2点00。",
+     "en": "with reshard off, it's 2.00."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "不预取：每层等 AG 完才算，4 层要 6.4。",
+   "chunks": [
+    {
+     "zh": "不预取：每层等 AG 完才算，4 层要 6.4。",
+     "say": "不预取：每层都要等 all gather 完成才能算，4 层要 6点4。",
+     "en": "No prefetch: each layer waits for its AG before computing; 4 layers take 6.4."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "预取：算第 i 层时就 AG 第 i+1 层，只要 4.6。",
+   "chunks": [
+    {
+     "zh": "预取：算第 i 层时就 AG 第 i+1 层，只要 4.6。",
+     "say": "预取：算第 i 层的时候就去 all gather 第 i 加 1 层，只要 4点6。",
+     "en": "Prefetch: while computing layer i, all-gather layer i+1; only 4.6."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代价：同时存两个单元的完整参数；包太粗就是全模型一起拼。",
+   "chunks": [
+    {
+     "zh": "代价：同时存两个单元的完整参数；",
+     "say": "代价是要同时存两个单元的完整参数；",
+     "en": "The cost: full params of two units live at once;"
+    },
+    {
+     "zh": "包太粗就是全模型一起拼。",
+     "say": "包得太粗，就变成全模型一起拼。",
+     "en": "wrap too coarsely and the whole model is gathered together."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：一个 block 一个单元，预取把 AG 藏在计算后面。",
+   "chunks": [
+    {
+     "zh": "面试：一个 block 一个单元，",
+     "say": "面试要点：一个 block 一个单元，",
+     "en": "Interview tip: one block per unit,"
+    },
+    {
+     "zh": "预取把 AG 藏在计算后面。",
+     "say": "预取把 all gather 藏在计算后面。",
+     "en": "and prefetching hides AG behind compute."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "卡少显存不够：把优化器状态挪到 CPU，这是 ZeRO-Offload。",
+   "chunks": [
+    {
+     "zh": "卡少显存不够：把优化器状态挪到 CPU，",
+     "say": "卡少、显存不够时：把优化器状态挪到 CPU 上，",
+     "en": "Few GPUs and not enough memory: move optimizer states to the CPU,"
+    },
+    {
+     "zh": "这是 ZeRO-Offload。",
+     "say": "这就是 ZeRO Offload。",
+     "en": "that's ZeRO-Offload."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "CPU 存 fp32 主权重和 m、v，7B 共 84 GB，Adam 在 CPU 算。",
+   "chunks": [
+    {
+     "zh": "CPU 存 fp32 主权重和 m、v，7B 共 84 GB，",
+     "say": "CPU 存 F P 32 主权重和 m、v，7B 模型一共 84 G B，",
+     "en": "The CPU holds fp32 master weights plus m and v, 84 GB for 7B,"
+    },
+    {
+     "zh": "Adam 在 CPU 算。",
+     "say": "Adam 也在 CPU 上算。",
+     "en": "and Adam runs on the CPU."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GPU 只留 16 位参数做前向反向：单卡 7B 约 14 GB。",
+   "chunks": [
+    {
+     "zh": "GPU 只留 16 位参数做前向反向：单卡 7B 约 14 GB。",
+     "say": "GPU 只留 16 位参数做前向和反向：单卡跑 7B 约 14 G B。",
+     "en": "The GPU keeps only 16-bit params for forward/backward: ~14 GB for 7B on one GPU."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代价在 PCIe：每步梯度 14 GB 下去、新参数 14 GB 回来，CPU 算 Adam 也慢。",
+   "chunks": [
+    {
+     "zh": "代价在 PCIe：",
+     "say": "代价在 PCIe 上：",
+     "en": "The cost is on PCIe:"
+    },
+    {
+     "zh": "每步梯度 14 GB 下去、新参数 14 GB 回来，",
+     "say": "每一步梯度 14 G B 传下去，新参数 14 G B 传回来，",
+     "en": "each step 14 GB of gradients go down and 14 GB of new params come back,"
+    },
+    {
+     "zh": "CPU 算 Adam 也慢。",
+     "say": "而且 CPU 算 Adam 也慢。",
+     "en": "and Adam on the CPU is slow too."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "换来容量：单张 32 GB V100 训到 130 亿参数。",
+   "chunks": [
+    {
+     "zh": "换来容量：单张 32 GB V100 训到 130 亿参数。",
+     "say": "换来的是容量：单张 32 G B 的 V100 能训到 130 亿参数。",
+     "en": "In exchange, capacity: a single 32 GB V100 trains up to 13B params."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ZeRO-3 还能 offload 参数，甚至放 NVMe：GPU 只剩当前层。",
+   "chunks": [
+    {
+     "zh": "ZeRO-3 还能 offload 参数，甚至放 NVMe：",
+     "say": "ZeRO 3 还能 offload 参数，甚至放到 NVMe 上：",
+     "en": "ZeRO-3 can also offload params, even to NVMe:"
+    },
+    {
+     "zh": "GPU 只剩当前层。",
+     "say": "GPU 上只剩当前这一层。",
+     "en": "the GPU holds only the current layer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：offload 拿 PCIe 和 CPU 换显存，卡够就别用。",
+   "chunks": [
+    {
+     "zh": "面试：offload 拿 PCIe 和 CPU 换显存，",
+     "say": "面试要点：offload 是拿 PCIe 和 CPU 换显存，",
+     "en": "Interview tip: offload trades PCIe and CPU time for GPU memory,"
+    },
+    {
+     "zh": "卡够就别用。",
+     "say": "卡够就别用。",
+     "en": "so skip it if you have enough GPUs."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最常见的混淆：ZeRO-3 也切了 W，它算张量并行吗？",
+   "chunks": [
+    {
+     "zh": "最常见的混淆：ZeRO-3 也切了 W，它算张量并行吗？",
+     "say": "最常见的混淆：ZeRO 3 也切了 W，它算张量并行吗？",
+     "en": "Most common confusion: ZeRO-3 also shards W, so is it tensor parallelism?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ZeRO-3：拼回完整 W，每卡用自己的数据算整层。",
+   "chunks": [
+    {
+     "zh": "ZeRO-3：拼回完整 W，每卡用自己的数据算整层。",
+     "say": "ZeRO 3：拼回完整的 W，每张卡用自己的数据算整层。",
+     "en": "ZeRO-3: gather the full W back; each GPU computes the whole layer on its own data."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "张量并行：W 按列永久切开，同一份数据，各算一部分输出。",
+   "chunks": [
+    {
+     "zh": "张量并行：W 按列永久切开，同一份数据，",
+     "say": "张量并行：W 按列永久切开，用同一份数据，",
+     "en": "Tensor parallelism: W is permanently split by columns; same data,"
+    },
+    {
+     "zh": "各算一部分输出。",
+     "say": "各算一部分输出。",
+     "en": "each GPU computes part of the output."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ZeRO-3 传参数，TP 传激活：ZeRO-3 还是数据并行。",
+   "chunks": [
+    {
+     "zh": "ZeRO-3 传参数，TP 传激活：ZeRO-3 还是数据并行。",
+     "say": "ZeRO 3 传的是参数，TP 传的是激活：ZeRO 3 还是数据并行。",
+     "en": "ZeRO-3 moves parameters, TP moves activations: ZeRO-3 is still data parallel."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ZeRO-3 不是张量并行；它也不改数学，loss 完全重合。",
+   "chunks": [
+    {
+     "zh": "ZeRO-3 不是张量并行；它也不改数学，",
+     "say": "ZeRO 3 不是张量并行；它也不改变数学，",
+     "en": "ZeRO-3 is not tensor parallelism; nor does it change the math,"
+    },
+    {
+     "zh": "loss 完全重合。",
+     "say": "loss 曲线完全重合。",
+     "en": "the loss curves overlap exactly."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "选型：7B 全参、8 张 80 GB 卡，各剩多少给激活？",
+   "chunks": [
+    {
+     "zh": "选型：7B 全参、8 张 80 GB 卡，各剩多少给激活？",
+     "say": "选型：7B 全参训练、8 张 80 G B 的卡，各剩多少给激活？",
+     "en": "Choosing: full fine-tuning 7B on 8 × 80 GB GPUs, how much is left for activations?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ZeRO-2 占 26.25 GB、通信不变，剩 53.75 GB：一般首选。",
+   "chunks": [
+    {
+     "zh": "ZeRO-2 占 26.25 GB、通信不变，剩 53.75 GB：",
+     "say": "ZeRO 2 占 26点25 G B，通信不变，剩下 53点75 G B：",
+     "en": "ZeRO-2 uses 26.25 GB with unchanged communication, leaving 53.75 GB:"
+    },
+    {
+     "zh": "一般首选。",
+     "say": "一般首选它。",
+     "en": "usually the first choice."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "激活放不下再上 ZeRO-3，多付 50% 通信。",
+   "chunks": [
+    {
+     "zh": "激活放不下再上 ZeRO-3，多付 50% 通信。",
+     "say": "激活放不下再上 ZeRO 3，多付百分之五十的通信。",
+     "en": "If activations don't fit, go ZeRO-3 and pay 50% more communication."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：先算 16Ψ 和激活，ZeRO-2 优先，不够再 ZeRO-3。",
+   "chunks": [
+    {
+     "zh": "面试：先算 16Ψ 和激活，ZeRO-2 优先，",
+     "say": "面试要点：先算 16 普赛和激活，ZeRO 2 优先，",
+     "en": "Interview tip: first compute 16Ψ and activations, prefer ZeRO-2,"
+    },
+    {
+     "zh": "不够再 ZeRO-3。",
+     "say": "不够再上 ZeRO 3。",
+     "en": "and move to ZeRO-3 only if it doesn't fit."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "每参数 2 + 2 + 12 = 16 字节：7B 光模型状态就是 112 GB",
+   "chunks": [
+    {
+     "zh": "每参数 2 + 2 + 12 = 16 字节：",
+     "say": "每个参数 2 加 2 加 12 等于 16 字节：",
+     "en": "Per parameter, 2 + 2 + 12 = 16 bytes:"
+    },
+    {
+     "zh": "7B 光模型状态就是 112 GB",
+     "say": "7B 光模型状态就是 112 G B。",
+     "en": "7B model states alone take 112 GB"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "ZeRO-1 切优化器状态，ZeRO-2 再切梯度，ZeRO-3 再切参数",
+   "chunks": [
+    {
+     "zh": "ZeRO-1 切优化器状态，ZeRO-2 再切梯度，",
+     "say": "ZeRO 1 切优化器状态，ZeRO 2 再切梯度，",
+     "en": "ZeRO-1 shards optimizer states, ZeRO-2 adds gradients,"
+    },
+    {
+     "zh": "ZeRO-3 再切参数",
+     "say": "ZeRO 3 再切参数。",
+     "en": "ZeRO-3 adds parameters"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "ZeRO-1/2 = RS + AG，通信 2Ψ 和 DDP 一样；ZeRO-3 反向再 AG，3Ψ",
+   "chunks": [
+    {
+     "zh": "ZeRO-1/2 = RS + AG，通信 2Ψ 和 DDP 一样；",
+     "say": "ZeRO 1 和 2 等于 reduce scatter 加 all gather，通信 2 普赛，和 DDP 一样；",
+     "en": "ZeRO-1/2 = RS + AG, 2Ψ communication like DDP;"
+    },
+    {
+     "zh": "ZeRO-3 反向再 AG，3Ψ",
+     "say": "ZeRO 3 反向再做一次 all gather，是 3 普赛。",
+     "en": "ZeRO-3 adds another AG in backward, 3Ψ"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "ZeRO 只切模型状态：激活不切，没切的部分加卡也不降",
+   "chunks": [
+    {
+     "zh": "ZeRO 只切模型状态：激活不切，没切的部分加卡也不降",
+     "say": "ZeRO 只切模型状态：激活不切，没切的部分加卡也不会降。",
+     "en": "ZeRO shards model states only, not activations; more GPUs never shrink unsharded parts"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "FSDP = PyTorch 原生 ZeRO-3：按 block 包单元，预取把 AG 藏起来",
+   "chunks": [
+    {
+     "zh": "FSDP = PyTorch 原生 ZeRO-3：按 block 包单元，",
+     "say": "FSDP 就是 PyTorch 原生的 ZeRO 3：按 block 包成单元，",
+     "en": "FSDP = PyTorch-native ZeRO-3: wrap units per block,"
+    },
+    {
+     "zh": "预取把 AG 藏起来",
+     "say": "预取把 all gather 藏起来。",
+     "en": "and prefetching hides the AG"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "offload 用 PCIe 和 CPU 换显存：卡少才用，卡够就加卡",
+   "chunks": [
+    {
+     "zh": "offload 用 PCIe 和 CPU 换显存：卡少才用，",
+     "say": "offload 用 PCIe 和 CPU 换显存：卡少才用，",
+     "en": "Offload trades PCIe and CPU for memory: use it only when GPUs are few,"
+    },
+    {
+     "zh": "卡够就加卡",
+     "say": "卡够就加卡。",
+     "en": "otherwise add GPUs"
+    }
+   ]
+  }
+ ]
+}

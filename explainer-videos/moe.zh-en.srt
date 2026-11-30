@@ -1,0 +1,655 @@
+1
+00:00:00,050 --> 00:00:06,299
+MoE：路由、Top-K 与负载均衡｜参数和算力怎么解耦，
+MoE: routing, Top-K and load balancing | decoupling params from compute,
+
+2
+00:00:06,319 --> 00:00:10,213
+路由怎么选，负载怎么管住
+how routing picks experts, and how to keep load in check
+
+3
+00:00:11,050 --> 00:00:14,565
+稠密 FFN：参数 3·d·d_ff，
+Dense FFN: 3·d·d_ff parameters,
+
+4
+00:00:14,585 --> 00:00:17,930
+每个 token 都要乘过全部参数。
+and every token is multiplied through all of them.
+
+5
+00:00:17,950 --> 00:00:23,074
+一次乘加 2 FLOPs：算力 ≈ 2 × 参数，
+One multiply-add = 2 FLOPs: compute ≈ 2 × params,
+
+6
+00:00:23,094 --> 00:00:25,797
+参数翻倍算力也翻倍。
+so doubling params doubles compute.
+
+7
+00:00:25,817 --> 00:00:28,955
+MoE：N 个专家加一个路由器，
+MoE: N experts plus a router,
+
+8
+00:00:28,975 --> 00:00:32,386
+每个 token 只算挑中的 K 个。
+and each token only computes the K experts it picks.
+
+9
+00:00:32,617 --> 00:00:34,346
+代入 DeepSeek-V3：
+Plug in DeepSeek-V3:
+
+10
+00:00:34,366 --> 00:00:40,897
+一个专家 3 × 7168 × 2048 = 44.0M 参数。
+one expert has 3 × 7168 × 2048 = 44.0M parameters.
+
+11
+00:00:40,917 --> 00:00:45,604
+每层 257 个专家共 11.32B，
+257 experts per layer, 11.32B in total,
+
+12
+00:00:45,624 --> 00:00:51,556
+每个 token 只走 9 个：参数是激活的 28.6 倍。
+but each token visits only 9: params are 28.6× the activated ones.
+
+13
+00:00:52,617 --> 00:00:58,138
+全模型 671.0B，每 token 只激活约 37.6B，
+The full model is 671.0B; each token activates only ~37.6B,
+
+14
+00:00:58,158 --> 00:01:01,791
+其中注意力就占 11.41B。
+of which attention alone takes 11.41B.
+
+15
+00:01:02,750 --> 00:01:06,103
+面试：总参数定容量和显存，
+Interview: total params set capacity and memory,
+
+16
+00:01:06,123 --> 00:01:09,875
+激活参数定每个 token 的算力。
+activated params set the compute per token.
+
+17
+00:01:10,617 --> 00:01:15,293
+路由器 W_g 的每一列是一个专家的质心：
+Each column of the router W_g is one expert's centroid:
+
+18
+00:01:15,313 --> 00:01:19,953
+「猫」和 e₂ 点积，得到 2.359。
+dot "cat" with e₂ and you get 2.359.
+
+19
+00:01:21,883 --> 00:01:27,377
+8 个专家都这样算，得到一行 logit：专家 2 最高，
+Do this for all 8 experts to get a row of logits: expert 2 is highest,
+
+20
+00:01:27,397 --> 00:01:29,599
+专家 4 第二。
+expert 4 second.
+
+21
+00:01:30,350 --> 00:01:35,260
+softmax：先取指数，再除以总和 21.862，
+Softmax: exponentiate, then divide by the sum 21.862;
+
+22
+00:01:35,280 --> 00:01:39,996
+专家 2 得 0.484，整行和为 1。
+expert 2 gets 0.484, and the row sums to 1.
+
+23
+00:01:40,950 --> 00:01:47,530
+Top-2 只留 0.484 和 0.164，两者之和只有 0.648。
+Top-2 keeps only 0.484 and 0.164, which sum to just 0.648.
+
+24
+00:01:47,550 --> 00:01:49,785
+V2 直接用这两个数；
+V2 uses these two numbers directly;
+
+25
+00:01:49,805 --> 00:01:55,905
+Mixtral 再归一化成 0.747 / 0.253。
+Mixtral renormalizes them to 0.747 / 0.253.
+
+26
+00:01:57,350 --> 00:02:01,265
+V3 改用 sigmoid：每个专家独立打分，
+V3 switches to sigmoid: each expert is scored independently,
+
+27
+00:02:01,285 --> 00:02:03,697
+8 个加起来不是 1。
+so the 8 scores don't sum to 1.
+
+28
+00:02:03,717 --> 00:02:06,371
+选中的仍是专家 2 和 4，
+The picks are still experts 2 and 4;
+
+29
+00:02:06,391 --> 00:02:11,796
+归一化后是 0.539 / 0.461，更平均。
+after renormalizing they're 0.539 / 0.461, more even.
+
+30
+00:02:12,550 --> 00:02:19,130
+坑：top-1 再归一化，权重恒为 1，路由器没有梯度。
+Pitfall: renormalized top-1 weight is always 1, so the router gets no gradient.
+
+31
+00:02:19,150 --> 00:02:20,433
+面试：
+Interview:
+
+32
+00:02:20,453 --> 00:02:25,760
+打分、softmax 或 sigmoid、Top-K、要不要归一化。
+scoring, softmax or sigmoid, Top-K, and whether to renormalize.
+
+33
+00:02:26,517 --> 00:02:32,501
+5 个 token 一起路由：idx 和 w 都是 [5, 2]。
+Route 5 tokens at once: idx and w are both [5, 2].
+
+34
+00:02:33,350 --> 00:02:38,447
+展平成 10 个槽位，按专家编号 argsort，
+Flatten into 10 slots and argsort by expert id,
+
+35
+00:02:38,467 --> 00:02:41,403
+同一专家的排成一段。
+so slots of the same expert form one contiguous segment.
+
+36
+00:02:43,250 --> 00:02:48,729
+order // 2 就是 token 编号：xs = x[tok]，
+order // 2 gives the token ids: xs = x[tok],
+
+37
+00:02:48,749 --> 00:02:51,238
+形状 [10, 6]。
+with shape [10, 6].
+
+38
+00:02:51,783 --> 00:02:55,123
+每个专家对自己那一段做一次矩阵乘，
+Each expert does one matmul on its own segment;
+
+39
+00:02:55,143 --> 00:02:58,256
+专家 1、7 直接跳过。
+experts 1 and 7 are simply skipped.
+
+40
+00:02:58,517 --> 00:03:00,529
+输出乘上门控值，
+Multiply the outputs by the gate values,
+
+41
+00:03:00,549 --> 00:03:03,963
+再用 index_add_ 加回原 token 那一行。
+then index_add_ them back into each token's original row.
+
+42
+00:03:03,983 --> 00:03:09,508
+「猫」的两份输出要累加，直接赋值会互相覆盖。
+"Cat"'s two outputs must be accumulated; plain assignment would overwrite one.
+
+43
+00:03:10,550 --> 00:03:16,465
+「猫」= 0.747 × FFN₂ + 0.253 × FFN₄，
+"Cat" = 0.747 × FFN₂ + 0.253 × FFN₄,
+
+44
+00:03:16,485 --> 00:03:19,020
+每一维都能验算。
+and every dimension can be checked by hand.
+
+45
+00:03:20,883 --> 00:03:26,363
+再加上共享专家和残差，就是这一层的输出 h。
+Add the shared expert and the residual, and you get this layer's output h.
+
+46
+00:03:26,383 --> 00:03:27,724
+面试手撕：
+Interview coding:
+
+47
+00:03:27,744 --> 00:03:34,031
+展平、argsort、按段算、乘门控、index_add_。
+flatten, argsort, compute per segment, apply gates, index_add_.
+
+48
+00:03:34,783 --> 00:03:41,028
+64 个 token、128 个槽位，平均每个专家 16 个；
+64 tokens, 128 slots: 16 per expert on average;
+
+49
+00:03:41,048 --> 00:03:44,183
+专家 2 却拿了 42 个。
+yet expert 2 grabs 42.
+
+50
+00:03:45,217 --> 00:03:47,899
+原因一：token 共有一个方向 μ，
+Cause one: tokens share a common direction μ,
+
+51
+00:03:47,919 --> 00:03:51,063
+每个 logit 里都含 μ·eᵢ。
+so every logit contains μ·eᵢ.
+
+52
+00:03:51,083 --> 00:03:56,621
+μ·eᵢ 对谁都一样：专家 2 最大、专家 3 第二，
+μ·eᵢ is the same for every token: expert 2 is largest, expert 3 second,
+
+53
+00:03:56,641 --> 00:03:59,208
+正是最忙的两个。
+exactly the two busiest experts.
+
+54
+00:03:59,750 --> 00:04:05,121
+把 μ 减掉再路由，负载就变成 11 到 21。
+Subtract μ before routing, and loads become 11 to 21.
+
+55
+00:04:05,383 --> 00:04:10,713
+原因二：多分到 token → 训得更好 → 更常被选，
+Cause two: more tokens → better trained → picked more often,
+
+56
+00:04:10,733 --> 00:04:12,738
+富者愈富。
+the rich get richer.
+
+57
+00:04:12,983 --> 00:04:18,475
+代价：buffer 预先定好，容量 = CF × T·K / N，
+The cost: buffers are preallocated, capacity = CF × T·K / N,
+
+58
+00:04:18,495 --> 00:04:21,163
+CF = 1 时是 16。
+which is 16 when CF = 1.
+
+59
+00:04:21,183 --> 00:04:26,410
+超出的 34 个槽位被丢掉，占 26.6%，
+The 34 overflow slots are dropped, 26.6% of all,
+
+60
+00:04:26,430 --> 00:04:29,524
+只靠残差进下一层。
+reaching the next layer only through the residual.
+
+61
+00:04:30,083 --> 00:04:36,779
+调大 CF：2.0 还丢 7.8%，要 2.625 才一个不丢。
+Raise CF: 2.0 still drops 7.8%; only 2.625 drops nothing.
+
+62
+00:04:37,317 --> 00:04:43,017
+可那时 8 个 buffer 共 336 格，只用 128 格，
+But then the 8 buffers hold 336 slots and only 128 are used,
+
+63
+00:04:43,037 --> 00:04:45,230
+空槽白算。
+so the empty slots are wasted compute.
+
+64
+00:04:45,250 --> 00:04:51,021
+面试：CF 大了浪费 buffer 和通信，小了丢 token。
+Interview: large CF wastes buffer and communication; small CF drops tokens.
+
+65
+00:04:51,783 --> 00:04:56,895
+fᵢ = 槽位数 × N/(K·T)，均衡时都是 1；
+fᵢ = slot count × N/(K·T), equal to 1 when balanced;
+
+66
+00:04:56,915 --> 00:05:00,504
+但它是计数，没有梯度。
+but it's a count, so it has no gradient.
+
+67
+00:05:01,750 --> 00:05:07,663
+Pᵢ 是平均 softmax 概率，可导：专家 2 是 0.312。
+Pᵢ is the mean softmax probability, differentiable: 0.312 for expert 2.
+
+68
+00:05:07,683 --> 00:05:14,697
+L = Σ fᵢ·Pᵢ：fᵢ 当常数权重，梯度只走 Pᵢ。
+L = Σ fᵢ·Pᵢ: fᵢ acts as a constant weight; gradients flow only through Pᵢ.
+
+69
+00:05:14,717 --> 00:05:20,145
+专家 2 这一项 2.625 × 0.312 = 0.819，
+Expert 2's term: 2.625 × 0.312 = 0.819;
+
+70
+00:05:20,165 --> 00:05:22,897
+8 项合计约 1.43。
+the 8 terms sum to about 1.43.
+
+71
+00:05:22,917 --> 00:05:29,065
+完全均衡是 1，挤进 2 个专家是 4 = N/K，
+Perfect balance gives 1; crowding into 2 experts gives 4 = N/K;
+
+72
+00:05:29,085 --> 00:05:32,545
+去掉 μ 那批是 1.03。
+the batch with μ removed gives 1.03.
+
+73
+00:05:33,583 --> 00:05:36,854
+对 logit 求导，看梯度往哪推：
+Differentiate w.r.t. the logits to see where the gradient pushes:
+
+74
+00:05:36,874 --> 00:05:44,970
+∂L/∂zᵢ = sᵢ(fᵢ − Σⱼ fⱼsⱼ)/T。
+∂L/∂zᵢ = sᵢ(fᵢ − Σⱼ fⱼsⱼ)/T.
+
+75
+00:05:45,317 --> 00:05:49,754
+括号 = 专家负载 − 这个 token 眼里的平均负载，
+The bracket = expert load − the average load as seen by this token;
+
+76
+00:05:49,774 --> 00:05:52,431
+猫是 1.777。
+for "cat" it's 1.777.
+
+77
+00:05:52,983 --> 00:05:58,184
+专家 2 的 2.625 大于 1.777，梯度为正、被压低；
+Expert 2's 2.625 exceeds 1.777: positive gradient, pushed down;
+
+78
+00:05:58,204 --> 00:06:00,791
+其余 7 个被抬高。
+the other 7 are pushed up.
+
+79
+00:06:02,250 --> 00:06:07,331
+Σfᵢ² 没有梯度；只压 ΣPᵢ²，
+Σfᵢ² has no gradient; penalizing only ΣPᵢ²,
+
+80
+00:06:07,351 --> 00:06:10,708
+argmax 仍可能扎堆。
+the argmax can still pile up.
+
+81
+00:06:11,450 --> 00:06:16,987
+z-loss 另管数值稳定：惩罚 logsumexp 的平方。
+z-loss handles numerical stability separately: it penalizes logsumexp squared.
+
+82
+00:06:17,550 --> 00:06:23,839
+面试：fᵢ 不可导给方向，Pᵢ 可导传梯度。
+Interview: non-differentiable fᵢ gives direction; differentiable Pᵢ carries gradient.
+
+83
+00:06:24,583 --> 00:06:31,463
+16 个专家选 2 个，只有 C(16,2) = 120 种组合。
+Choosing 2 of 16 experts gives only C(16,2) = 120 combinations.
+
+84
+00:06:31,483 --> 00:06:36,485
+切成 4 份：64 选 8，参数算力不变，
+Split each into 4: choose 8 of 64, same params and compute,
+
+85
+00:06:36,505 --> 00:06:39,793
+组合数变成约 44 亿。
+but about 4.4 billion combinations.
+
+86
+00:06:40,150 --> 00:06:44,100
+再加 2 个共享专家、路由改选 6 个：
+Add 2 shared experts and route to 6:
+
+87
+00:06:44,120 --> 00:06:49,143
+16B 模型每个 token 只用 2.8B。
+a 16B model uses only 2.8B per token.
+
+88
+00:06:49,483 --> 00:06:54,825
+误解：专家按话题分工。路由统计里看不出话题，
+Myth: experts specialize by topic. Routing stats show no topic split;
+
+89
+00:06:54,845 --> 00:06:57,981
+更多跟着词和句法。
+routing follows tokens and syntax more.
+
+90
+00:06:58,317 --> 00:07:04,689
+面试：细粒度让组合更灵活，共享专家吸收通用知识。
+Interview: fine-grained experts combine flexibly; shared ones hold common knowledge.
+
+91
+00:07:05,450 --> 00:07:12,142
+aux 的两难：α = 0.01 管不住，α = 3 均衡了，
+The aux dilemma: α = 0.01 can't control it; α = 3 balances load,
+
+92
+00:07:12,162 --> 00:07:15,288
+loss 却涨 22%。
+but loss rises 22%.
+
+93
+00:07:16,050 --> 00:07:20,819
+误解：aux loss 提升效果。它只管负载，
+Myth: aux loss improves quality. It only manages load,
+
+94
+00:07:20,839 --> 00:07:23,948
+还和任务梯度抢路由器。
+and competes with the task gradient for the router.
+
+95
+00:07:24,183 --> 00:07:28,718
+V3 给每个专家一个 bias：选谁看 s + b，
+V3 gives each expert a bias: selection uses s + b,
+
+96
+00:07:28,738 --> 00:07:30,997
+权重仍用 s。
+while the weights still use s.
+
+97
+00:07:31,017 --> 00:07:36,709
+b 不进 loss、不求梯度：每步结束，过载减 γ，
+b is outside the loss, no gradient: after each step, overloaded experts subtract γ,
+
+98
+00:07:36,729 --> 00:07:38,863
+欠载加 γ。
+underloaded ones add γ.
+
+99
+00:07:38,883 --> 00:07:44,231
+回到这 64 个 token，第 1 轮：过载的 b 减 0.01，
+Back to these 64 tokens, round 1: overloaded b's drop by 0.01,
+
+100
+00:07:44,251 --> 00:07:47,108
+欠载的加 0.01。
+underloaded ones rise by 0.01.
+
+101
+00:07:47,650 --> 00:07:54,163
+新的 bias 下，专家 2 少收一个：42 → 41。
+With the new bias, expert 2 takes one fewer: 42 → 41.
+
+102
+00:07:54,183 --> 00:07:58,126
+迭代 30 轮，负载收在 14 到 17；
+After 30 rounds, loads settle at 14 to 17;
+
+103
+00:07:58,146 --> 00:08:01,591
+专家 2 的 b 到了 −0.22。
+expert 2's b reaches −0.22.
+
+104
+00:08:03,750 --> 00:08:09,558
+看「小」：专家 3 加上 b 后掉出前二，专家 1 入选。
+Look at "small": with b added, expert 3 drops out of the top 2 and expert 1 gets in.
+
+105
+00:08:10,517 --> 00:08:18,006
+权重仍只用原始 s：0.491 / 0.509，b 不进去。
+Weights still use only the raw s: 0.491 / 0.509; b stays out.
+
+106
+00:08:19,250 --> 00:08:25,002
+玩具实验：bias 把最忙压到 1.09 倍，loss 不变；
+Toy experiment: bias brings the busiest down to 1.09×, with unchanged loss;
+
+107
+00:08:25,022 --> 00:08:28,890
+V3 用 γ = 0.001。
+V3 uses γ = 0.001.
+
+108
+00:08:29,450 --> 00:08:35,238
+面试：bias 只改选谁，不进权重、不产生梯度。
+Interview: bias only changes selection; it's not in the weights and has no gradient.
+
+109
+00:08:35,983 --> 00:08:39,006
+专家并行：专家分到各张卡，
+Expert parallelism: experts are spread across GPUs;
+
+110
+00:08:39,026 --> 00:08:42,952
+dispatch 用 all-to-all 发出隐藏向量。
+dispatch sends hidden vectors via all-to-all.
+
+111
+00:08:43,983 --> 00:08:46,769
+发的是激活，不是权重：
+What's sent is activations, not weights:
+
+112
+00:08:46,789 --> 00:08:50,610
+每个 token 每层 114,688 字节。
+114,688 bytes per token per layer.
+
+113
+00:08:51,350 --> 00:08:55,910
+算完再一次 all-to-all（combine）发回，
+After computing, another all-to-all (combine) sends them back,
+
+114
+00:08:55,930 --> 00:08:58,430
+乘门控相加。
+where they're gated and summed.
+
+115
+00:08:58,450 --> 00:09:05,108
+一步要等最忙的卡：42 比 16，慢到 2.6 倍。
+Each step waits for the busiest GPU: 42 vs 16, 2.6× slower.
+
+116
+00:09:05,650 --> 00:09:12,308
+bias 均衡后最忙的卡只收 17 个：只慢 1.06 倍。
+After bias balancing, the busiest GPU gets only 17: just 1.06× slower.
+
+117
+00:09:12,550 --> 00:09:16,000
+V3 还限制每个 token 最多去 4 个节点，
+V3 also limits each token to at most 4 nodes,
+
+118
+00:09:16,020 --> 00:09:19,017
+少走慢的跨节点链路。
+reducing traffic over slow inter-node links.
+
+119
+00:09:20,450 --> 00:09:26,326
+误解：MoE 省显存。FP8 的 671B 要 671 GB，
+Myth: MoE saves memory. 671B in FP8 needs 671 GB,
+
+120
+00:09:26,346 --> 00:09:29,996
+8 张 80 GB 都装不下。
+which doesn't even fit on 8 × 80 GB GPUs.
+
+121
+00:09:31,050 --> 00:09:33,850
+面试：前向两次 all-to-all，
+Interview: the forward pass has two all-to-alls;
+
+122
+00:09:33,870 --> 00:09:37,796
+负载均衡就是计算和通信的均衡。
+load balancing means balancing both compute and communication.
+
+123
+00:09:38,350 --> 00:09:40,197
+记住这几点
+Key takeaways
+
+124
+00:09:40,217 --> 00:09:47,963
+总参数定显存，激活参数定算力：V3 是 671B / 37.6B
+Total params set memory, activated params set compute: V3 is 671B / 37.6B
+
+125
+00:09:47,983 --> 00:09:48,980
+路由：
+Routing:
+
+126
+00:09:49,000 --> 00:09:51,252
+点积打分 → softmax 或
+dot-product scores → softmax or
+
+127
+00:09:51,272 --> 00:09:55,263
+sigmoid → Top-K → 归一化
+sigmoid → Top-K → renormalize
+
+128
+00:09:55,283 --> 00:10:01,763
+实现：展平、argsort、按段算、乘门控、index_add_
+Implementation: flatten, argsort, per-segment compute, gate, index_add_
+
+129
+00:10:01,783 --> 00:10:07,330
+不均衡：最忙的卡拖慢一步，超出容量就丢 token
+Imbalance: the busiest GPU slows the step; overflow beyond capacity drops tokens
+
+130
+00:10:07,350 --> 00:10:13,963
+aux loss：fᵢ 给方向、Pᵢ 传梯度，α 大了伤效果
+Aux loss: fᵢ gives direction, Pᵢ carries gradient; a large α hurts quality
+
+131
+00:10:13,983 --> 00:10:18,977
+V3 的 bias 只改选谁，不进权重、不产生梯度
+V3's bias only changes selection; no effect on weights, no gradients
+

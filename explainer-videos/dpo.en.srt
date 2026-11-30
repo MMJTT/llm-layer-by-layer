@@ -1,0 +1,580 @@
+1
+00:00:00,050 --> 00:00:03,335
+DPO: from the RLHF objective to a one-line loss
+
+2
+00:00:03,355 --> 00:00:09,115
+Closed-form solution, Z(x) cancellation, gradient weights, β, practical pitfalls,
+
+3
+00:00:09,135 --> 00:00:11,329
+worked out step by step
+
+4
+00:00:12,183 --> 00:00:14,197
+RLHF has three stages:
+
+5
+00:00:14,217 --> 00:00:19,897
+SFT, reward model training, then RL with PPO
+
+6
+00:00:19,917 --> 00:00:22,565
+Stage 2: from human-labeled preference pairs,
+
+7
+00:00:22,585 --> 00:00:26,443
+train a reward model that scores responses
+
+8
+00:00:27,283 --> 00:00:29,187
+Stage 3, PPO:
+
+9
+00:00:29,207 --> 00:00:36,892
+the policy generates, the RM scores, advantages are estimated, update, repeat
+
+10
+00:00:38,550 --> 00:00:44,245
+PPO keeps four models in GPU memory at once: two trained,
+
+11
+00:00:44,265 --> 00:00:46,249
+two frozen
+
+12
+00:00:46,983 --> 00:00:51,491
+It's costly in four ways: memory, token-by-token sampling, finicky hyperparameters,
+
+13
+00:00:51,511 --> 00:00:54,463
+and the reward model gets hacked
+
+14
+00:00:54,483 --> 00:01:01,005
+DPO's goal: same objective, no reward model, no sampling,
+
+15
+00:01:01,025 --> 00:01:03,226
+train the policy directly
+
+16
+00:01:04,483 --> 00:01:11,987
+Interview: DPO and RLHF optimize the same objective, solved differently
+
+17
+00:01:12,750 --> 00:01:18,899
+RLHF objective: maximize expected reward, minus β times KL,
+
+18
+00:01:18,919 --> 00:01:21,867
+so it stays close to the reference model
+
+19
+00:01:22,117 --> 00:01:25,341
+Look at a single prompt and drop x:
+
+20
+00:01:25,361 --> 00:01:30,903
+both expectation and KL sum over y, so merge them into one Σ
+
+21
+00:01:31,450 --> 00:01:38,697
+Pull −β outside: the bracket becomes "log ratio − r/β"
+
+22
+00:01:38,717 --> 00:01:43,653
+Write r/β as log exp(r/β) and merge into one log.
+
+23
+00:01:43,673 --> 00:01:46,954
+Note: the denominator doesn't sum to 1
+
+24
+00:01:49,117 --> 00:01:55,527
+Divide by its total Z to normalize into a true distribution, called π*
+
+25
+00:01:55,883 --> 00:01:59,581
+Replace the denominator with Z·π* and split the log:
+
+26
+00:01:59,601 --> 00:02:05,754
+we get −β KL(π‖π*) plus the constant β log Z
+
+27
+00:02:06,317 --> 00:02:12,944
+Z doesn't depend on π; KL ≥ 0, and is 0 only when π = π*:
+
+28
+00:02:12,964 --> 00:02:16,109
+so π* is the optimal solution
+
+29
+00:02:16,950 --> 00:02:22,596
+This is exactly a Boltzmann distribution: energy −r, temperature β,
+
+30
+00:02:22,616 --> 00:02:25,318
+with the reference model as the prior
+
+31
+00:02:26,450 --> 00:02:27,757
+Put another way:
+
+32
+00:02:27,777 --> 00:02:33,926
+π* is the softmax of the reference logits plus r/β
+
+33
+00:02:35,183 --> 00:02:42,048
+4 candidate responses, β = 1: each has a reward and a reference probability
+
+34
+00:02:42,583 --> 00:02:47,908
+Multiply each by exp(r/β): reward +1 scales up 2.718×,
+
+35
+00:02:47,928 --> 00:02:51,334
+reward −1 shrinks to 0.368×
+
+36
+00:02:51,983 --> 00:02:56,867
+The products sum to Z = 1.582; dividing each by Z gives π*,
+
+37
+00:02:56,887 --> 00:02:59,389
+which sums to exactly 1
+
+38
+00:03:00,550 --> 00:03:06,084
+B rises from 0.30 to 0.52, D drops from 0.10 to 0.02,
+
+39
+00:03:06,104 --> 00:03:08,237
+but doesn't hit zero
+
+40
+00:03:09,783 --> 00:03:15,755
+Check the objective: staying at the reference 0.30, all-in on B −0.20,
+
+41
+00:03:15,775 --> 00:03:18,861
+π* is highest at 0.46
+
+42
+00:03:21,217 --> 00:03:26,063
+Conversely, take the log of both sides of the closed form and isolate r
+
+43
+00:03:26,083 --> 00:03:30,570
+Rearrange and multiply by β: reward = β × log ratio,
+
+44
+00:03:30,590 --> 00:03:33,281
+plus β log Z
+
+45
+00:03:33,517 --> 00:03:38,969
+Plug B back in (β = 1): 0.54 + 0.46,
+
+46
+00:03:38,989 --> 00:03:41,799
+exactly B's reward of 1
+
+47
+00:03:42,950 --> 00:03:48,720
+Z(x) sums over all responses: with 4 responses that's instant
+
+48
+00:03:49,183 --> 00:03:53,963
+Real responses are token sequences, about 10^76 of them:
+
+49
+00:03:53,983 --> 00:03:56,625
+Z is simply intractable
+
+50
+00:03:57,983 --> 00:04:03,257
+Bradley–Terry preference model: the higher-reward response is more likely to win
+
+51
+00:04:03,983 --> 00:04:09,517
+Divide top and bottom by the winner's exp(r) to get σ(reward gap):
+
+52
+00:04:09,537 --> 00:04:11,363
+only the difference matters
+
+53
+00:04:11,383 --> 00:04:17,347
+E.g. rewards 1 vs 0 give a win rate of 0.73; add 5 to both, 6 vs 5,
+
+54
+00:04:17,367 --> 00:04:19,769
+still 0.73
+
+55
+00:04:21,117 --> 00:04:27,731
+Substitute the inverted reward: one line per response, then subtract
+
+56
+00:04:28,883 --> 00:04:32,342
+Same prompt, so both lines have the identical β log Z(x),
+
+57
+00:04:32,362 --> 00:04:34,841
+and it cancels out
+
+58
+00:04:36,250 --> 00:04:41,451
+Check: the B vs. A log-ratio gap = 1.00, exactly the reward gap,
+
+59
+00:04:41,471 --> 00:04:43,803
+without using Z at all
+
+60
+00:04:44,450 --> 00:04:50,289
+Replace π* with the policy being trained, do maximum likelihood, take −log:
+
+61
+00:04:50,309 --> 00:04:53,044
+that's the DPO loss
+
+62
+00:04:53,983 --> 00:05:01,448
+Interview one-liner: write reward as policy log ratios, plug into BT, Z cancels
+
+63
+00:05:02,183 --> 00:05:03,480
+In code:
+
+64
+00:05:03,500 --> 00:05:09,987
+the bracket is pi_logratios minus ref_logratios
+
+65
+00:05:10,350 --> 00:05:14,490
+Grouped by response: it's the gap between two implicit rewards,
+
+66
+00:05:14,510 --> 00:05:18,346
+i.e. β times the change in log-probability
+
+67
+00:05:20,083 --> 00:05:25,259
+log π(y|x): sum the log-probs of every response token,
+
+68
+00:05:25,279 --> 00:05:28,023
+masking out the prompt
+
+69
+00:05:29,983 --> 00:05:34,538
+It's a sum, not a mean: longer responses get lower log-probs,
+
+70
+00:05:34,558 --> 00:05:37,141
+which introduces length bias
+
+71
+00:05:37,383 --> 00:05:40,556
+Concatenate chosen and rejected into one batch for the forward pass;
+
+72
+00:05:40,576 --> 00:05:45,732
+the reference is frozen and can be precomputed offline
+
+73
+00:05:48,583 --> 00:05:53,022
+At the start, policy = reference: the bracket is 0,
+
+74
+00:05:53,042 --> 00:05:57,529
+loss = log 2 = 0.693
+
+75
+00:05:57,883 --> 00:06:01,032
+The code uses F.logsigmoid:
+
+76
+00:06:01,052 --> 00:06:05,513
+log(sigmoid(−120)) underflows to −inf
+
+77
+00:06:06,950 --> 00:06:09,977
+Misconception: DPO has no reward model.
+
+78
+00:06:09,997 --> 00:06:14,081
+In fact the reward is the policy-to-reference log ratio
+
+79
+00:06:15,317 --> 00:06:20,300
+Example: what is 3+4? chosen answers 7, rejected answers 8,
+
+80
+00:06:20,320 --> 00:06:22,830
+β = 0.15
+
+81
+00:06:22,850 --> 00:06:25,834
+The two responses differ only in the answer token:
+
+82
+00:06:25,854 --> 00:06:30,180
+the reference gives −0.51 and −1.39
+
+83
+00:06:31,217 --> 00:06:38,106
+Summed: −0.71 and −1.59; the 0.88 gap comes entirely from that token
+
+84
+00:06:38,850 --> 00:06:45,090
+After some training, the policy gives −0.26 and −11.09
+
+85
+00:06:45,650 --> 00:06:48,954
+Implicit reward = 0.15 × (policy − reference):
+
+86
+00:06:48,974 --> 00:06:53,216
++0.0675 and −1.4250
+
+87
+00:06:53,550 --> 00:07:01,058
+margin = 1.4925, loss = 0.203, down from 0.693 at the start
+
+88
+00:07:01,917 --> 00:07:06,165
+Differentiate: the derivative of −log σ(m) w.r.t. m is −σ(−m),
+
+89
+00:07:06,185 --> 00:07:09,665
+and the chain rule brings out β
+
+90
+00:07:10,917 --> 00:07:14,543
+Direction: push chosen up, push rejected down;
+
+91
+00:07:14,563 --> 00:07:17,563
+strength is σ(−margin)
+
+92
+00:07:18,983 --> 00:07:25,859
+This pair's weight is 0.184, 0.5 at the start, 0.816 if ranked wrong:
+
+93
+00:07:25,879 --> 00:07:28,489
+misranked pairs get pushed hardest
+
+94
+00:07:28,850 --> 00:07:35,132
+Interview: the σ(−margin) weight gives DPO built-in hard example mining
+
+95
+00:07:35,883 --> 00:07:40,386
+β plays two roles: the KL coefficient in RLHF,
+
+96
+00:07:40,406 --> 00:07:43,411
+and the sigmoid temperature in the loss
+
+97
+00:07:44,050 --> 00:07:48,666
+Same rewards: at β = 0.25 almost all mass goes to B,
+
+98
+00:07:48,686 --> 00:07:52,481
+at β = 4 it's nearly the reference distribution
+
+99
+00:07:54,317 --> 00:07:58,188
+As β → 0, only the top-reward response remains;
+
+100
+00:07:58,208 --> 00:08:02,365
+as β → ∞, it's as if nothing was trained
+
+101
+00:08:03,217 --> 00:08:09,479
+In the loss: smaller β gives a flatter curve; log ratios must spread more to saturate
+
+102
+00:08:11,417 --> 00:08:16,504
+Same h = 10: at β = 0.05 the loss is 0.474,
+
+103
+00:08:16,524 --> 00:08:22,214
+0.201 at 0.15, 0.007 at 0.5
+
+104
+00:08:23,450 --> 00:08:29,201
+Myth: β is a learning rate. β sets how far the optimum is from the reference;
+
+105
+00:08:29,221 --> 00:08:32,163
+the learning rate only sets the step size
+
+106
+00:08:32,183 --> 00:08:39,679
+Interview: large β is conservative, small β aggressive; typically 0.1–0.5
+
+107
+00:08:40,417 --> 00:08:44,483
+The SFT model gets 66% on addition;
+
+108
+00:08:44,503 --> 00:08:49,957
+in offline pairs, rejected just shifts the result by 1–2
+
+109
+00:08:50,517 --> 00:08:54,065
+But the model's real errors are mostly miscopied problems:
+
+110
+00:08:54,085 --> 00:08:59,519
+in 18 of 34 wrong answers, the left side of the equals sign is already wrong
+
+111
+00:08:59,750 --> 00:09:04,998
+Offline DPO only goes from 66% to 68%;
+
+112
+00:09:05,018 --> 00:09:10,618
+using the model's own errors as rejected reaches 84%
+
+113
+00:09:12,050 --> 00:09:18,422
+A larger learning rate collapses it: offline at 1e-5 drops to 52%,
+
+114
+00:09:18,442 --> 00:09:26,130
+on-policy: 33% at 3e-6, just 2% at 1e-5
+
+115
+00:09:26,150 --> 00:09:31,918
+Adding an SFT term on chosen keeps 79% at 1e-5;
+
+116
+00:09:31,938 --> 00:09:36,504
+plain continued SFT reaches 88%
+
+117
+00:09:36,850 --> 00:09:40,637
+Addition has ground-truth answers, so SFT is most direct;
+
+118
+00:09:40,657 --> 00:09:45,565
+DPO shines on tasks with only better-or-worse judgments
+
+119
+00:09:45,817 --> 00:09:53,521
+Collapsed model: asked 3+4, says 4+4=7; asked 0+1, says 1+1=2
+
+120
+00:09:54,783 --> 00:09:59,527
+Why: the loss only sees the gap, so both log-probs can fall,
+
+121
+00:09:59,547 --> 00:10:02,843
+as long as rejected falls further
+
+122
+00:10:04,983 --> 00:10:09,488
+Both sides have a gap of about 10 and a loss of about 0.20,
+
+123
+00:10:09,508 --> 00:10:12,655
+but on the right, chosen has been crushed
+
+124
+00:10:12,917 --> 00:10:14,117
+Monitor:
+
+125
+00:10:14,137 --> 00:10:17,213
+chosen's log-prob, keep rejected
+
+126
+00:10:17,233 --> 00:10:22,139
+from dropping without bound, evaluate regularly, save many checkpoints
+
+127
+00:10:23,283 --> 00:10:24,255
+Fixes:
+
+128
+00:10:24,275 --> 00:10:29,591
+a small learning rate (official: 4e-8), add
+
+129
+00:10:29,611 --> 00:10:33,649
+an SFT term, and build pairs from the model's own outputs
+
+130
+00:10:33,883 --> 00:10:37,617
+Misconception: lower loss means better outputs.
+
+131
+00:10:37,637 --> 00:10:42,497
+A high learning rate drops the loss faster, yet accuracy collapses
+
+132
+00:10:42,517 --> 00:10:48,325
+Interview: DPO drops the RM and sampling but is limited by its data distribution,
+
+133
+00:10:48,345 --> 00:10:50,880
+and can easily crush chosen
+
+134
+00:10:51,583 --> 00:10:53,430
+Key takeaways
+
+135
+00:10:53,450 --> 00:10:56,023
+Optimum of the KL-constrained objective:
+
+136
+00:10:56,043 --> 00:11:01,363
+π* = π_ref × exp(r/β) / Z
+
+137
+00:11:01,383 --> 00:11:06,360
+Inverting: r = β log(π*/π_ref) + β log Z,
+
+138
+00:11:06,380 --> 00:11:08,897
+where Z(x) depends only on the prompt
+
+139
+00:11:08,917 --> 00:11:11,009
+Bradley–Terry only sees reward gaps,
+
+140
+00:11:11,029 --> 00:11:14,297
+so the two β log Z(x) terms cancel
+
+141
+00:11:14,317 --> 00:11:19,177
+Gradient weight σ(−margin): misranked pairs get pushed hard,
+
+142
+00:11:19,197 --> 00:11:21,297
+correctly ranked ones lightly
+
+143
+00:11:21,317 --> 00:11:28,430
+β is the KL coefficient, not a learning rate: larger β stays closer to the reference
+
+144
+00:11:28,450 --> 00:11:32,318
+Keep preference pairs on-policy, use a small learning rate,
+
+145
+00:11:32,338 --> 00:11:35,390
+and judge by generations, not loss
+

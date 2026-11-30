@@ -1,0 +1,1132 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "归一化、Pre-Norm 与初始化｜BN / LN / RMSNorm 沿哪个轴 · 梯度走哪条路 · 残差流为什么要缩放",
+   "chunks": [
+    {
+     "zh": "归一化、Pre-Norm 与初始化",
+     "say": "归一化、Pre Norm 与初始化，",
+     "en": "Normalization, Pre-Norm & initialization"
+    },
+    {
+     "zh": "BN / LN / RMSNorm 沿哪个轴 · 梯度走哪条路",
+     "say": "BN、LN、RMSNorm 沿哪个轴，梯度走哪条路，",
+     "en": "BN / LN / RMSNorm: which axis · which path gradients take"
+    },
+    {
+     "zh": "残差流为什么要缩放",
+     "say": "还有残差流为什么要缩放。",
+     "en": "Why the residual stream needs scaling"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一层线性层：每一维是 n_in 项 W·x 之和，方差直接相加。",
+   "chunks": [
+    {
+     "zh": "一层线性层：每一维是 n_in 项 W·x 之和，",
+     "say": "一层线性层：每一维是 n in 项 W 乘 x 之和，",
+     "en": "One linear layer: each dim is a sum of n_in terms W·x,"
+    },
+    {
+     "zh": "方差直接相加。",
+     "say": "方差直接相加。",
+     "en": "so the variances simply add."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "宽 256 实测：σ = 0.02 剩 0.10，σ = 1/16 恰好 1，σ = 0.1 变 2.55。",
+   "chunks": [
+    {
+     "zh": "宽 256 实测：σ = 0.02 剩 0.10，",
+     "say": "宽 256 实测：西格玛等于零点零二，只剩零点一，",
+     "en": "Measured at width 256: σ = 0.02 leaves 0.10,"
+    },
+    {
+     "zh": "σ = 1/16 恰好 1，σ = 0.1 变 2.55。",
+     "say": "西格玛等于十六分之一，恰好是 1；西格玛等于零点一，变成二点五五。",
+     "en": "σ = 1/16 gives exactly 1, σ = 0.1 gives 2.55."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ReLU 再砍掉一半：每层乘 n_in·σ²/2，50 层就连乘 50 次。",
+   "chunks": [
+    {
+     "zh": "ReLU 再砍掉一半：每层乘 n_in·σ²/2，",
+     "say": "ReLU 再砍掉一半：每层乘 n in 乘西格玛的平方除以 2，",
+     "en": "ReLU cuts it in half again: each layer multiplies by n_in·σ²/2;"
+    },
+    {
+     "zh": "50 层就连乘 50 次。",
+     "say": "50 层就连乘 50 次。",
+     "en": "50 layers means 50 such factors multiplied."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "σ = 1/16 每层 ×0.5，第 50 层 RMS 只剩 1.4e−8；σ = 0.12 每层 ×1.84，爆炸到 2.1e6。",
+   "chunks": [
+    {
+     "zh": "σ = 1/16 每层 ×0.5，",
+     "say": "西格玛等于十六分之一时，每层乘零点五，",
+     "en": "With σ = 1/16 each layer scales by 0.5;"
+    },
+    {
+     "zh": "第 50 层 RMS 只剩 1.4e−8；",
+     "say": "第 50 层 RMS 只剩一点四乘十的负八次方；",
+     "en": "by layer 50 the RMS is only 1.4e−8;"
+    },
+    {
+     "zh": "σ = 0.12 每层 ×1.84，爆炸到 2.1e6。",
+     "say": "西格玛等于零点一二时，每层乘一点八四，爆炸到二点一乘十的六次方。",
+     "en": "with σ = 0.12 it's ×1.84 per layer, exploding to 2.1e6."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Kaiming 取 σ = √(2/n_in)：每层恰好 ×1，50 层后还是 0.47。",
+   "chunks": [
+    {
+     "zh": "Kaiming 取 σ = √(2/n_in)：每层恰好 ×1，",
+     "say": "Kaiming 取西格玛等于根号下 n in 分之 2：每层恰好乘 1，",
+     "en": "Kaiming sets σ = √(2/n_in): exactly ×1 per layer,"
+    },
+    {
+     "zh": "50 层后还是 0.47。",
+     "say": "50 层后还是零点四七。",
+     "en": "still 0.47 after 50 layers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练中系数不会一直是 1。16 层 tanh 不归一化：loss 停在 1.374，等于瞎猜。",
+   "chunks": [
+    {
+     "zh": "训练中系数不会一直是 1。16 层 tanh 不归一化：",
+     "say": "训练中这个系数不会一直是 1。16 层 tanh 不做归一化：",
+     "en": "During training the factor won't stay at 1. 16-layer tanh, no normalization:"
+    },
+    {
+     "zh": "loss 停在 1.374，等于瞎猜。",
+     "say": "loss 停在一点三七四，等于瞎猜。",
+     "en": "loss stalls at 1.374, no better than guessing."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每层加 BN 或 LN，把尺度拉回来：loss 降到 0.35，同一套超参就能训。",
+   "chunks": [
+    {
+     "zh": "每层加 BN 或 LN，把尺度拉回来：loss 降到 0.35，",
+     "say": "每层加上 BN 或 LN，把尺度拉回来：loss 降到零点三五，",
+     "en": "Add BN or LN to every layer to pull the scale back: loss drops to 0.35,"
+    },
+    {
+     "zh": "同一套超参就能训。",
+     "say": "同一套超参就能训。",
+     "en": "trainable with the same hyperparameters."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试先讲清这一句。",
+   "chunks": [
+    {
+     "zh": "面试先讲清这一句。",
+     "say": "面试时先把这一句讲清楚。",
+     "en": "In interviews, make this point clear first."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "[B, T, D] 摊平：2 句话 × 2 个位置 = 4 行 token，每行 D = 5 个特征。",
+   "chunks": [
+    {
+     "zh": "[B, T, D] 摊平：",
+     "say": "把 B、T、D 摊平：",
+     "en": "Flatten [B, T, D]:"
+    },
+    {
+     "zh": "2 句话 × 2 个位置 = 4 行 token，",
+     "say": "2 句话乘 2 个位置，等于 4 行 token，",
+     "en": "2 sentences × 2 positions = 4 rows of tokens,"
+    },
+    {
+     "zh": "每行 D = 5 个特征。",
+     "say": "每行 D 等于 5 个特征。",
+     "en": "each row with D = 5 features."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所有 norm 同一个公式：减 μ、除 σ，再乘 γ 加 β；只差 μ、σ 由哪些格子算。",
+   "chunks": [
+    {
+     "zh": "所有 norm 同一个公式：减 μ、除 σ，",
+     "say": "所有 norm 都是同一个公式：减缪、除西格玛，",
+     "en": "Every norm uses one formula: subtract μ, divide by σ,"
+    },
+    {
+     "zh": "再乘 γ 加 β；只差 μ、σ 由哪些格子算。",
+     "say": "再乘伽马加贝塔；区别只在缪和西格玛由哪些格子算出来。",
+     "en": "then scale by γ and add β; they differ only in which cells give μ and σ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "BatchNorm 沿列：d₁ 这一列是 2、1、4、5，均值 μ = 3。",
+   "chunks": [
+    {
+     "zh": "BatchNorm 沿列：d₁ 这一列是 2、1、4、5，",
+     "say": "BatchNorm 沿列算：d 1 这一列是 2、1、4、5，",
+     "en": "BatchNorm goes down columns: column d₁ is 2, 1, 4, 5,"
+    },
+    {
+     "zh": "均值 μ = 3。",
+     "say": "均值缪等于 3。",
+     "en": "with mean μ = 3."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "方差 2.5，σ = 1.58；这一列变成 −0.63、−1.26、0.63、1.26。",
+   "chunks": [
+    {
+     "zh": "方差 2.5，σ = 1.58；",
+     "say": "方差二点五，西格玛等于一点五八；",
+     "en": "Variance 2.5, σ = 1.58;"
+    },
+    {
+     "zh": "这一列变成 −0.63、−1.26、0.63、1.26。",
+     "say": "这一列变成负零点六三、负一点二六、零点六三、一点二六。",
+     "en": "the column becomes −0.63, −1.26, 0.63, 1.26."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "注意这 4 个数来自两句话：句 1 的 token 是和句 2 一起归一化的。",
+   "chunks": [
+    {
+     "zh": "注意这 4 个数来自两句话：",
+     "say": "注意这 4 个数来自两句话：",
+     "en": "Note these 4 numbers come from two sentences:"
+    },
+    {
+     "zh": "句 1 的 token 是和句 2 一起归一化的。",
+     "say": "句 1 的 token 是和句 2 一起归一化的。",
+     "en": "sentence 1's tokens are normalized together with sentence 2's."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "LayerNorm 沿行：句 1 位 2 这一行是 1 到 5，μ = 3，σ² = 2。",
+   "chunks": [
+    {
+     "zh": "LayerNorm 沿行：句 1 位 2 这一行是 1 到 5，",
+     "say": "LayerNorm 沿行算：句 1 位置 2 这一行是 1 到 5，",
+     "en": "LayerNorm goes along rows: sentence 1, position 2 is 1 to 5,"
+    },
+    {
+     "zh": "μ = 3，σ² = 2。",
+     "say": "缪等于 3，西格玛的平方等于 2。",
+     "en": "μ = 3, σ² = 2."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一行变成 −1.41、−0.71、0、0.71、1.41：均值 0、方差 1，只用它自己。",
+   "chunks": [
+    {
+     "zh": "这一行变成 −1.41、−0.71、0、0.71、1.41：",
+     "say": "这一行变成负一点四一、负零点七一、0、零点七一、一点四一：",
+     "en": "The row becomes −1.41, −0.71, 0, 0.71, 1.41:"
+    },
+    {
+     "zh": "均值 0、方差 1，只用它自己。",
+     "say": "均值 0、方差 1，只用到它自己。",
+     "en": "mean 0, variance 1, using only itself."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "BN 每个特征一组统计量，共 D 组；LN 每个 token 一组，共 B·T 组。",
+   "chunks": [
+    {
+     "zh": "BN 每个特征一组统计量，共 D 组；",
+     "say": "BN 每个特征一组统计量，一共 D 组；",
+     "en": "BN keeps one set of stats per feature, D sets in total;"
+    },
+    {
+     "zh": "LN 每个 token 一组，共 B·T 组。",
+     "say": "LN 每个 token 一组，一共 B 乘 T 组。",
+     "en": "LN keeps one per token, B·T sets in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试先说清统计轴。",
+   "chunks": [
+    {
+     "zh": "面试先说清统计轴。",
+     "say": "面试时先说清统计轴。",
+     "en": "In interviews, name the statistics axis first."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "BN 训练时用当前 batch 的 μ、σ，推理时换成滑动平均：两套行为。",
+   "chunks": [
+    {
+     "zh": "BN 训练时用当前 batch 的 μ、σ，",
+     "say": "BN 训练时用当前 batch 的缪和西格玛，",
+     "en": "BN uses the current batch's μ and σ during training,"
+    },
+    {
+     "zh": "推理时换成滑动平均：两套行为。",
+     "say": "推理时换成滑动平均：这是两套行为。",
+     "en": "and running averages at inference: two different behaviors."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "问题一，变长要补 padding：假设句 2 只有 1 个 token，位 2 补 0。",
+   "chunks": [
+    {
+     "zh": "问题一，变长要补 padding：",
+     "say": "问题一，变长序列要补 padding：",
+     "en": "Problem one: variable lengths need padding:"
+    },
+    {
+     "zh": "假设句 2 只有 1 个 token，位 2 补 0。",
+     "say": "假设句 2 只有 1 个 token，位置 2 补 0。",
+     "en": "say sentence 2 has only 1 token, so position 2 is padded with 0."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "d₁ 列变成 2、1、4、0：μ 从 3 掉到 1.75，σ 从 1.58 变成 1.48。",
+   "chunks": [
+    {
+     "zh": "d₁ 列变成 2、1、4、0：μ 从 3 掉到 1.75，",
+     "say": "d 1 列变成 2、1、4、0：缪从 3 掉到一点七五，",
+     "en": "Column d₁ becomes 2, 1, 4, 0: μ drops from 3 to 1.75,"
+    },
+    {
+     "zh": "σ 从 1.58 变成 1.48。",
+     "say": "西格玛从一点五八变成一点四八。",
+     "en": "and σ goes from 1.58 to 1.48."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "句 1 位 1 自己的数没变，BN 输出却从 −0.63 跳到 0.17；LN 只看这一行，输出不变。",
+   "chunks": [
+    {
+     "zh": "句 1 位 1 自己的数没变，",
+     "say": "句 1 位置 1 自己的数没变，",
+     "en": "Sentence 1, position 1's own value is unchanged,"
+    },
+    {
+     "zh": "BN 输出却从 −0.63 跳到 0.17；LN 只看这一行，",
+     "say": "BN 输出却从负零点六三跳到零点一七；LN 只看这一行，",
+     "en": "yet its BN output jumps from −0.63 to 0.17; LN looks only at its row,"
+    },
+    {
+     "zh": "输出不变。",
+     "say": "输出不变。",
+     "en": "so its output stays the same."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "同理位 1 会随同句的位 2 变：BN 绕过因果 mask，偷看了未来。",
+   "chunks": [
+    {
+     "zh": "同理位 1 会随同句的位 2 变：BN 绕过因果 mask，",
+     "say": "同理，位置 1 会随同一句的位置 2 变化：BN 绕过了因果 mask，",
+     "en": "Likewise, position 1 shifts with position 2 of its sentence: BN bypasses the causal mask"
+    },
+    {
+     "zh": "偷看了未来。",
+     "say": "偷看了未来。",
+     "en": "and peeks at the future."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "问题二，小 batch：抖动和 √n 成反比，batch 2 比 256 抖 11.3 倍。",
+   "chunks": [
+    {
+     "zh": "问题二，小 batch：抖动和 √n 成反比，",
+     "say": "问题二，小 batch：抖动和根号 n 成反比，",
+     "en": "Problem two, small batches: noise scales as 1/√n;"
+    },
+    {
+     "zh": "batch 2 比 256 抖 11.3 倍。",
+     "say": "batch 2 比 256 抖十一点三倍。",
+     "en": "batch 2 is 11.3× noisier than 256."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "组越小 loss 越高：4 个一组 0.835，2 个一组直接 NaN；LN 0.247。",
+   "chunks": [
+    {
+     "zh": "组越小 loss 越高：4 个一组 0.835，",
+     "say": "组越小 loss 越高：4 个一组是零点八三五，",
+     "en": "Smaller groups, higher loss: groups of 4 give 0.835,"
+    },
+    {
+     "zh": "2 个一组直接 NaN；LN 0.247。",
+     "say": "2 个一组直接 NaN；LN 是零点二四七。",
+     "en": "groups of 2 go straight to NaN; LN gets 0.247."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：BN 在 LLM 里的三个问题。",
+   "chunks": [
+    {
+     "zh": "面试：BN 在 LLM 里的三个问题。",
+     "say": "面试：BN 在 LLM 里的三个问题。",
+     "en": "Interview: BN's three problems in LLMs."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "LN 减均值、除标准差、乘 γ 加 β；RMSNorm 去掉减均值和 β，只除以 RMS。",
+   "chunks": [
+    {
+     "zh": "LN 减均值、除标准差、乘 γ 加 β；",
+     "say": "LN 减均值、除标准差，再乘伽马加贝塔；",
+     "en": "LN subtracts the mean, divides by the std, scales by γ and adds β;"
+    },
+    {
+     "zh": "RMSNorm 去掉减均值和 β，只除以 RMS。",
+     "say": "RMSNorm 去掉减均值和贝塔，只除以 RMS。",
+     "en": "RMSNorm drops the mean subtraction and β, dividing only by RMS."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "还是那一行 1 到 5：mean(x²) = 55/5 = 11，RMS = √11 = 3.32。",
+   "chunks": [
+    {
+     "zh": "还是那一行 1 到 5：mean(x²) = 55/5 = 11，",
+     "say": "还是那一行 1 到 5：x 平方的均值等于 55 除以 5，等于 11，",
+     "en": "Same row 1 to 5: mean(x²) = 55/5 = 11,"
+    },
+    {
+     "zh": "RMS = √11 = 3.32。",
+     "say": "RMS 等于根号 11，等于三点三二。",
+     "en": "RMS = √11 = 3.32."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "RMSNorm 输出 0.30 到 1.51：RMS 恰好是 1，均值 0.90 没被移走。",
+   "chunks": [
+    {
+     "zh": "RMSNorm 输出 0.30 到 1.51：RMS 恰好是 1，",
+     "say": "RMSNorm 输出零点三到一点五一：RMS 恰好是 1，",
+     "en": "RMSNorm outputs 0.30 to 1.51: RMS is exactly 1,"
+    },
+    {
+     "zh": "均值 0.90 没被移走。",
+     "say": "均值零点九没被移走。",
+     "en": "and the mean 0.90 is not removed."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "恒等式 RMS² = μ² + σ²。这一行 μ/σ = 2.12，两个输出的夹角 cos 只有 0.43。",
+   "chunks": [
+    {
+     "zh": "恒等式 RMS² = μ² + σ²。",
+     "say": "恒等式：RMS 的平方等于缪的平方加西格玛的平方。",
+     "en": "Identity: RMS² = μ² + σ²."
+    },
+    {
+     "zh": "这一行 μ/σ = 2.12，",
+     "say": "这一行缪除以西格玛等于二点一二，",
+     "en": "For this row μ/σ = 2.12,"
+    },
+    {
+     "zh": "两个输出的夹角 cos 只有 0.43。",
+     "say": "两个输出夹角的 cos 只有零点四三。",
+     "en": "and the cosine between the two outputs is only 0.43."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "但真实隐藏状态均值很小：|μ|/σ 中位数 0.07 到 0.18，cos 都在 0.976 以上。",
+   "chunks": [
+    {
+     "zh": "但真实隐藏状态均值很小：",
+     "say": "但真实隐藏状态的均值很小：",
+     "en": "But real hidden states have tiny means:"
+    },
+    {
+     "zh": "|μ|/σ 中位数 0.07 到 0.18，",
+     "say": "缪的绝对值除以西格玛，中位数是零点零七到零点一八，",
+     "en": "median |μ|/σ is 0.07 to 0.18,"
+    },
+    {
+     "zh": "cos 都在 0.976 以上。",
+     "say": "cos 都在零点九七六以上。",
+     "en": "and the cosine stays above 0.976."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "只换 norm：验证 loss 0.908 对 0.912；换个种子就差 0.02，比这还大。",
+   "chunks": [
+    {
+     "zh": "只换 norm：验证 loss 0.908 对 0.912；",
+     "say": "只换 norm：验证 loss 零点九零八对比零点九一二；",
+     "en": "Swapping only the norm: val loss 0.908 vs 0.912;"
+    },
+    {
+     "zh": "换个种子就差 0.02，比这还大。",
+     "say": "换个种子就差零点零二，比这还大。",
+     "en": "changing the seed alone shifts it by 0.02, even more."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "省在哪：只算一次 mean(x²)，参数少一半；效果不掉，整网快 7% 到 64%。",
+   "chunks": [
+    {
+     "zh": "省在哪：只算一次 mean(x²)，参数少一半；",
+     "say": "省在哪里：只算一次 x 平方的均值，参数少一半；",
+     "en": "The savings: one mean(x²) pass, half the parameters;"
+    },
+    {
+     "zh": "效果不掉，整网快 7% 到 64%。",
+     "say": "效果不掉，整网快百分之七到百分之六十四。",
+     "en": "no quality loss, and the whole network runs 7% to 64% faster."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解：RMSNorm 没有参数。",
+   "chunks": [
+    {
+     "zh": "误解：RMSNorm 没有参数。",
+     "say": "误解：RMSNorm 没有参数。",
+     "en": "Misconception: RMSNorm has no parameters."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答 RMSNorm。",
+   "chunks": [
+    {
+     "zh": "面试这样答 RMSNorm。",
+     "say": "面试这样答 RMSNorm。",
+     "en": "How to answer RMSNorm in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Post-Norm：先相加再 LN。LN 压在主干上，每层都要穿过它。",
+   "chunks": [
+    {
+     "zh": "Post-Norm：先相加再 LN。LN 压在主干上，",
+     "say": "Post Norm：先相加再做 LN。LN 压在主干上，",
+     "en": "Post-Norm: add first, then LN. LN sits on the main path,"
+    },
+    {
+     "zh": "每层都要穿过它。",
+     "say": "每层都要穿过它。",
+     "en": "and every layer must pass through it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Pre-Norm：LN 只在分支入口，主干是一条只做加法的直通路。",
+   "chunks": [
+    {
+     "zh": "Pre-Norm：LN 只在分支入口，",
+     "say": "Pre Norm：LN 只在分支入口，",
+     "en": "Pre-Norm: LN only at the branch input;"
+    },
+    {
+     "zh": "主干是一条只做加法的直通路。",
+     "say": "主干是一条只做加法的直通路。",
+     "en": "the main path is a straight, addition-only highway."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Pre-Norm 展开是 x₀ 加各层 F；对 xₗ 求导，连乘展开后总有一项 I，F 再小也挡不住。",
+   "chunks": [
+    {
+     "zh": "Pre-Norm 展开是 x₀ 加各层 F；对 xₗ 求导，",
+     "say": "Pre Norm 展开是 x 0 加上各层的 F；对 x l 求导，",
+     "en": "Unrolled, Pre-Norm is x₀ plus each layer's F; differentiate w.r.t. xₗ,"
+    },
+    {
+     "zh": "连乘展开后总有一项 I，F 再小也挡不住。",
+     "say": "连乘展开后总有一项 I，F 再小也挡不住。",
+     "en": "and the expanded product always keeps an I term, however small F is."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Post-Norm 每层多乘一个 LN 的雅可比，主干上没有单独的 I，只能一层层连乘。",
+   "chunks": [
+    {
+     "zh": "Post-Norm 每层多乘一个 LN 的雅可比，",
+     "say": "Post Norm 每层多乘一个 LN 的雅可比，",
+     "en": "Post-Norm multiplies in an extra LN Jacobian per layer;"
+    },
+    {
+     "zh": "主干上没有单独的 I，只能一层层连乘。",
+     "say": "主干上没有单独的 I，只能一层层连乘。",
+     "en": "no standalone I on the main path, just layer-by-layer products."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每层除以 σ ≈ 1.14、F 再乘回来；净系数偏 5%，48 层就是 0.085 或 10.4。",
+   "chunks": [
+    {
+     "zh": "每层除以 σ ≈ 1.14、F 再乘回来；净系数偏 5%，",
+     "say": "每层除以约等于一点一四的西格玛，F 再乘回来；净系数偏差百分之五，",
+     "en": "Each layer divides by σ ≈ 1.14 and F multiplies back; a 5% net bias,"
+    },
+    {
+     "zh": "48 层就是 0.085 或 10.4。",
+     "say": "48 层就是零点零八五或者十点四。",
+     "en": "over 48 layers gives 0.085 or 10.4."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "12 层玩具网络初始化：Post-Norm 梯度越靠近输出越大，0.46 涨到 0.68；Pre-Norm 缓慢下降。",
+   "chunks": [
+    {
+     "zh": "12 层玩具网络初始化：",
+     "say": "12 层玩具网络初始化时：",
+     "en": "A 12-layer toy network at init:"
+    },
+    {
+     "zh": "Post-Norm 梯度越靠近输出越大，0.46 涨到 0.68；",
+     "say": "Post Norm 梯度越靠近输出越大，从零点四六涨到零点六八；",
+     "en": "Post-Norm gradients grow toward the output, from 0.46 to 0.68;"
+    },
+    {
+     "zh": "Pre-Norm 缓慢下降。",
+     "say": "Pre Norm 缓慢下降。",
+     "en": "Pre-Norm declines slowly."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "50 层极端情形：不加残差，第 1 层梯度下溢成 0；Pre-Norm 每层都在 0.2 到 0.3。",
+   "chunks": [
+    {
+     "zh": "50 层极端情形：不加残差，第 1 层梯度下溢成 0；",
+     "say": "50 层的极端情形：不加残差，第 1 层梯度下溢成 0；",
+     "en": "Extreme 50-layer case: without residuals, layer-1 gradients underflow to 0;"
+    },
+    {
+     "zh": "Pre-Norm 每层都在 0.2 到 0.3。",
+     "say": "Pre Norm 每层都在零点二到零点三。",
+     "en": "Pre-Norm stays at 0.2 to 0.3 in every layer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答梯度路径。",
+   "chunks": [
+    {
+     "zh": "面试这样答梯度路径。",
+     "say": "面试这样答梯度路径。",
+     "en": "How to answer gradient paths in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "12 层小 Transformer 训 100 步，三种配置 × 三个学习率；lr = 1e−3 时三个都能训。",
+   "chunks": [
+    {
+     "zh": "12 层小 Transformer 训 100 步，",
+     "say": "12 层小 Transformer 训 100 步，",
+     "en": "A small 12-layer Transformer trained for 100 steps,"
+    },
+    {
+     "zh": "三种配置 × 三个学习率；",
+     "say": "三种配置乘三个学习率；",
+     "en": "three configs × three learning rates;"
+    },
+    {
+     "zh": "lr = 1e−3 时三个都能训。",
+     "say": "学习率等于十的负三次方时，三个都能训。",
+     "en": "at lr = 1e−3 all three train."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "lr = 1e−2：无 warmup 的 Post-Norm 停在 3.20，接近只学字频的 3.41。",
+   "chunks": [
+    {
+     "zh": "lr = 1e−2：无 warmup 的 Post-Norm 停在 3.20，",
+     "say": "学习率十的负二次方：没有 warmup 的 Post Norm 停在三点二，",
+     "en": "At lr = 1e−2: Post-Norm without warmup stalls at 3.20,"
+    },
+    {
+     "zh": "接近只学字频的 3.41。",
+     "say": "接近只学到字频的三点四一。",
+     "en": "close to the unigram-only baseline of 3.41."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "加 50 步 warmup 救回到 1.40；Pre-Norm 不要 warmup，直接 0.99。",
+   "chunks": [
+    {
+     "zh": "加 50 步 warmup 救回到 1.40；",
+     "say": "加上 50 步 warmup，救回到一点四；",
+     "en": "50 warmup steps rescue it to 1.40;"
+    },
+    {
+     "zh": "Pre-Norm 不要 warmup，直接 0.99。",
+     "say": "Pre Norm 不要 warmup，直接到零点九九。",
+     "en": "Pre-Norm needs no warmup and hits 0.99 directly."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "lr = 3e−2：Post-Norm 加了 warmup 也崩到 3.42；Pre-Norm 1.24。",
+   "chunks": [
+    {
+     "zh": "lr = 3e−2：",
+     "say": "学习率三乘十的负二次方：",
+     "en": "At lr = 3e−2:"
+    },
+    {
+     "zh": "Post-Norm 加了 warmup 也崩到 3.42；",
+     "say": "Post Norm 加了 warmup 也崩到三点四二；",
+     "en": "Post-Norm collapses to 3.42 even with warmup;"
+    },
+    {
+     "zh": "Pre-Norm 1.24。",
+     "say": "Pre Norm 是一点二四。",
+     "en": "Pre-Norm gets 1.24."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解：Pre-Norm 全面更好。",
+   "chunks": [
+    {
+     "zh": "误解：Pre-Norm 全面更好。",
+     "say": "误解：Pre Norm 全面更好。",
+     "en": "Misconception: Pre-Norm is better in every way."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答 warmup。",
+   "chunks": [
+    {
+     "zh": "面试这样答 warmup。",
+     "say": "面试这样答 warmup。",
+     "en": "How to answer warmup in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Pre-Norm 主干只加不减：训好的 4 层小模型，残差流 RMS 从 0.05 涨到 1.40。",
+   "chunks": [
+    {
+     "zh": "Pre-Norm 主干只加不减：训好的 4 层小模型，",
+     "say": "Pre Norm 的主干只加不减：训好的 4 层小模型，",
+     "en": "Pre-Norm's main path only accumulates: in a trained 4-layer model,"
+    },
+    {
+     "zh": "残差流 RMS 从 0.05 涨到 1.40。",
+     "say": "残差流 RMS 从零点零五涨到一点四。",
+     "en": "residual-stream RMS grows from 0.05 to 1.40."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代价一：每层加的量差不多，分母却越来越大，改动占比从 58% 降到 26%。",
+   "chunks": [
+    {
+     "zh": "代价一：每层加的量差不多，分母却越来越大，",
+     "say": "代价一：每层加的量差不多，分母却越来越大，",
+     "en": "Cost one: each layer adds about the same, but the denominator keeps growing,"
+    },
+    {
+     "zh": "改动占比从 58% 降到 26%。",
+     "say": "改动占比从百分之五十八降到百分之二十六。",
+     "en": "so the relative update falls from 58% to 26%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代价二：x_L 的尺度随深度漂，12 层模型从 3.76 涨到 15.69，4.2 倍。",
+   "chunks": [
+    {
+     "zh": "代价二：x_L 的尺度随深度漂，",
+     "say": "代价二：x L 的尺度随深度漂移，",
+     "en": "Cost two: the scale of x_L drifts with depth;"
+    },
+    {
+     "zh": "12 层模型从 3.76 涨到 15.69，4.2 倍。",
+     "say": "12 层模型从三点七六涨到十五点六九，是四点二倍。",
+     "en": "in a 12-layer model it rises from 3.76 to 15.69, 4.2×."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "logits 也跟着放大。2、1、0 的 softmax 是 0.67、0.24、0.09；",
+   "chunks": [
+    {
+     "zh": "logits 也跟着放大。",
+     "say": "logits 也跟着放大。",
+     "en": "The logits get amplified too."
+    },
+    {
+     "zh": "2、1、0 的 softmax 是 0.67、0.24、0.09；",
+     "say": "2、1、0 的 softmax 是零点六七、零点二四、零点零九；",
+     "en": "softmax of 2, 1, 0 is 0.67, 0.24, 0.09;"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "放大 4.2 倍后变成 0.98、0.02、0.00：温度被深度偷偷改了。",
+   "chunks": [
+    {
+     "zh": "放大 4.2 倍后变成 0.98、0.02、0.00：",
+     "say": "放大四点二倍后变成零点九八、零点零二、零点零零：",
+     "en": "scaled by 4.2× it becomes 0.98, 0.02, 0.00:"
+    },
+    {
+     "zh": "温度被深度偷偷改了。",
+     "say": "温度被深度偷偷改了。",
+     "en": "depth has quietly changed the temperature."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以末尾要加 final norm：先拉回固定尺度，温度只由 γ 和 lm_head 决定。",
+   "chunks": [
+    {
+     "zh": "所以末尾要加 final norm：先拉回固定尺度，",
+     "say": "所以末尾要加 final norm：先拉回固定尺度，",
+     "en": "Hence a final norm at the end: pull back to a fixed scale first,"
+    },
+    {
+     "zh": "温度只由 γ 和 lm_head 决定。",
+     "say": "温度只由伽马和 lm head 决定。",
+     "en": "so temperature depends only on γ and lm_head."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Post-Norm 不需要：每层最后一步已经是 LN。",
+   "chunks": [
+    {
+     "zh": "Post-Norm 不需要：每层最后一步已经是 LN。",
+     "say": "Post Norm 不需要：每层最后一步已经是 LN。",
+     "en": "Post-Norm doesn't need one: each layer already ends with LN."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解：final norm 可有可无。",
+   "chunks": [
+    {
+     "zh": "误解：final norm 可有可无。",
+     "say": "误解：final norm 可有可无。",
+     "en": "Misconception: the final norm is optional."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答 Pre-Norm 的代价。",
+   "chunks": [
+    {
+     "zh": "面试这样答 Pre-Norm 的代价。",
+     "say": "面试这样答 Pre Norm 的代价。",
+     "en": "How to answer Pre-Norm's costs in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "残差流一路相加：各子层输出近似独立，方差随深度线性涨。",
+   "chunks": [
+    {
+     "zh": "残差流一路相加：各子层输出近似独立，",
+     "say": "残差流一路相加：各子层输出近似独立，",
+     "en": "The residual stream keeps adding: sublayer outputs are roughly independent,"
+    },
+    {
+     "zh": "方差随深度线性涨。",
+     "say": "方差随深度线性增长。",
+     "en": "so variance grows linearly with depth."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "设 Var(x₀) = 1、每个子层 v = 1：加 48 次后方差 49，范数涨到 7 倍。",
+   "chunks": [
+    {
+     "zh": "设 Var(x₀) = 1、每个子层 v = 1：",
+     "say": "设 x 0 的方差等于 1、每个子层 v 等于 1：",
+     "en": "Let Var(x₀) = 1 and each sublayer v = 1:"
+    },
+    {
+     "zh": "加 48 次后方差 49，范数涨到 7 倍。",
+     "say": "加 48 次后方差是 49，范数涨到 7 倍。",
+     "en": "after 48 additions variance is 49 and the norm grows 7×."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "写回主干的投影乘 1/√N：每次只加 v/N，48 次一共只多 1，范数只涨 1.41 倍。",
+   "chunks": [
+    {
+     "zh": "写回主干的投影乘 1/√N：每次只加 v/N，",
+     "say": "写回主干的投影乘以根号 N 分之一：每次只加 N 分之 v，",
+     "en": "Scale the projection back into the main path by 1/√N: each add is only v/N,"
+    },
+    {
+     "zh": "48 次一共只多 1，范数只涨 1.41 倍。",
+     "say": "48 次一共只多 1，范数只涨一点四一倍。",
+     "en": "48 adds total just 1 more, and the norm grows only 1.41×."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "N 是残差相加的次数：每个 block 加两次，所以 N = 2L；只缩写回主干的那个投影。",
+   "chunks": [
+    {
+     "zh": "N 是残差相加的次数：每个 block 加两次，",
+     "say": "N 是残差相加的次数：每个 block 加两次，",
+     "en": "N is the number of residual additions: two per block,"
+    },
+    {
+     "zh": "所以 N = 2L；只缩写回主干的那个投影。",
+     "say": "所以 N 等于 2 L；只缩放写回主干的那个投影。",
+     "en": "so N = 2L; only the projection back into the main path is scaled."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "24 层模型初始化：不缩放 0.16 涨到 0.89，5.6 倍；缩放后只到 0.18，1.12 倍。",
+   "chunks": [
+    {
+     "zh": "24 层模型初始化：不缩放 0.16 涨到 0.89，5.6 倍；",
+     "say": "24 层模型初始化时：不缩放从零点一六涨到零点八九，五点六倍；",
+     "en": "24-layer model at init: unscaled goes from 0.16 to 0.89, 5.6×;"
+    },
+    {
+     "zh": "缩放后只到 0.18，1.12 倍。",
+     "say": "缩放后只到零点一八，一点一二倍。",
+     "en": "scaled reaches only 0.18, 1.12×."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "层数越多差得越多：48 层不缩放涨 8 倍，缩放后还是 1.12 倍，和深度无关。",
+   "chunks": [
+    {
+     "zh": "层数越多差得越多：48 层不缩放涨 8 倍，",
+     "say": "层数越多差得越多：48 层不缩放涨 8 倍，",
+     "en": "The gap widens with depth: 48 layers unscaled grows 8×,"
+    },
+    {
+     "zh": "缩放后还是 1.12 倍，和深度无关。",
+     "say": "缩放后还是一点一二倍，和深度无关。",
+     "en": "scaled is still 1.12×, independent of depth."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练时：第 20 步缩放版 2.00、不缩放 2.49；100 步后汇合到 0.94 和 0.93。",
+   "chunks": [
+    {
+     "zh": "训练时：第 20 步缩放版 2.00、不缩放 2.49；",
+     "say": "训练时：第 20 步缩放版是二点零，不缩放是二点四九；",
+     "en": "In training: at step 20, scaled is 2.00 vs unscaled 2.49;"
+    },
+    {
+     "zh": "100 步后汇合到 0.94 和 0.93。",
+     "say": "100 步后汇合到零点九四和零点九三。",
+     "en": "after 100 steps they converge to 0.94 and 0.93."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解：有 norm 就不用管初始化。",
+   "chunks": [
+    {
+     "zh": "误解：有 norm 就不用管初始化。",
+     "say": "误解：有 norm 就不用管初始化。",
+     "en": "Misconception: with norms you can ignore initialization."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答残差缩放。",
+   "chunks": [
+    {
+     "zh": "面试这样答残差缩放。",
+     "say": "面试这样答残差缩放。",
+     "en": "How to answer residual scaling in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "方差逐层相乘：初始化定起点，归一化每层拉回",
+   "chunks": [
+    {
+     "zh": "方差逐层相乘：初始化定起点，归一化每层拉回",
+     "say": "方差逐层相乘：初始化定起点，归一化每层拉回。",
+     "en": "Variance multiplies layer by layer: init sets the start, norms pull it back"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "BN 跨 batch 统计；LN、RMSNorm 每个 token 自己算",
+   "chunks": [
+    {
+     "zh": "BN 跨 batch 统计；LN、RMSNorm 每个 token 自己算",
+     "say": "BN 跨 batch 统计；LN 和 RMSNorm 每个 token 自己算。",
+     "en": "BN computes stats across the batch; LN and RMSNorm per token"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "RMSNorm 去掉减均值和 β，γ 要留着",
+   "chunks": [
+    {
+     "zh": "RMSNorm 去掉减均值和 β，γ 要留着",
+     "say": "RMSNorm 去掉减均值和贝塔，伽马要留着。",
+     "en": "RMSNorm drops mean subtraction and β, but keeps γ"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "Post-Norm 梯度连乘 LN 要 warmup；Pre-Norm 有恒等路径",
+   "chunks": [
+    {
+     "zh": "Post-Norm 梯度连乘 LN 要 warmup；",
+     "say": "Post Norm 梯度连乘 LN，要 warmup；",
+     "en": "Post-Norm gradients chain through LN, needing warmup;"
+    },
+    {
+     "zh": "Pre-Norm 有恒等路径",
+     "say": "Pre Norm 有恒等路径。",
+     "en": "Pre-Norm has an identity path"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "Pre-Norm 残差流越加越大：要 final norm、投影 × 1/√(2L)",
+   "chunks": [
+    {
+     "zh": "Pre-Norm 残差流越加越大：",
+     "say": "Pre Norm 残差流越加越大：",
+     "en": "Pre-Norm's residual stream keeps growing:"
+    },
+    {
+     "zh": "要 final norm、投影 × 1/√(2L)",
+     "say": "要 final norm，投影乘以根号 2 L 分之一。",
+     "en": "use a final norm and scale projections by 1/√(2L)"
+    }
+   ]
+  }
+ ]
+}

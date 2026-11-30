@@ -1,0 +1,1177 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "浮点格式、混合精度与 NaN｜fp16 和 bf16 各坏在哪，loss scaling、fp32 主权重各救什么，显存怎么算，NaN 怎么查",
+   "chunks": [
+    {
+     "zh": "浮点格式、混合精度与 NaN",
+     "say": "浮点格式、混合精度与 NaN：",
+     "en": "Float Formats, Mixed Precision & NaN"
+    },
+    {
+     "zh": "fp16 和 bf16 各坏在哪，",
+     "say": "F P 16 和 B F 16 各坏在哪，",
+     "en": "Where fp16 and bf16 each break,"
+    },
+    {
+     "zh": "loss scaling、fp32 主权重各救什么，显存怎么算，",
+     "say": "loss scaling 和 F P 32 主权重各救什么，显存怎么算，",
+     "en": "what loss scaling and fp32 master weights fix, how to count memory,"
+    },
+    {
+     "zh": "NaN 怎么查",
+     "say": "NaN 怎么查。",
+     "en": "and how to debug NaN"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "值 = 符号 × 1.尾数 × 2^指数；三种格式只是位数分法不同。",
+   "chunks": [
+    {
+     "zh": "值 = 符号 × 1.尾数 × 2^指数；",
+     "say": "一个数的值，等于符号，乘以一点尾数，再乘以 2 的指数次方；",
+     "en": "value = sign × 1.mantissa × 2^exponent;"
+    },
+    {
+     "zh": "三种格式只是位数分法不同。",
+     "say": "三种格式只是位数的分法不同。",
+     "en": "the three formats just split the bits differently."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "bf16 = fp32 的高 16 位再舍入：指数 8 位不变，尾数砍到 7 位。",
+   "chunks": [
+    {
+     "zh": "bf16 = fp32 的高 16 位再舍入：指数 8 位不变，",
+     "say": "B F 16 就是 F P 32 的高 16 位再舍入：指数 8 位不变，",
+     "en": "bf16 = top 16 bits of fp32, rounded: exponent stays 8 bits,"
+    },
+    {
+     "zh": "尾数砍到 7 位。",
+     "say": "尾数砍到 7 位。",
+     "en": "mantissa cut to 7 bits."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "解码 1/3：bf16 指数位是 125，减偏置 127，得 2⁻²。",
+   "chunks": [
+    {
+     "zh": "解码 1/3：bf16 指数位是 125，减偏置 127，",
+     "say": "解码三分之一：B F 16 的指数位是 125，减去偏置 127，",
+     "en": "Decoding 1/3: bf16 exponent bits = 125, minus bias 127,"
+    },
+    {
+     "zh": "得 2⁻²。",
+     "say": "得到 2 的负 2 次方。",
+     "en": "gives 2⁻²."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "尾数位是 43，补上隐含的 1：1 + 43/128，乘 2⁻² 得 0.33398。",
+   "chunks": [
+    {
+     "zh": "尾数位是 43，补上隐含的 1：1 + 43/128，",
+     "say": "尾数位是 43，补上隐含的 1：1 加 128 分之 43，",
+     "en": "Mantissa bits = 43; add the implicit 1: 1 + 43/128,"
+    },
+    {
+     "zh": "乘 2⁻² 得 0.33398。",
+     "say": "再乘 2 的负 2 次方，得到零点三三三九八。",
+     "en": "times 2⁻² gives 0.33398."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "fp16 指数 5 位、尾数多 3 位：存出 0.33325，误差小 8 倍。",
+   "chunks": [
+    {
+     "zh": "fp16 指数 5 位、尾数多 3 位：存出 0.33325，",
+     "say": "F P 16 指数 5 位、尾数多 3 位：存出来是零点三三三二五，",
+     "en": "fp16: 5 exponent bits, 3 more mantissa bits: it stores 0.33325,"
+    },
+    {
+     "zh": "误差小 8 倍。",
+     "say": "误差小 8 倍。",
+     "en": "an 8× smaller error."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "范围看指数：fp16 最大 65504，最小正规 6.1e−5，再往下是次正规，6e−8 以下成 0。",
+   "chunks": [
+    {
+     "zh": "范围看指数：fp16 最大 65504，最小正规 6.1e−5，",
+     "say": "范围看指数：F P 16 最大是 65504，最小正规数是六点一乘十的负五次方，",
+     "en": "Range comes from the exponent: fp16 max 65504, min normal 6.1e−5,"
+    },
+    {
+     "zh": "再往下是次正规，6e−8 以下成 0。",
+     "say": "再往下是次正规数，6 乘十的负八次方以下就变成 0。",
+     "en": "below that is subnormal; under 6e−8 it becomes 0."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "精度看尾数：1 附近 fp16 每格 2⁻¹⁰，bf16 每格 2⁻⁷，粗 8 倍。",
+   "chunks": [
+    {
+     "zh": "精度看尾数：1 附近 fp16 每格 2⁻¹⁰，",
+     "say": "精度看尾数：在 1 附近，F P 16 每格是 2 的负 10 次方，",
+     "en": "Precision comes from the mantissa: near 1, fp16's step is 2⁻¹⁰,"
+    },
+    {
+     "zh": "bf16 每格 2⁻⁷，粗 8 倍。",
+     "say": "B F 16 每格是 2 的负 7 次方，粗了 8 倍。",
+     "en": "bf16's step is 2⁻⁷, 8× coarser."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：bf16 更精确。反了，它更粗，赢在范围。",
+   "chunks": [
+    {
+     "zh": "常见误解：bf16 更精确。反了，它更粗，赢在范围。",
+     "say": "常见误解：B F 16 更精确。其实反了，它更粗，赢在范围。",
+     "en": "Misconception: bf16 is more precise. It's the reverse: coarser, but wins on range."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：指数管范围，尾数管精度。",
+   "chunks": [
+    {
+     "zh": "面试：指数管范围，尾数管精度。",
+     "say": "面试：指数管范围，尾数管精度。",
+     "en": "Interview: exponent sets range, mantissa sets precision."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "上溢：exp(12) = 162755，超过 65504，存成 inf。",
+   "chunks": [
+    {
+     "zh": "上溢：exp(12) = 162755，超过 65504，存成 inf。",
+     "say": "上溢：e 的 12 次方等于 162755，超过 65504，存成 inf。",
+     "en": "Overflow: exp(12) = 162755 > 65504, stored as inf."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "门槛是 ln 65504 ≈ 11.09；fp32、bf16 要到 88.7。",
+   "chunks": [
+    {
+     "zh": "门槛是 ln 65504 ≈ 11.09；",
+     "say": "门槛是 65504 的自然对数，约等于十一点零九；",
+     "en": "The threshold is ln 65504 ≈ 11.09;"
+    },
+    {
+     "zh": "fp32、bf16 要到 88.7。",
+     "say": "F P 32 和 B F 16 要到八十八点七。",
+     "en": "fp32 and bf16 hold out until 88.7."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "inf / inf = NaN。所以 softmax 先减行最大值，最大项变 1。",
+   "chunks": [
+    {
+     "zh": "inf / inf = NaN。所以 softmax 先减行最大值，",
+     "say": "inf 除以 inf 等于 NaN。所以 softmax 先减去每行的最大值，",
+     "en": "inf / inf = NaN. So softmax first subtracts the row max,"
+    },
+    {
+     "zh": "最大项变 1。",
+     "say": "让最大项变成 1。",
+     "en": "making the largest term 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "下溢：1e−3、1e−5 存成 fp16 还行，1e−7 成了 1.19e−7。",
+   "chunks": [
+    {
+     "zh": "下溢：1e−3、1e−5 存成 fp16 还行，",
+     "say": "下溢：十的负三次方、十的负五次方存成 F P 16 还行，",
+     "en": "Underflow: 1e−3 and 1e−5 survive in fp16,"
+    },
+    {
+     "zh": "1e−7 成了 1.19e−7。",
+     "say": "十的负七次方却成了一点一九乘十的负七次方。",
+     "en": "but 1e−7 becomes 1.19e−7."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "6.1e−5 以下每格 6e−8：1e−7 只能凑 2 格，误差 19%；1e−8 成 0。",
+   "chunks": [
+    {
+     "zh": "6.1e−5 以下每格 6e−8：1e−7 只能凑 2 格，",
+     "say": "六点一乘十的负五次方以下，每格是 6 乘十的负八次方：十的负七次方只能凑 2 格，",
+     "en": "Below 6.1e−5 the step is 6e−8: 1e−7 can only be 2 steps,"
+    },
+    {
+     "zh": "误差 19%；1e−8 成 0。",
+     "say": "误差百分之十九；十的负八次方直接成了 0。",
+     "en": "a 19% error; 1e−8 becomes 0."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "bf16 指数 8 位，这几个都存得下。",
+   "chunks": [
+    {
+     "zh": "bf16 指数 8 位，这几个都存得下。",
+     "say": "B F 16 指数有 8 位，这几个都存得下。",
+     "en": "bf16 has 8 exponent bits, so all of these fit."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一次反向的真实梯度：主峰 2⁻¹¹，还有一座峰在 2⁻²³。",
+   "chunks": [
+    {
+     "zh": "一次反向的真实梯度：主峰 2⁻¹¹，",
+     "say": "一次反向传播的真实梯度：主峰在 2 的负 11 次方，",
+     "en": "Real gradients from one backward pass: main peak at 2⁻¹¹,"
+    },
+    {
+     "zh": "还有一座峰在 2⁻²³。",
+     "say": "还有一座峰在 2 的负 23 次方。",
+     "en": "and another peak at 2⁻²³."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "直接存 fp16：3.9% 变 0，50.2% 掉进次正规区。",
+   "chunks": [
+    {
+     "zh": "直接存 fp16：3.9% 变 0，50.2% 掉进次正规区。",
+     "say": "直接存成 F P 16：百分之三点九变成 0，百分之五十点二掉进次正规区。",
+     "en": "Cast straight to fp16: 3.9% become 0, 50.2% fall into the subnormal range."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：fp16 的病在范围，两头都会溢出。",
+   "chunks": [
+    {
+     "zh": "面试：fp16 的病在范围，两头都会溢出。",
+     "say": "面试：F P 16 的毛病在范围，两头都会溢出。",
+     "en": "Interview: fp16's weakness is range; it breaks at both ends."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "loss 先乘 S：链式法则让每个梯度都乘 S，直方图整体右移。",
+   "chunks": [
+    {
+     "zh": "loss 先乘 S：链式法则让每个梯度都乘 S，",
+     "say": "loss 先乘以 S：链式法则会让每个梯度都乘上 S，",
+     "en": "Multiply the loss by S first: the chain rule scales every gradient by S,"
+    },
+    {
+     "zh": "直方图整体右移。",
+     "say": "直方图整体往右移。",
+     "en": "shifting the whole histogram right."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "S = 2¹⁶：0 没了，次正规只剩 0.1%；S = 2²⁴：6.0% 成了 inf。",
+   "chunks": [
+    {
+     "zh": "S = 2¹⁶：0 没了，次正规只剩 0.1%；S = 2²⁴：",
+     "say": "S 等于 2 的 16 次方时：0 没了，次正规只剩百分之零点一；S 等于 2 的 24 次方时，",
+     "en": "S = 2¹⁶: no zeros, only 0.1% subnormal; S = 2²⁴:"
+    },
+    {
+     "zh": "6.0% 成了 inf。",
+     "say": "百分之六点零成了 inf。",
+     "en": "6.0% become inf."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "跟一个梯度走一遍：g = 1e−8，直接存 fp16 是 0。",
+   "chunks": [
+    {
+     "zh": "跟一个梯度走一遍：g = 1e−8，直接存 fp16 是 0。",
+     "say": "跟着一个梯度走一遍：g 等于十的负八次方，直接存成 F P 16 是 0。",
+     "en": "Follow one gradient: g = 1e−8 stored directly in fp16 is 0."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先乘 65536：6.55e−4 落进正规区，存成 6.5517e−4。",
+   "chunks": [
+    {
+     "zh": "先乘 65536：6.55e−4 落进正规区，",
+     "say": "先乘以 65536：得到六点五五乘十的负四次方，落进正规区，",
+     "en": "Multiply by 65536 first: 6.55e−4 lands in the normal range,"
+    },
+    {
+     "zh": "存成 6.5517e−4。",
+     "say": "存成六点五五一七乘十的负四次方。",
+     "en": "stored as 6.5517e−4."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "step 前在 fp32 里除回 S：9.997e−9，只差 0.03%。",
+   "chunks": [
+    {
+     "zh": "step 前在 fp32 里除回 S：9.997e−9，",
+     "say": "step 之前在 F P 32 里除回 S：得到九点九九七乘十的负九次方，",
+     "en": "Before the step, divide by S in fp32: 9.997e−9,"
+    },
+    {
+     "zh": "只差 0.03%。",
+     "say": "只差百分之零点零三。",
+     "en": "off by only 0.03%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：loss scaling 放大了学习率。除回 S 后更新一样。",
+   "chunks": [
+    {
+     "zh": "常见误解：loss scaling 放大了学习率。",
+     "say": "常见误解：loss scaling 放大了学习率。",
+     "en": "Misconception: loss scaling increases the learning rate."
+    },
+    {
+     "zh": "除回 S 后更新一样。",
+     "say": "其实除回 S 之后，更新完全一样。",
+     "en": "After dividing by S, the update is the same."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "顺序：先 unscale 再裁剪，否则 clip 看的是 S 倍的范数。",
+   "chunks": [
+    {
+     "zh": "顺序：先 unscale 再裁剪，",
+     "say": "顺序是：先 unscale，再裁剪，",
+     "en": "Order: unscale first, then clip,"
+    },
+    {
+     "zh": "否则 clip 看的是 S 倍的范数。",
+     "say": "否则 clip 看到的是 S 倍的范数。",
+     "en": "otherwise clipping sees a norm S times too large."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "S 动态调：梯度 1.5 乘 65536 超上限，跳过这步、S 减半。",
+   "chunks": [
+    {
+     "zh": "S 动态调：梯度 1.5 乘 65536 超上限，",
+     "say": "S 是动态调的：梯度一点五乘以 65536 超过了上限，",
+     "en": "S is adjusted dynamically: gradient 1.5 × 65536 exceeds the max,"
+    },
+    {
+     "zh": "跳过这步、S 减半。",
+     "say": "就跳过这一步，S 减半。",
+     "en": "so skip this step and halve S."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "实测轨迹：N = 3；第 4 和第 5 步有 inf，跳过，S 降到 512。",
+   "chunks": [
+    {
+     "zh": "实测轨迹：N = 3；第 4 和第 5 步有 inf，跳过，",
+     "say": "实测轨迹：N 等于 3；第 4 和第 5 步出现 inf，被跳过，",
+     "en": "Measured trace: N = 3; steps 4 and 5 hit inf and are skipped,"
+    },
+    {
+     "zh": "S 降到 512。",
+     "say": "S 降到 512。",
+     "en": "S drops to 512."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "bf16 呢？1e−8 存成 1.0012e−8，掉不进下溢区，不用乘 S。",
+   "chunks": [
+    {
+     "zh": "bf16 呢？1e−8 存成 1.0012e−8，掉不进下溢区，",
+     "say": "那 B F 16 呢？十的负八次方存成一点零零一二乘十的负八次方，掉不进下溢区，",
+     "en": "And bf16? 1e−8 is stored as 1.0012e−8; it never underflows,"
+    },
+    {
+     "zh": "不用乘 S。",
+     "say": "所以不用乘 S。",
+     "en": "so no S is needed."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：fp16 乘 S、除回、遇 inf 跳步减半。",
+   "chunks": [
+    {
+     "zh": "面试：fp16 乘 S、除回、遇 inf 跳步减半。",
+     "say": "面试：F P 16 要乘 S、再除回，遇到 inf 就跳步、S 减半。",
+     "en": "Interview: for fp16, multiply by S, divide back; on inf, skip and halve S."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "bf16 在 1 往上每格 0.0078；加法舍入到最近格点。",
+   "chunks": [
+    {
+     "zh": "bf16 在 1 往上每格 0.0078；加法舍入到最近格点。",
+     "say": "B F 16 从 1 往上每格是零点零零七八；加法会舍入到最近的格点。",
+     "en": "Above 1, bf16's step is 0.0078; addition rounds to the nearest grid point."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "1 + 0.001：fp16 得 1.000977；bf16 舍回 1，更新没了。",
+   "chunks": [
+    {
+     "zh": "1 + 0.001：fp16 得 1.000977；bf16 舍回 1，",
+     "say": "1 加零点零零一：F P 16 得到一点零零零九七七；B F 16 却舍回 1，",
+     "en": "1 + 0.001: fp16 gives 1.000977; bf16 rounds back to 1,"
+    },
+    {
+     "zh": "更新没了。",
+     "say": "更新就没了。",
+     "en": "and the update is lost."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "1 + 0.004 过了半格：跳到 1.0078，多加了 95%。",
+   "chunks": [
+    {
+     "zh": "1 + 0.004 过了半格：跳到 1.0078，多加了 95%。",
+     "say": "1 加零点零零四过了半格：直接跳到一点零零七八，多加了百分之九十五。",
+     "en": "1 + 0.004 passes half a step: it jumps to 1.0078, adding 95% too much."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每步加 1e−4，共 1000 步：fp32 走到 1.10002。",
+   "chunks": [
+    {
+     "zh": "每步加 1e−4，共 1000 步：fp32 走到 1.10002。",
+     "say": "每步加十的负四次方，一共 1000 步：F P 32 走到一点一零零零二。",
+     "en": "Add 1e−4 per step for 1000 steps: fp32 reaches 1.10002."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "bf16、fp16 直接加：一直是 1，1e−4 不到半格。",
+   "chunks": [
+    {
+     "zh": "bf16、fp16 直接加：一直是 1，1e−4 不到半格。",
+     "say": "B F 16 和 F P 16 直接加：一直是 1，因为十的负四次方不到半格。",
+     "en": "Adding directly in bf16 or fp16: stays at 1, since 1e−4 is under half a step."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：fp16 尾数多就不用主权重。它也一步没动。",
+   "chunks": [
+    {
+     "zh": "常见误解：fp16 尾数多就不用主权重。它也一步没动。",
+     "say": "常见误解：F P 16 尾数多，就不用主权重。其实它也一步没动。",
+     "en": "Misconception: fp16's longer mantissa means no master weights. It didn't move either."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "解法：更新加在 fp32 主权重上，再转 bf16：1.10156。",
+   "chunks": [
+    {
+     "zh": "解法：更新加在 fp32 主权重上，再转 bf16：",
+     "say": "解法：把更新加在 F P 32 主权重上，再转成 B F 16：",
+     "en": "Fix: apply updates to fp32 master weights, then cast to bf16:"
+    },
+    {
+     "zh": "1.10156。",
+     "say": "得到一点一零一五六。",
+     "en": "1.10156."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真实模型走一步 AdamW：lr = 1e−5 时增益全没动，权重只动 16%。",
+   "chunks": [
+    {
+     "zh": "真实模型走一步 AdamW：lr = 1e−5 时增益全没动，",
+     "say": "真实模型走一步 AdamW：学习率等于十的负五次方时，增益参数全都没动，",
+     "en": "One AdamW step on a real model: at lr = 1e−5, no norm gain moved at all,"
+    },
+    {
+     "zh": "权重只动 16%。",
+     "say": "权重只动了百分之十六。",
+     "en": "and only 16% of weights changed."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "v 存 g²：g = 1e−4 时是 1e−8，fp16 存成 0。",
+   "chunks": [
+    {
+     "zh": "v 存 g²：g = 1e−4 时是 1e−8，fp16 存成 0。",
+     "say": "v 存的是 g 的平方：g 等于十的负四次方时，它是十的负八次方，F P 16 存成了 0。",
+     "en": "v stores g²: with g = 1e−4 that's 1e−8, which fp16 stores as 0."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：更新太小，16 位里会被舍掉。",
+   "chunks": [
+    {
+     "zh": "面试：更新太小，16 位里会被舍掉。",
+     "say": "面试：更新太小，在 16 位里会被舍掉。",
+     "en": "Interview: updates that are too small get rounded away in 16 bits."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "autocast 不动权重；每个算子进门时查表定精度。",
+   "chunks": [
+    {
+     "zh": "autocast 不动权重；每个算子进门时查表定精度。",
+     "say": "autocast 不改动权重；每个算子进门时，查表决定精度。",
+     "en": "autocast leaves weights alone; each op looks up its precision on entry."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "矩阵乘降到 16 位：占绝大部分 FLOPs，内部 fp32 累加。",
+   "chunks": [
+    {
+     "zh": "矩阵乘降到 16 位：占绝大部分 FLOPs，",
+     "say": "矩阵乘降到 16 位：它占了绝大部分 FLOPs，",
+     "en": "Matmuls drop to 16 bits: they are most of the FLOPs,"
+    },
+    {
+     "zh": "内部 fp32 累加。",
+     "say": "内部用 F P 32 累加。",
+     "en": "with fp32 accumulation inside."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "累加为什么要 fp32：一万个 1e−3，bf16 加到 0.5 后每格 0.0039，再加全被舍掉。",
+   "chunks": [
+    {
+     "zh": "累加为什么要 fp32：一万个 1e−3，",
+     "say": "累加为什么要用 F P 32：把一万个十的负三次方加起来，",
+     "en": "Why accumulate in fp32: sum ten thousand 1e−3 values,"
+    },
+    {
+     "zh": "bf16 加到 0.5 后每格 0.0039，再加全被舍掉。",
+     "say": "B F 16 加到零点五以后，每格是零点零零三九，再加就全被舍掉了。",
+     "en": "bf16 reaches 0.5, the step becomes 0.0039, and the rest is rounded away."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "强制 fp32 的，都是指数运算和大归约。",
+   "chunks": [
+    {
+     "zh": "强制 fp32 的，都是指数运算和大归约。",
+     "say": "强制用 F P 32 的，都是指数运算和大的归约。",
+     "en": "Ops forced to fp32 are exponentials and large reductions."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "比如 norm：4096 个约 4 的数，Σx² = 65536，fp16 存不下。",
+   "chunks": [
+    {
+     "zh": "比如 norm：4096 个约 4 的数，Σx² = 65536，",
+     "say": "比如 norm：4096 个约等于 4 的数，x 平方求和等于 65536，",
+     "en": "E.g. norm: 4096 values ≈ 4, Σx² = 65536,"
+    },
+    {
+     "zh": "fp16 存不下。",
+     "say": "F P 16 存不下。",
+     "en": "which fp16 can't hold."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "交叉熵取 log：p = e⁻²⁰ ≈ 2.1e−9，fp16 里是 0，log 0 = −∞。",
+   "chunks": [
+    {
+     "zh": "交叉熵取 log：p = e⁻²⁰ ≈ 2.1e−9，",
+     "say": "交叉熵要取 log：p 等于 e 的负 20 次方，约等于二点一乘十的负九次方，",
+     "en": "Cross-entropy takes a log: p = e⁻²⁰ ≈ 2.1e−9,"
+    },
+    {
+     "zh": "fp16 里是 0，log 0 = −∞。",
+     "say": "在 F P 16 里是 0，而 log 0 等于负无穷。",
+     "en": "which is 0 in fp16, and log 0 = −∞."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：矩阵乘走 16 位，归约和 loss 留 fp32。",
+   "chunks": [
+    {
+     "zh": "面试：矩阵乘走 16 位，归约和 loss 留 fp32。",
+     "say": "面试：矩阵乘走 16 位，归约和 loss 留在 F P 32。",
+     "en": "Interview: matmuls in 16 bits; reductions and loss stay in fp32."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "混合精度 + AdamW：bf16 权重 2 字节、梯度 2 字节。",
+   "chunks": [
+    {
+     "zh": "混合精度 + AdamW：",
+     "say": "混合精度加 AdamW：",
+     "en": "Mixed precision + AdamW:"
+    },
+    {
+     "zh": "bf16 权重 2 字节、梯度 2 字节。",
+     "say": "B F 16 权重 2 字节、梯度 2 字节。",
+     "en": "bf16 weights 2 bytes, gradients 2 bytes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再加 fp32 主权重、m、v 各 4 字节，共 16 字节。",
+   "chunks": [
+    {
+     "zh": "再加 fp32 主权重、m、v 各 4 字节，共 16 字节。",
+     "say": "再加上 F P 32 的主权重、m 和 v，各 4 字节，一共 16 字节。",
+     "en": "Plus fp32 master weights, m and v at 4 bytes each: 16 bytes total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代入 7B：合计 104.3 GiB，一张 80GB 卡放不下。",
+   "chunks": [
+    {
+     "zh": "代入 7B：合计 104.3 GiB，一张 80GB 卡放不下。",
+     "say": "代入 7 B 模型：合计一百零四点三 G i B，一张 80 G B 的卡放不下。",
+     "en": "Plug in 7B: 104.3 GiB total, too much for one 80GB GPU."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "纯 fp32 训练：4 + 4 + 8，也是 16 字节；MiniMind 实测各 243.8 MB，正好 16.00。",
+   "chunks": [
+    {
+     "zh": "纯 fp32 训练：4 + 4 + 8，也是 16 字节；",
+     "say": "纯 F P 32 训练：4 加 4 加 8，也是 16 字节；",
+     "en": "Pure fp32 training: 4 + 4 + 8, also 16 bytes;"
+    },
+    {
+     "zh": "MiniMind 实测各 243.8 MB，正好 16.00。",
+     "say": "MiniMind 实测每项各是二百四十三点八 M B，正好十六点零零。",
+     "en": "MiniMind measures 243.8 MB each, exactly 16.00."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "纯 bf16 只要 8 字节，但没有主权重，更新会被吞。",
+   "chunks": [
+    {
+     "zh": "纯 bf16 只要 8 字节，但没有主权重，更新会被吞。",
+     "say": "纯 B F 16 只要 8 字节，但没有主权重，更新会被吞掉。",
+     "en": "Pure bf16 needs only 8 bytes, but without master weights updates get swallowed."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：混合精度让显存减半。省的是激活和算力。",
+   "chunks": [
+    {
+     "zh": "常见误解：混合精度让显存减半。省的是激活和算力。",
+     "say": "常见误解：混合精度让显存减半。其实省的是激活和算力。",
+     "en": "Misconception: mixed precision halves memory. It saves activations and compute."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "激活另算：每层约 sbh(34 + 5as/h) 字节，后一项是 s² 矩阵。",
+   "chunks": [
+    {
+     "zh": "激活另算：每层约 sbh(34 + 5as/h) 字节，",
+     "say": "激活另外算：每层大约是 s b h 乘以括号里 34 加 5 a s 除以 h，单位是字节，",
+     "en": "Activations count separately: per layer ≈ sbh(34 + 5as/h) bytes,"
+    },
+    {
+     "zh": "后一项是 s² 矩阵。",
+     "say": "后一项是 s 平方大小的矩阵。",
+     "en": "the second term is the s² matrix."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代入 s = 2048、h = 4096、a = 32：每层 0.89 GiB。",
+   "chunks": [
+    {
+     "zh": "代入 s = 2048、h = 4096、a = 32：",
+     "say": "代入 s 等于 2048、h 等于 4096、a 等于 32：",
+     "en": "Plug in s = 2048, h = 4096, a = 32:"
+    },
+    {
+     "zh": "每层 0.89 GiB。",
+     "say": "每层零点八九 G i B。",
+     "en": "0.89 GiB per layer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "32 层 28.5 GiB；FlashAttention 不存 s² 项，降到 8.5。",
+   "chunks": [
+    {
+     "zh": "32 层 28.5 GiB；FlashAttention 不存 s² 项，",
+     "say": "32 层就是二十八点五 G i B；FlashAttention 不存 s 平方那一项，",
+     "en": "32 layers: 28.5 GiB; FlashAttention skips the s² term,"
+    },
+    {
+     "zh": "降到 8.5。",
+     "say": "降到八点五。",
+     "en": "cutting it to 8.5."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：每参数 16 字节，激活随 b、s 另算。",
+   "chunks": [
+    {
+     "zh": "面试：每参数 16 字节，激活随 b、s 另算。",
+     "say": "面试：每个参数 16 字节，激活随 b 和 s 另算。",
+     "en": "Interview: 16 bytes per parameter; activations scale with b and s."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "梯度累积：大 batch 切成 K 份，逐份反向、梯度累加，最后 step。",
+   "chunks": [
+    {
+     "zh": "梯度累积：大 batch 切成 K 份，",
+     "say": "梯度累积：把大 batch 切成 K 份，",
+     "en": "Gradient accumulation: split a big batch into K micro-batches,"
+    },
+    {
+     "zh": "逐份反向、梯度累加，最后 step。",
+     "say": "逐份做反向、把梯度累加，最后再 step。",
+     "en": "backprop each, accumulate gradients, then step once."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每份 loss 除以 K；显存只要一份的激活，代价是串行。",
+   "chunks": [
+    {
+     "zh": "每份 loss 除以 K；显存只要一份的激活，",
+     "say": "每份的 loss 除以 K；显存只要一份的激活，",
+     "en": "Divide each loss by K; memory holds only one micro-batch's activations,"
+    },
+    {
+     "zh": "代价是串行。",
+     "say": "代价是串行。",
+     "en": "at the cost of running serially."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "坑：按 token 平均。4 份的有效 token 是 248、25、111、125。",
+   "chunks": [
+    {
+     "zh": "坑：按 token 平均。",
+     "say": "有个坑：按 token 平均。",
+     "en": "Pitfall: averaging per token."
+    },
+    {
+     "zh": "4 份的有效 token 是 248、25、111、125。",
+     "say": "4 份的有效 token 是 248、25、111、125。",
+     "en": "The 4 micro-batches have 248, 25, 111 and 125 valid tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "朴素做法每份权重 1/4：那 25 个 token 被放大 5 倍。",
+   "chunks": [
+    {
+     "zh": "朴素做法每份权重 1/4：",
+     "say": "朴素做法给每份四分之一的权重：",
+     "en": "The naive way weights each one 1/4:"
+    },
+    {
+     "zh": "那 25 个 token 被放大 5 倍。",
+     "say": "那 25 个 token 就被放大了 5 倍。",
+     "en": "those 25 tokens get amplified 5×."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "梯度误差 35%；改成每份 sum(loss) / 509，误差 7.8e−8。",
+   "chunks": [
+    {
+     "zh": "梯度误差 35%；改成每份 sum(loss) / 509，",
+     "say": "梯度误差百分之三十五；改成每份的 loss 求和再除以 509，",
+     "en": "Gradient error 35%; use sum(loss) / 509 per micro-batch,"
+    },
+    {
+     "zh": "误差 7.8e−8。",
+     "say": "误差降到七点八乘十的负八次方。",
+     "en": "and the error drops to 7.8e−8."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "激活检查点：前向只存每层输入，反向时重算这一层。",
+   "chunks": [
+    {
+     "zh": "激活检查点：前向只存每层输入，反向时重算这一层。",
+     "say": "激活检查点：前向只存每层的输入，反向时重算这一层。",
+     "en": "Activation checkpointing: forward saves only each layer's input; backward recomputes it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "8 层玩具模型：保存的张量 144.8 → 33.5 MB，每层省 13.9 MB。",
+   "chunks": [
+    {
+     "zh": "8 层玩具模型：保存的张量 144.8 → 33.5 MB，",
+     "say": "8 层的玩具模型：保存的张量从一百四十四点八降到三十三点五 M B，",
+     "en": "8-layer toy model: saved tensors 144.8 → 33.5 MB,"
+    },
+    {
+     "zh": "每层省 13.9 MB。",
+     "say": "每层省下十三点九 M B。",
+     "en": "saving 13.9 MB per layer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代价：每层 3 份算力变 4 份，多 33%；实测耗时 × 1.26。",
+   "chunks": [
+    {
+     "zh": "代价：每层 3 份算力变 4 份，多 33%；",
+     "say": "代价：每层 3 份算力变成 4 份，多了百分之三十三；",
+     "en": "Cost: per-layer compute goes from 3 units to 4, +33%;"
+    },
+    {
+     "zh": "实测耗时 × 1.26。",
+     "say": "实测耗时是一点二六倍。",
+     "en": "measured time ×1.26."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：累积用时间换 batch，检查点用算力换显存。",
+   "chunks": [
+    {
+     "zh": "面试：累积用时间换 batch，检查点用算力换显存。",
+     "say": "面试：梯度累积用时间换 batch，检查点用算力换显存。",
+     "en": "Interview: accumulation trades time for batch; checkpointing trades compute for memory."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "NaN 的来源：inf − inf、0 × inf、log 0、0/0、全 mask 的 softmax 行。",
+   "chunks": [
+    {
+     "zh": "NaN 的来源：",
+     "say": "NaN 的来源有：",
+     "en": "Sources of NaN:"
+    },
+    {
+     "zh": "inf − inf、0 × inf、log 0",
+     "say": "inf 减 inf、0 乘 inf、log 0，",
+     "en": "inf − inf, 0 × inf, log 0,"
+    },
+    {
+     "zh": "、0/0、全 mask 的 softmax 行。",
+     "say": "0 除以 0，还有全被 mask 的 softmax 行。",
+     "en": "0/0, and a fully masked softmax row."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "8 条坏 1 条：前向只坏一行；反向对 batch 求和，梯度全 NaN。",
+   "chunks": [
+    {
+     "zh": "8 条坏 1 条：前向只坏一行；反向对 batch 求和，",
+     "say": "8 条样本坏了 1 条：前向只坏一行；但反向要对 batch 求和，",
+     "en": "1 bad sample out of 8: forward breaks one row; backward sums over the batch,"
+    },
+    {
+     "zh": "梯度全 NaN。",
+     "say": "梯度就全是 NaN。",
+     "en": "so every gradient is NaN."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "裁剪救不了：范数 inf，系数变 0；NaN 则全变 NaN。",
+   "chunks": [
+    {
+     "zh": "裁剪救不了：范数 inf，系数变 0；NaN 则全变 NaN。",
+     "say": "裁剪也救不了：范数是 inf，系数变成 0；范数是 NaN，就全变成 NaN。",
+     "en": "Clipping can't help: an inf norm makes the factor 0; a NaN norm makes everything NaN."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第一步守卫：loss 或梯度范数不有限，就不 step、存现场。",
+   "chunks": [
+    {
+     "zh": "第一步守卫：loss 或梯度范数不有限，",
+     "say": "第一步是守卫：loss 或梯度范数不是有限值，",
+     "en": "Step 1, guard: if the loss or grad norm is not finite,"
+    },
+    {
+     "zh": "就不 step、存现场。",
+     "say": "就不 step，并保存现场。",
+     "en": "skip the step and save the state."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二步分数据还是状态：坏 batch 是 0/0，换正常 batch 得 1.362。",
+   "chunks": [
+    {
+     "zh": "第二步分数据还是状态：坏 batch 是 0/0，",
+     "say": "第二步，分清是数据还是状态的问题：坏 batch 是 0 除以 0，",
+     "en": "Step 2, data or state? The bad batch gives 0/0,"
+    },
+    {
+     "zh": "换正常 batch 得 1.362。",
+     "say": "换成正常 batch 得到一点三六二。",
+     "en": "while a normal batch gives 1.362."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "状态坏了挂 hook：up_proj 输出 2.5e38 还有限，down_proj 变 inf。",
+   "chunks": [
+    {
+     "zh": "状态坏了挂 hook：up_proj 输出 2.5e38 还有限，",
+     "say": "状态坏了就挂 hook：up proj 的输出是二点五乘十的 38 次方，还算有限，",
+     "en": "If the state is bad, add hooks: up_proj outputs 2.5e38, still finite,"
+    },
+    {
+     "zh": "down_proj 变 inf。",
+     "say": "到了 down proj 就变成 inf。",
+     "en": "then down_proj goes to inf."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前向正常、梯度 NaN：开 anomaly，它指到 SqrtBackward0。",
+   "chunks": [
+    {
+     "zh": "前向正常、梯度 NaN：开 anomaly，",
+     "say": "前向正常、梯度却是 NaN：就开 anomaly 检测，",
+     "en": "Forward fine but gradients NaN: enable anomaly detection,"
+    },
+    {
+     "zh": "它指到 SqrtBackward0。",
+     "say": "它会指到 Sqrt Backward 0。",
+     "en": "which points to SqrtBackward0."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "症状：scale 偶尔减半正常；100 步跳 99 步是前向溢出。",
+   "chunks": [
+    {
+     "zh": "症状：scale 偶尔减半正常；",
+     "say": "看症状：scale 偶尔减半是正常的；",
+     "en": "Symptoms: occasional scale halving is normal;"
+    },
+    {
+     "zh": "100 步跳 99 步是前向溢出。",
+     "say": "100 步跳了 99 步，就是前向溢出。",
+     "en": "skipping 99 of 100 steps means forward overflow."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "loss NaN、梯度 0：全 ignore 的 batch；学不动：查纯 bf16。",
+   "chunks": [
+    {
+     "zh": "loss NaN、梯度 0：全 ignore 的 batch；学不动：",
+     "say": "loss 是 NaN、梯度是 0：是全被 ignore 的 batch；学不动的话，",
+     "en": "Loss NaN, grads 0: an all-ignored batch; not learning:"
+    },
+    {
+     "zh": "查纯 bf16。",
+     "say": "就查查是不是纯 B F 16。",
+     "en": "check for pure bf16."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "修好后回滚 checkpoint：m、v 已被污染。",
+   "chunks": [
+    {
+     "zh": "修好后回滚 checkpoint：m、v 已被污染。",
+     "say": "修好之后回滚到 checkpoint：因为 m 和 v 已经被污染了。",
+     "en": "After the fix, roll back to a checkpoint: m and v are already corrupted."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：守卫、分因、hook、anomaly、回滚。",
+   "chunks": [
+    {
+     "zh": "面试：守卫、分因、hook、anomaly、回滚。",
+     "say": "面试：守卫、分因、hook、anomaly、回滚。",
+     "en": "Interview: guard, diagnose, hook, anomaly, roll back."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "fp16 范围窄，bf16 精度粗",
+   "chunks": [
+    {
+     "zh": "fp16 范围窄，bf16 精度粗",
+     "say": "F P 16 范围窄，B F 16 精度粗。",
+     "en": "fp16 has narrow range; bf16 has coarse precision"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "fp16 要 loss scaling：乘 S、除回、遇 inf 跳步",
+   "chunks": [
+    {
+     "zh": "fp16 要 loss scaling：乘 S、除回、遇 inf 跳步",
+     "say": "F P 16 要做 loss scaling：乘 S、再除回，遇到 inf 就跳步。",
+     "en": "fp16 needs loss scaling: multiply by S, divide back, skip on inf"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "主权重和 m、v 留 fp32，否则小更新被舍掉",
+   "chunks": [
+    {
+     "zh": "主权重和 m、v 留 fp32，否则小更新被舍掉",
+     "say": "主权重和 m、v 留在 F P 32，否则小更新会被舍掉。",
+     "en": "Keep master weights, m and v in fp32, or small updates get rounded away"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "矩阵乘走 16 位，指数、归约、loss 留 fp32",
+   "chunks": [
+    {
+     "zh": "矩阵乘走 16 位，指数、归约、loss 留 fp32",
+     "say": "矩阵乘走 16 位，指数、归约和 loss 留在 F P 32。",
+     "en": "Matmuls in 16 bits; exponentials, reductions and loss in fp32"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "每参数 16 字节；NaN 先守卫，再分因、定位、回滚",
+   "chunks": [
+    {
+     "zh": "每参数 16 字节；NaN 先守卫，再分因、定位、回滚",
+     "say": "每个参数 16 字节；遇到 NaN 先守卫，再分因、定位、回滚。",
+     "en": "16 bytes per parameter; for NaN: guard, diagnose, locate, roll back"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,960 @@
+1
+00:00:00,050 --> 00:00:04,209
+Omni 模型怎么看懂视频（上）
+How Omni models understand video (Part 1)
+
+2
+00:00:04,229 --> 00:00:07,692
+画面和声音怎么变成 token
+How frames and sound become tokens
+
+3
+00:00:08,550 --> 00:00:13,152
+一段视频，在电脑里其实是两样东西：一串画面，
+To a computer, a video is really two things: a sequence of frames,
+
+4
+00:00:13,172 --> 00:00:15,297
+加一条声音。
+plus an audio track.
+
+5
+00:00:15,317 --> 00:00:20,466
+画面是一张张静止的图片，每一张叫一「帧」。
+The visuals are still images; each one is called a frame.
+
+6
+00:00:20,517 --> 00:00:24,557
+每秒放多少帧叫帧率（fps）。
+Frames shown per second is the frame rate (fps).
+
+7
+00:00:24,577 --> 00:00:28,115
+30 fps 就是 1 秒 30 帧。
+30 fps means 30 frames per second.
+
+8
+00:00:28,850 --> 00:00:32,185
+每一帧是一张由小方格拼成的网格，
+Each frame is a grid made of tiny squares;
+
+9
+00:00:32,205 --> 00:00:35,030
+每个小方格叫一个「像素」。
+each square is called a pixel.
+
+10
+00:00:35,050 --> 00:00:40,142
+一个像素的颜色用 3 个数表示：红、绿、蓝各有多亮，
+A pixel's color is 3 numbers: how bright red, green and blue are,
+
+11
+00:00:40,162 --> 00:00:42,985
+0 到 255。
+each from 0 to 255.
+
+12
+00:00:43,517 --> 00:00:46,016
+所以这张 4 × 3 的小图：
+So this tiny 4 × 3 image:
+
+13
+00:00:46,036 --> 00:00:50,838
+12 个像素 × 3 = 36 个数。
+12 pixels × 3 = 36 numbers.
+
+14
+00:00:51,883 --> 00:00:54,084
+宽 × 高叫分辨率。
+Width × height is the resolution.
+
+15
+00:00:54,104 --> 00:01:01,254
+720p 一帧 1280 × 720 × 3 ≈ 276 万个数。
+One 720p frame: 1280 × 720 × 3 ≈ 2.76 million numbers.
+
+16
+00:01:02,017 --> 00:01:06,122
+1 分钟 30 fps 就有 1800 帧，
+One minute at 30 fps is 1800 frames,
+
+17
+00:01:06,142 --> 00:01:09,465
+一共约 49.8 亿个数。
+about 4.98 billion numbers in total.
+
+18
+00:01:10,717 --> 00:01:14,807
+常见误解：文件小，输入就小。
+Common misconception: small file means small input.
+
+19
+00:01:16,550 --> 00:01:18,878
+这一节的小结。
+Section summary.
+
+20
+00:01:21,617 --> 00:01:25,652
+大模型读的单位叫 token。比如一句话，
+The unit an LLM reads is the token. A sentence, for example,
+
+21
+00:01:25,672 --> 00:01:28,900
+会先被切成几个小片段。
+is first split into a few small pieces.
+
+22
+00:01:29,650 --> 00:01:34,302
+每个 token 会变成一个向量：一串有顺序的数。
+Each token becomes a vector: an ordered list of numbers.
+
+23
+00:01:34,322 --> 00:01:36,944
+数的个数叫维度。
+The count of numbers is the dimension.
+
+24
+00:01:37,483 --> 00:01:40,681
+在 Qwen2.5-Omni 的语言模型里，
+In Qwen2.5-Omni's language model,
+
+25
+00:01:40,701 --> 00:01:43,891
+每个 token 是 3584 维。
+each token is 3584-dimensional.
+
+26
+00:01:43,950 --> 00:01:48,995
+模型一次最多能读多少个 token，叫上下文窗口，
+The max number of tokens the model reads at once is the context window,
+
+27
+00:01:49,015 --> 00:01:52,519
+这里是 32768。
+which here is 32768.
+
+28
+00:01:53,250 --> 00:01:54,952
+token 越多越贵：
+More tokens cost more:
+
+29
+00:01:54,972 --> 00:01:58,053
+注意力要让每两个 token 都比一次，
+attention compares every pair of tokens,
+
+30
+00:01:58,073 --> 00:02:00,681
+4 个就是 16 对。
+so 4 tokens means 16 pairs.
+
+31
+00:02:00,917 --> 00:02:06,657
+翻倍到 8 个，就要 64 对，计算量涨 4 倍。
+Double to 8 and it's 64 pairs: 4× the compute.
+
+32
+00:02:07,717 --> 00:02:10,473
+先借一个后面会讲的结论：
+Borrowing a result we'll explain later:
+
+33
+00:02:10,493 --> 00:02:16,219
+一个视觉 token 管 28 × 28 像素、连续 2 帧。
+one visual token covers 28 × 28 pixels over 2 consecutive frames.
+
+34
+00:02:16,450 --> 00:02:21,551
+小例子：56 × 56 的画面，横竖各能分 2 块，
+Toy example: a 56 × 56 frame splits into 2 blocks each way,
+
+35
+00:02:21,571 --> 00:02:26,179
+每 2 帧得 2 × 2 = 4 个 token。
+so every 2 frames give 2 × 2 = 4 tokens.
+
+36
+00:02:27,217 --> 00:02:33,445
+720p 先凑成 28 的倍数：728 × 1288。
+720p is first rounded to multiples of 28: 728 × 1288.
+
+37
+00:02:33,465 --> 00:02:39,386
+每 2 帧就是 46 × 26 = 1196 个 token。
+Every 2 frames: 46 × 26 = 1196 tokens.
+
+38
+00:02:39,717 --> 00:02:44,412
+1800 帧是 900 组：约 108 万个 token，
+1800 frames is 900 groups: about 1.08 million tokens,
+
+39
+00:02:44,432 --> 00:02:47,704
+是上下文的约 33 倍。
+roughly 33× the context window.
+
+40
+00:02:48,050 --> 00:02:53,140
+所以必须先砍：砍时间，少留几帧；砍空间，
+So we must cut first: cut time by keeping fewer frames; cut space
+
+41
+00:02:53,160 --> 00:02:55,385
+把画面缩小。
+by shrinking the frames.
+
+42
+00:02:56,117 --> 00:02:58,445
+这一节的小结。
+Section summary.
+
+43
+00:03:00,683 --> 00:03:04,118
+面试先把这笔账算清楚。
+In an interview, get these numbers straight first.
+
+44
+00:03:06,850 --> 00:03:12,829
+第一刀砍时间。原视频每秒 30 帧，相邻帧几乎一样，
+First cut: time. The source is 30 fps and adjacent frames look almost the same,
+
+45
+00:03:12,849 --> 00:03:15,026
+没必要全留。
+so there's no need to keep them all.
+
+46
+00:03:15,083 --> 00:03:19,069
+抽帧：每秒只留 2 帧，叫 2 fps；
+Frame sampling: keep only 2 frames per second, i.e. 2 fps;
+
+47
+00:03:19,089 --> 00:03:22,273
+也就是每 15 帧留 1 帧。
+that is, keep 1 frame out of every 15.
+
+48
+00:03:23,017 --> 00:03:26,376
+1 分钟 1800 帧只剩 120 帧，
+One minute's 1800 frames shrink to 120,
+
+49
+00:03:26,396 --> 00:03:29,913
+留下的帧之间隔 0.5 秒。
+with 0.5 s between kept frames.
+
+50
+00:03:30,950 --> 00:03:37,199
+另一种做法：不管视频多长，都均匀抽 32 帧。
+Another approach: sample 32 frames uniformly, whatever the length.
+
+51
+00:03:37,750 --> 00:03:40,559
+1 分钟时 1.875 秒一帧；
+For 1 minute, that's one frame every 1.875 s;
+
+52
+00:03:40,579 --> 00:03:44,750
+10 分钟就变成 18.75 秒才一帧。
+for 10 minutes, only one frame every 18.75 s.
+
+53
+00:03:45,783 --> 00:03:48,904
+假如有个动作只持续 0.3 秒，
+Suppose an action lasts only 0.3 s;
+
+54
+00:03:48,924 --> 00:03:54,649
+它可能正好落在两次采样之间，完全没被看到。
+it may fall right between two samples and never be seen.
+
+55
+00:03:55,183 --> 00:04:01,620
+抓到它的机会 = 0.3 ÷ 采样间隔。间隔 0.5 秒时，
+Chance of catching it = 0.3 ÷ sampling interval. At a 0.5 s interval,
+
+56
+00:04:01,640 --> 00:04:04,092
+是 60%。
+it's 60%.
+
+57
+00:04:04,450 --> 00:04:10,647
+间隔 1.875 秒只有 16%；间隔 18.75 秒，
+At 1.875 s it's only 16%; at 18.75 s,
+
+58
+00:04:10,667 --> 00:04:13,486
+只剩 1.6%。
+just 1.6%.
+
+59
+00:04:14,717 --> 00:04:20,635
+两种做法各有代价：固定 fps 看得细但 token 会涨；
+Both have costs: fixed fps sees detail but tokens grow;
+
+60
+00:04:20,655 --> 00:04:24,653
+固定帧数省 token 但会漏。
+fixed frame count saves tokens but misses things.
+
+61
+00:04:25,583 --> 00:04:29,034
+常见误解：模型在连续地看。
+Common misconception: the model watches continuously.
+
+62
+00:04:30,783 --> 00:04:33,108
+这一节的小结。
+Section summary.
+
+63
+00:04:35,850 --> 00:04:42,754
+第二刀砍空间：每帧缩到 448 × 252，仍是 16:9，
+Second cut: space. Each frame is resized to 448 × 252, still 16:9,
+
+64
+00:04:42,774 --> 00:04:45,585
+面积小约 8.3 倍。
+about 8.3× smaller in area.
+
+65
+00:04:46,817 --> 00:04:51,235
+要把图变成 token，第一步是切成小方块，
+To turn an image into tokens, first cut it into small squares;
+
+66
+00:04:51,255 --> 00:04:53,842
+每一块叫一个 patch。
+each square is called a patch.
+
+67
+00:04:53,883 --> 00:04:58,905
+小例子：28 × 28 的图按 14 × 14 切，
+Toy example: cut a 28 × 28 image into 14 × 14 pieces,
+
+68
+00:04:58,925 --> 00:05:02,860
+横竖各 2 块，一共 4 个 patch。
+2 each way, 4 patches in total.
+
+69
+00:05:03,117 --> 00:05:07,867
+每个 patch：14 × 14 = 196 个像素，
+Each patch: 14 × 14 = 196 pixels,
+
+70
+00:05:07,887 --> 00:05:12,694
+每个像素 3 个数，共 588 个数。
+3 numbers per pixel, 588 numbers in all.
+
+71
+00:05:13,750 --> 00:05:20,585
+真实大小：448 ÷ 14 = 32，252 ÷ 14 = 18，
+Real size: 448 ÷ 14 = 32, 252 ÷ 14 = 18,
+
+72
+00:05:20,605 --> 00:05:25,717
+每帧 32 × 18 = 576 个 patch。
+so each frame has 32 × 18 = 576 patches.
+
+73
+00:05:25,950 --> 00:05:30,958
+为什么边长要是 28 的倍数？14 是 patch 边长，
+Why must sides be multiples of 28? 14 is the patch size,
+
+74
+00:05:30,978 --> 00:05:34,808
+再 × 2 是留给后面的 2×2 合并。
+and the extra × 2 leaves room for the later 2×2 merge.
+
+75
+00:05:35,850 --> 00:05:40,845
+Qwen 的视觉编码器还把相邻两帧叠在一起切：
+Qwen's vision encoder also stacks two adjacent frames before cutting:
+
+76
+00:05:40,865 --> 00:05:46,142
+一块是 2 × 588 = 1176 个数。
+one block is 2 × 588 = 1176 numbers.
+
+77
+00:05:46,683 --> 00:05:50,095
+为什么叠两帧？相邻帧差不多，
+Why stack two frames? Adjacent frames are nearly the same,
+
+78
+00:05:50,115 --> 00:05:55,626
+叠起来 token 直接减半。单张图就复制成两帧。
+so stacking halves the tokens. A single image is duplicated into two frames.
+
+79
+00:05:56,483 --> 00:06:03,740
+120 帧 → 60 组 × 576 = 34560 个 3D patch，
+120 frames → 60 groups × 576 = 34560 3D patches,
+
+80
+00:06:03,760 --> 00:06:07,496
+排成 [34560, 1176] 的表。
+arranged as a [34560, 1176] table.
+
+81
+00:06:08,250 --> 00:06:10,578
+这一节的小结。
+Section summary.
+
+82
+00:06:13,317 --> 00:06:18,181
+每个 3D patch 还只是一串像素值。用一个线性层，
+Each 3D patch is still just pixel values. A linear layer
+
+83
+00:06:18,201 --> 00:06:21,345
+把它变成模型用的向量。
+turns it into a vector the model uses.
+
+84
+00:06:21,383 --> 00:06:27,323
+线性层就是：输入向量乘一个权重矩阵。矩阵里的数，
+A linear layer multiplies the input vector by a weight matrix, whose entries
+
+85
+00:06:27,343 --> 00:06:30,198
+是训练时学出来的。
+are learned during training.
+
+86
+00:06:30,450 --> 00:06:34,796
+小例子：输入 [1, 2, 3]，乘一个 3 × 2 的矩阵，
+Toy example: input [1, 2, 3] times a 3 × 2 matrix
+
+87
+00:06:34,816 --> 00:06:36,952
+得到 2 个数。
+gives 2 numbers.
+
+88
+00:06:36,983 --> 00:06:40,172
+第 1 个输出用矩阵第 1 列：
+The 1st output uses column 1:
+
+89
+00:06:40,192 --> 00:06:45,016
+1×1 + 2×0 + 3×1 = 4。
+1×1 + 2×0 + 3×1 = 4.
+
+90
+00:06:45,550 --> 00:06:48,343
+第 2 个输出用第 2 列：
+The 2nd output uses column 2:
+
+91
+00:06:48,363 --> 00:06:56,221
+1×0 + 2×1 + 3×(−1) = −1。结果是 [4, −1]。
+1×0 + 2×1 + 3×(−1) = −1. The result is [4, −1].
+
+92
+00:06:57,283 --> 00:07:01,707
+真实大小：1176 个数进，1280 个数出，
+Real size: 1176 numbers in, 1280 out,
+
+93
+00:07:01,727 --> 00:07:05,106
+矩阵有约 151 万个数。
+so the matrix holds about 1.51 million numbers.
+
+94
+00:07:05,350 --> 00:07:08,446
+34560 个 patch 共用这一个矩阵：
+All 34560 patches share this one matrix:
+
+95
+00:07:08,466 --> 00:07:15,861
+形状从 [34560, 1176] 变成 [34560, 1280]。
+the shape goes from [34560, 1176] to [34560, 1280].
+
+96
+00:07:17,117 --> 00:07:21,036
+代码里它写成 3D 卷积。卷积：
+In code it's written as a 3D convolution. Convolution:
+
+97
+00:07:21,056 --> 00:07:27,183
+一个小窗口在数据上滑动，每到一处做同样的乘加。
+a small window slides over the data, doing the same multiply-add at each spot.
+
+98
+00:07:27,217 --> 00:07:32,202
+步长 = 每次挪几格。窗口 2 × 2、步长 2：
+Stride = how far it moves each step. Window 2 × 2, stride 2:
+
+99
+00:07:32,222 --> 00:07:36,067
+一步跳一整块，从不重叠。
+it jumps a whole block each step, never overlapping.
+
+100
+00:07:37,317 --> 00:07:41,008
+这里窗口和步长都是 2 帧 × 14 × 14。
+Here both window and stride are 2 frames × 14 × 14.
+
+101
+00:07:41,028 --> 00:07:46,370
+不重叠的卷积，就等于切块再乘同一个矩阵。
+A non-overlapping conv equals cutting into blocks and applying one shared matrix.
+
+102
+00:07:47,617 --> 00:07:49,943
+这一节的小结。
+Section summary.
+
+103
+00:07:52,683 --> 00:07:57,040
+这 34560 个向量接着送进 ViT：
+These 34560 vectors then go into a ViT:
+
+104
+00:07:57,060 --> 00:08:00,566
+一个专门处理图像的 Transformer。
+a Transformer built for images.
+
+105
+00:08:00,617 --> 00:08:03,131
+Transformer 的核心是注意力：
+The core of a Transformer is attention:
+
+106
+00:08:03,151 --> 00:08:08,902
+每个向量去看其他向量，按相关程度吸收信息。
+each vector looks at the others and absorbs information by relevance.
+
+107
+00:08:09,650 --> 00:08:13,173
+计算量看要比多少对。小例子：
+Compute depends on how many pairs are compared. Toy example:
+
+108
+00:08:13,193 --> 00:08:15,143
+2 组、每组 3 个 patch，
+2 groups of 3 patches each;
+
+109
+00:08:15,163 --> 00:08:19,845
+全部互看要 6 × 6 = 36 对。
+full attention needs 6 × 6 = 36 pairs.
+
+110
+00:08:20,083 --> 00:08:25,683
+只在组内看：每组 3 × 3 = 9 对，2 组 18 对，
+Within-group only: 3 × 3 = 9 pairs per group, 18 for 2 groups,
+
+111
+00:08:25,703 --> 00:08:27,650
+少了一半。
+half as many.
+
+112
+00:08:28,683 --> 00:08:31,184
+Qwen 的 ViT 正是这样：
+Qwen's ViT does exactly this:
+
+113
+00:08:31,204 --> 00:08:36,224
+每组 576 个 patch 只在组内互相看。
+each group's 576 patches attend only within the group.
+
+114
+00:08:36,283 --> 00:08:41,746
+组内最多约 1991 万对；全部互看约 11.9 亿对，
+Within-group: at most ~19.91M pairs; full attention: ~1.19B pairs,
+
+115
+00:08:41,766 --> 00:08:43,832
+差 60 倍。
+a 60× difference.
+
+116
+00:08:44,583 --> 00:08:50,601
+那不同秒之间的关系谁来看？留给后面的大语言模型。
+So who relates different seconds? That's left to the LLM downstream.
+
+117
+00:08:51,350 --> 00:08:55,160
+常见误解：ViT 看懂了整段视频。
+Common misconception: the ViT understands the whole video.
+
+118
+00:08:56,917 --> 00:08:59,244
+这一节的小结。
+Section summary.
+
+119
+00:09:01,983 --> 00:09:06,246
+ViT 出来每组还是 576 个向量。
+Out of the ViT, each group still has 576 vectors.
+
+120
+00:09:06,266 --> 00:09:09,926
+再把相邻 2×2 四个拼成一个。
+Then each adjacent 2×2 set of four is concatenated into one.
+
+121
+00:09:09,983 --> 00:09:14,810
+小例子：[1, 2] [3, 4] [5, 6] [7, 8] 首尾相接，
+Toy example: [1, 2] [3, 4] [5, 6] [7, 8] joined end to end
+
+122
+00:09:14,830 --> 00:09:17,590
+就是一个 8 维向量。
+form one 8-dim vector.
+
+123
+00:09:18,150 --> 00:09:23,754
+真实大小：4 个 1280 维拼起来，是 5120 维。
+Real size: four 1280-dim vectors concatenate to 5120 dims.
+
+124
+00:09:24,517 --> 00:09:28,860
+网格从 32 × 18 变成 16 × 9：
+The grid goes from 32 × 18 to 16 × 9:
+
+125
+00:09:28,880 --> 00:09:34,171
+每组 576 个变 144 个，少了 4 倍。
+576 per group become 144, 4× fewer.
+
+126
+00:09:35,617 --> 00:09:40,590
+再过一个小 MLP，把 5120 维压到 3584 维，
+A small MLP then projects 5120 dims down to 3584,
+
+127
+00:09:40,610 --> 00:09:43,459
+和文字 token 一样宽。
+the same width as text tokens.
+
+128
+00:09:44,517 --> 00:09:49,756
+所以一个视频 token 管 28 × 28 像素、连续 2 帧，
+So one video token covers 28 × 28 pixels over 2 consecutive frames,
+
+129
+00:09:49,776 --> 00:09:53,256
+也就是 1 秒画面里的一小块。
+a small patch of one second of video.
+
+130
+00:09:53,517 --> 00:09:59,327
+1 分钟：60 组 × 144 = 8640 个视频 token，
+One minute: 60 groups × 144 = 8640 video tokens,
+
+131
+00:09:59,347 --> 00:10:02,893
+比不砍时少约 125 倍。
+about 125× fewer than without cutting.
+
+132
+00:10:03,650 --> 00:10:05,977
+这一节的小结。
+Section summary.
+
+133
+00:10:08,217 --> 00:10:11,362
+面试这样答视觉编码。
+How to answer visual encoding in an interview.
+
+134
+00:10:14,117 --> 00:10:17,689
+再看声音。声音是空气的振动：
+Now sound. Sound is air vibrating:
+
+135
+00:10:17,709 --> 00:10:20,897
+气压一会儿高、一会儿低。
+pressure going up and down.
+
+136
+00:10:20,917 --> 00:10:25,659
+麦克风每隔一小段时间量一次气压，记成一个数，
+A microphone measures air pressure at short intervals, recording a number
+
+137
+00:10:25,679 --> 00:10:27,775
+叫一个「样本」。
+called a sample.
+
+138
+00:10:28,517 --> 00:10:31,509
+每秒量多少次叫采样率。
+Measurements per second is the sample rate.
+
+139
+00:10:31,529 --> 00:10:38,076
+Qwen2.5-Omni 统一用 16 kHz：每秒 16000 个样本。
+Qwen2.5-Omni uses 16 kHz throughout: 16000 samples per second.
+
+140
+00:10:38,317 --> 00:10:43,642
+1 毫秒 16 个样本；1 分钟就是 960,000 个。
+16 samples per ms; 960,000 per minute.
+
+141
+00:10:44,383 --> 00:10:48,345
+频率是每秒振动几次，单位 Hz。
+Frequency is vibrations per second, measured in Hz.
+
+142
+00:10:48,365 --> 00:10:53,818
+200 Hz 一次振动 5 毫秒，正好 80 个样本。
+At 200 Hz one cycle takes 5 ms, exactly 80 samples.
+
+143
+00:10:54,250 --> 00:10:57,927
+16 kHz 最高能记下 8 kHz 的声音，
+16 kHz can capture sounds up to 8 kHz,
+
+144
+00:10:57,947 --> 00:11:01,676
+说话声的主要信息都在这以下。
+and most speech information lies below that.
+
+145
+00:11:02,417 --> 00:11:06,864
+单个样本看不出是什么音，要按小段分析：
+A single sample says nothing about the sound; analyze short segments:
+
+146
+00:11:06,884 --> 00:11:12,640
+每段 25 毫秒 = 400 个样本，叫一个窗。
+each 25 ms = 400 samples, called a window.
+
+147
+00:11:12,883 --> 00:11:17,763
+窗每次往后挪 10 毫秒，也就是 160 个样本；
+The window hops forward 10 ms, i.e. 160 samples;
+
+148
+00:11:17,783 --> 00:11:21,114
+相邻两窗重叠 15 毫秒。
+adjacent windows overlap by 15 ms.
+
+149
+00:11:22,050 --> 00:11:28,744
+每 10 毫秒一个窗：1 秒 100 个窗，30 秒 3000 个。
+One window per 10 ms: 100 per second, 3000 in 30 s.
+
+150
+00:11:29,483 --> 00:11:35,127
+每个窗做一次 FFT，得到频谱：每个频率有多强。
+Each window gets an FFT, giving a spectrum: the strength of each frequency.
+
+151
+00:11:35,147 --> 00:11:38,988
+400 个样本变 201 个频率格。
+400 samples become 201 frequency bins.
+
+152
+00:11:39,250 --> 00:11:44,117
+格子间距是 16000 ÷ 400 = 40 Hz：
+Bin spacing is 16000 ÷ 400 = 40 Hz:
+
+153
+00:11:44,137 --> 00:11:47,683
+第 k 格就是 k × 40 Hz。
+bin k is k × 40 Hz.
+
+154
+00:11:47,917 --> 00:11:51,246
+小例子：200 Hz 加 600 Hz 的声音，
+Toy example: a sound of 200 Hz plus 600 Hz
+
+155
+00:11:51,266 --> 00:11:55,431
+频谱在第 5 格和第 15 格各有一个尖峰。
+shows one peak at bin 5 and one at bin 15.
+
+156
+00:11:56,683 --> 00:11:59,009
+这一节的小结。
+Section summary.
+
+157
+00:12:01,750 --> 00:12:06,472
+人耳分辨低频更细。mel 刻度照着人耳来：
+Human ears resolve low frequencies more finely. The mel scale follows the ear:
+
+158
+00:12:06,492 --> 00:12:10,287
+低频分得细，高频分得粗。
+fine bands at low frequencies, coarse at high.
+
+159
+00:12:10,550 --> 00:12:16,318
+Omni 用 128 个 mel 带：0–1 kHz 有 42 个，
+Omni uses 128 mel bands: 42 in 0–1 kHz,
+
+160
+00:12:16,338 --> 00:12:19,964
+4–8 kHz 只有 28 个。
+only 28 in 4–8 kHz.
+
+161
+00:12:20,517 --> 00:12:23,904
+再取对数，把很响和很轻的差距压小：
+Then take the log to compress the gap between loud and quiet:
+
+162
+00:12:23,924 --> 00:12:27,763
+每个窗最后变成 128 个数。
+each window ends up as 128 numbers.
+
+163
+00:12:28,717 --> 00:12:34,318
+一窗一列排起来，就是 log-mel 图：横轴时间，
+Lay windows out as columns to get a log-mel spectrogram: time on the x-axis,
+
+164
+00:12:34,338 --> 00:12:37,923
+纵轴 128 个 mel 带。
+128 mel bands on the y-axis.
+
+165
+00:12:39,683 --> 00:12:44,196
+编码器来自 Whisper-large-v3：先两层卷积，
+The encoder comes from Whisper-large-v3: first two conv layers,
+
+166
+00:12:44,216 --> 00:12:49,424
+第二层步长 2，3000 帧变 1500 帧。
+the second with stride 2, turning 3000 frames into 1500.
+
+167
+00:12:50,183 --> 00:12:54,976
+再过 32 层 Transformer。然后相邻两个取平均，
+Then 32 Transformer layers. Then adjacent pairs are averaged,
+
+168
+00:12:54,996 --> 00:13:00,745
+叫池化：1500 变 750，每个约 40 毫秒。
+called pooling: 1500 → 750, about 40 ms each.
+
+169
+00:13:00,983 --> 00:13:06,607
+最后线性层投到 3584 维：每秒 25 个音频 token，
+Finally a linear layer projects to 3584 dims: 25 audio tokens per second,
+
+170
+00:13:06,627 --> 00:13:09,352
+1 分钟 1500 个。
+1500 per minute.
+
+171
+00:13:10,383 --> 00:13:14,950
+对比画面每秒 144 个，声音便宜得多；
+Versus 144 per second for video, audio is far cheaper;
+
+172
+00:13:14,970 --> 00:13:19,928
+但它不随 fps 变，降 fps 省不下。
+but it doesn't scale with fps, so lowering fps saves nothing here.
+
+173
+00:13:20,683 --> 00:13:23,987
+常见误解：音频 = 字幕。
+Common misconception: audio = subtitles.
+
+174
+00:13:25,750 --> 00:13:28,077
+这一节的小结。
+Section summary.
+
+175
+00:13:30,317 --> 00:13:33,371
+面试这样答音频通路。
+How to answer the audio pathway in an interview.
+
+176
+00:13:35,617 --> 00:13:37,120
+这一集的总账：
+This episode's tally:
+
+177
+00:13:37,140 --> 00:13:40,862
+1 分钟视频 = 8640 个视频
+1 minute of video = 8640 video
+
+178
+00:13:40,882 --> 00:13:44,598
+token + 1500 个音频 token。
+tokens + 1500 audio tokens.
+
+179
+00:13:45,150 --> 00:13:46,357
+下集讲：
+Next episode:
+
+180
+00:13:46,377 --> 00:13:50,146
+它们怎么按时间排队、怎么编位置
+how they're ordered in time, how positions are encoded,
+
+181
+00:13:50,166 --> 00:13:54,210
+、怎么塞进预算、怎么变成回答。
+how they fit the budget, and how they become an answer.
+
+182
+00:13:56,750 --> 00:13:58,597
+记住这几点
+Key takeaways
+
+183
+00:13:58,617 --> 00:14:04,663
+视频 = 一串帧 + 一条音轨；帧是像素，像素是 3 个数
+Video = frames + an audio track; frames are pixels, a pixel is 3 numbers
+
+184
+00:14:04,683 --> 00:14:09,628
+1 分钟 720p 不砍要约 108 万 token，
+Uncut, 1 min of 720p needs ~1.08M tokens,
+
+185
+00:14:09,648 --> 00:14:13,197
+上下文才 32768
+while the context is only 32768
+
+186
+00:14:13,217 --> 00:14:19,697
+抽帧砍时间：2 fps 时 1800 帧只留 120 帧
+Frame sampling cuts time: at 2 fps, 1800 frames become 120
+
+187
+00:14:19,717 --> 00:14:24,997
+切 patch → 两帧叠一起 → 线性层 → 组内注意力
+Cut patches → stack two frames → linear layer → within-group attention
+
+188
+00:14:25,017 --> 00:14:30,981
+2×2 合并：一个 token 管 28×28 像素 × 2 帧，
+2×2 merge: one token covers 28×28 pixels × 2 frames,
+
+189
+00:14:31,001 --> 00:14:33,430
+每秒 144 个
+144 per second
+
+190
+00:14:33,450 --> 00:14:34,451
+声音：
+Audio:
+
+191
+00:14:34,471 --> 00:14:38,815
+16 kHz → 128 维 log-mel
+16 kHz → 128-dim log-mel
+
+192
+00:14:38,835 --> 00:14:41,795
+→ 每 40 毫秒一个 token
+→ one token every 40 ms
+

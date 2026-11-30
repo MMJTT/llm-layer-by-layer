@@ -1,0 +1,535 @@
+1
+00:00:00,050 --> 00:00:04,879
+KV cache 与 PagedAttention｜为什么只存 K、V
+KV Cache & PagedAttention | Why cache only K and V
+
+2
+00:00:04,899 --> 00:00:08,120
+显存账 · prefill 与 decode · 分页
+Memory math · prefill vs. decode · paging
+
+3
+00:00:08,140 --> 00:00:10,667
+连续批处理
+Continuous batching
+
+4
+00:00:11,517 --> 00:00:14,995
+不用 cache：每生成一个 token，
+Without a cache, for every token generated,
+
+5
+00:00:15,015 --> 00:00:18,197
+都把整段从头再算一遍。
+the whole sequence is recomputed from scratch.
+
+6
+00:00:18,217 --> 00:00:23,973
+6 步算了 27 行 K、V，真正新的只有 7 行。
+6 steps compute 27 rows of K/V; only 7 are actually new.
+
+7
+00:00:24,717 --> 00:00:27,912
+MiniMind 实测：总量差 160 多倍，
+Measured on MiniMind: over 160× less work in total,
+
+8
+00:00:27,932 --> 00:00:31,421
+第 300 步单步差 300 多倍。
+and over 300× at step 300 alone.
+
+9
+00:00:33,117 --> 00:00:34,976
+前提是因果掩码：
+This relies on the causal mask:
+
+10
+00:00:34,996 --> 00:00:39,697
+第 i 个位置只看得到 ≤ i 的 token。
+position i can only see tokens ≤ i.
+
+11
+00:00:39,717 --> 00:00:45,422
+第 5 个 token 进来：前 4 行的新一列全被遮住。
+When token 5 arrives, its new column is masked in the first 4 rows.
+
+12
+00:00:45,783 --> 00:00:50,263
+所以前 4 个位置，每一层的 h 都不变。
+So for the first 4 positions, h stays the same in every layer.
+
+13
+00:00:50,283 --> 00:00:55,767
+k、v 是 h 的线性投影：旧 K、V 也不变，
+k and v are linear projections of h, so old K and V don't change either;
+
+14
+00:00:55,787 --> 00:00:58,301
+存起来复用。
+store them and reuse them.
+
+15
+00:00:59,050 --> 00:01:03,006
+面试这样答：为什么能缓存。
+Interview answer: why caching works.
+
+16
+00:01:07,250 --> 00:01:12,330
+玩具模型：1 层 1 头、4 维，cache 里已有两行。
+Toy model: 1 layer, 1 head, 4 dims; the cache already holds 2 rows.
+
+17
+00:01:12,350 --> 00:01:17,201
+新 token「吃」：只算它的 q、k、v，
+New token 'eat': compute only its own q, k, v,
+
+18
+00:01:17,221 --> 00:01:19,697
+K、V 各追加一行。
+and append one row each to K and V.
+
+19
+00:01:19,717 --> 00:01:27,053
+q 与每行 k 点积、除以 √4，再 softmax 成权重。
+Dot q with each row of k, divide by √4, then softmax into weights.
+
+20
+00:01:29,383 --> 00:01:34,538
+权重给 3 行 v 加权求和，得到输出 o。
+The weights sum the 3 rows of v into the output o.
+
+21
+00:01:34,883 --> 00:01:39,909
+再来「苹果」「，」：每步仍只新算 1 行。
+Then 'apple' and ',': still just 1 new row per step.
+
+22
+00:01:44,050 --> 00:01:49,715
+但分数列在变长：新 q 要和全部历史 k 打分。
+But the scores keep growing: the new q is scored against every past k.
+
+23
+00:01:49,950 --> 00:01:54,963
+验证：不用 cache，5 个 token 整段算一遍。
+Check: without a cache, compute all 5 tokens in one pass.
+
+24
+00:01:54,983 --> 00:02:00,679
+乘上 V：最后一行和增量算的 o 完全相同。
+Multiply by V: the last row exactly matches the incremental o.
+
+25
+00:02:01,517 --> 00:02:06,032
+前 4 行早输出过了；旧 q 再也用不到，
+The first 4 rows were output long ago; old q is never used again,
+
+26
+00:02:06,052 --> 00:02:08,530
+所以不缓存 Q。
+so Q isn't cached.
+
+27
+00:02:10,183 --> 00:02:13,409
+MiniMind 实测：300 个 token 逐个相同，
+Measured on MiniMind: all 300 tokens identical,
+
+28
+00:02:13,429 --> 00:02:15,863
+误差只是舍入。
+with differences only from rounding.
+
+29
+00:02:17,917 --> 00:02:22,173
+面试这样答：为什么不缓存 Q。
+Interview answer: why not cache Q.
+
+30
+00:02:26,917 --> 00:02:31,663
+每个 token、每一层，都存一份 k 和一份 v。
+Every token, in every layer, stores one k and one v.
+
+31
+00:02:31,683 --> 00:02:38,326
+一项项乘：2 × 32 × 8 × 128，共 65536 个数。
+Multiply it out: 2 × 32 × 8 × 128 = 65,536 numbers.
+
+32
+00:02:39,483 --> 00:02:45,753
+bf16 每个数 2 字节：每个 token 128 KB。
+bf16 is 2 bytes per number: 128 KB per token.
+
+33
+00:02:46,017 --> 00:02:51,151
+公式里没有 Q 头数：只有 KV 头数进账。
+No Q-head count in the formula: only KV heads count.
+
+34
+00:02:51,383 --> 00:02:56,209
+乘长度：4K 一条 0.5 GB；再乘 batch：
+Times length: 0.5 GB for one 4K sequence; times batch:
+
+35
+00:02:56,229 --> 00:03:01,042
+32 条就 16 GB，超过权重。
+32 sequences take 16 GB, more than the weights.
+
+36
+00:03:01,783 --> 00:03:08,355
+32 条 32K 要 128 GB：80 GB 的卡装不下。
+32 sequences at 32K need 128 GB: an 80 GB GPU can't hold it.
+
+37
+00:03:09,117 --> 00:03:12,577
+常见误解：cache 是固定大小的。
+Common misconception: the cache has a fixed size.
+
+38
+00:03:16,317 --> 00:03:19,240
+想省只能减 KV 头：
+The only way to save is fewer KV heads:
+
+39
+00:03:19,260 --> 00:03:24,497
+MHA 的 Llama-2-7B 每 token 512 KB。
+Llama-2-7B with MHA: 512 KB per token.
+
+40
+00:03:24,517 --> 00:03:31,317
+GQA 分 8 组共用 KV：128 KB；MQA 只留 1 份：
+GQA, 8 groups sharing KV: 128 KB; MQA keeps just 1 copy:
+
+41
+00:03:31,337 --> 00:03:33,750
+16 KB。
+16 KB.
+
+42
+00:03:34,283 --> 00:03:40,865
+Qwen2.5-7B：4 个 KV 头、28 层，只要 56 KB。
+Qwen2.5-7B: 4 KV heads, 28 layers, just 56 KB.
+
+43
+00:03:41,617 --> 00:03:45,435
+面试这样答：先报这笔账。
+Interview answer: start with this math.
+
+44
+00:03:49,683 --> 00:03:55,097
+prefill：整段 prompt 一次算完，得到全部 K、V。
+Prefill: the whole prompt in one pass, producing all K and V.
+
+45
+00:03:55,117 --> 00:04:01,363
+decode：每步只喂 1 个 token，矩阵乘变成乘向量。
+Decode: 1 token per step, so matrix-matrix becomes matrix-vector.
+
+46
+00:04:01,383 --> 00:04:07,373
+快慢看算术强度：每搬 1 个字节，做几次运算。
+Speed depends on arithmetic intensity: FLOPs per byte moved.
+
+47
+00:04:08,117 --> 00:04:13,341
+b 个 token 做 2·b·d² 次运算，主要搬 2
+b tokens do 2·b·d² FLOPs, mostly moving 2·
+
+48
+00:04:13,361 --> 00:04:16,311
+d² 字节权重。
+d² bytes of weights.
+
+49
+00:04:16,850 --> 00:04:21,913
+相除：b 远小于 d 时，强度约等于 b。
+Divide: when b ≪ d, intensity ≈ b.
+
+50
+00:04:22,150 --> 00:04:28,714
+代入 d = 4096：decode 约 1，prefill 约 1024。
+Plug in d = 4096: decode ≈ 1, prefill ≈ 1024.
+
+51
+00:04:29,450 --> 00:04:36,529
+A100：312 TFLOPS ÷ 2.04 TB/s，拐点约 153。
+A100: 312 TFLOPS ÷ 2.04 TB/s, ridge point ≈ 153.
+
+52
+00:04:37,683 --> 00:04:43,803
+decode 只能跑到 2.04 TFLOPS，不到峰值的 1%。
+Decode reaches only 2.04 TFLOPS, under 1% of peak.
+
+53
+00:04:44,050 --> 00:04:48,266
+prefill 越过拐点，卡的是算力。
+Prefill is past the ridge point: it's compute-bound.
+
+54
+00:04:48,517 --> 00:04:52,232
+每步读一遍权重约 6.9 ms：
+Reading the weights once per step takes ~6.9 ms:
+
+55
+00:04:52,252 --> 00:04:56,532
+单请求最多约 146 token/s。
+at most ~146 tokens/s for a single request.
+
+56
+00:04:56,883 --> 00:05:03,964
+读一次权重服务整批：b 到 32，耗时只涨 2.04 倍。
+One weight read serves the whole batch: at b = 32, time rises only 2.04×.
+
+57
+00:05:05,217 --> 00:05:09,855
+常见误解：有了 cache，历史就不用算了。
+Common misconception: with a cache, history needs no compute.
+
+58
+00:05:14,117 --> 00:05:17,632
+面试这样答：两个阶段。
+Interview answer: the two phases.
+
+59
+00:05:21,883 --> 00:05:25,608
+按 max_len 连续预留：A 才写 6 格，
+Contiguous reservation by max_len: A has written only 6 slots,
+
+60
+00:05:25,628 --> 00:05:28,792
+后 10 格别人用不了。
+yet no one else can use the other 10.
+
+61
+00:05:29,250 --> 00:05:35,963
+B 用了 9 格就结束，剩下 7 格白占：内部碎片。
+B ends after 9 slots, leaving 7 wasted: internal fragmentation.
+
+62
+00:05:35,983 --> 00:05:42,543
+空闲 10 格被切成 5 + 5：C 要连续 8 格放不下。
+The 10 free slots are split 5 + 5: C needs 8 contiguous and can't fit.
+
+63
+00:05:43,883 --> 00:05:49,397
+分页：KV 显存切成一样大的块，每块 16 个 token。
+Paging: split KV memory into equal blocks of 16 tokens each.
+
+64
+00:05:49,417 --> 00:05:52,471
+114 个 token 占 8 个逻辑块；
+114 tokens take 8 logical blocks;
+
+65
+00:05:52,491 --> 00:05:57,090
+block table 记下各放在哪，不必连续。
+the block table records where each one lives; no need to be contiguous.
+
+66
+00:06:00,050 --> 00:06:06,807
+找位置 100：6 余 4，查表落在物理块 60。
+Find position 100: 100 ÷ 16 = 6 r 4; the table maps it to physical block 60.
+
+67
+00:06:07,550 --> 00:06:13,030
+只有最后一块没写满：这条序列只浪费 14 格。
+Only the last block isn't full: this sequence wastes just 14 slots.
+
+68
+00:06:13,050 --> 00:06:19,171
+下一个 token 先填进块 58 的空位，写满再要新块。
+The next token fills a free slot in block 58; a new block only once it's full.
+
+69
+00:06:19,417 --> 00:06:25,695
+块都一样大，哪个空闲块都能用：外部碎片也没了。
+All blocks are the same size, so any free one works: no external fragmentation.
+
+70
+00:06:25,950 --> 00:06:33,979
+1000 个请求：预留只用上 23.5%，分页 98.5%，
+1,000 requests: reservation uses only 23.5%, paging 98.5%,
+
+71
+00:06:33,999 --> 00:06:36,619
+能多跑约 4 倍。
+fitting about 4× more.
+
+72
+00:06:37,250 --> 00:06:44,640
+块越大，最后一块浪费越多：256 只剩 79.2%。
+Bigger blocks waste more in the last one: at 256, only 79.2%.
+
+73
+00:06:45,383 --> 00:06:49,728
+常见误解：PagedAttention 是新的注意力算法。
+Common misconception: PagedAttention is a new attention algorithm.
+
+74
+00:06:53,983 --> 00:06:57,636
+面试这样答：PagedAttention。
+Interview answer: PagedAttention.
+
+75
+00:07:01,883 --> 00:07:07,497
+同一 prompt 采 2 个回答：93 个 token 占 6 块。
+Sample 2 responses for one prompt: 93 tokens in 6 blocks.
+
+76
+00:07:07,517 --> 00:07:14,067
+fork 出分支 1：两张表指向同一批块，引用计数 2。
+Fork branch 1: both tables point to the same blocks, ref count 2.
+
+77
+00:07:14,617 --> 00:07:17,820
+第 94 个 token 落在共享块 5，
+Token 94 lands in shared block 5,
+
+78
+00:07:17,840 --> 00:07:20,902
+两个分支要写不同的值。
+and the two branches must write different values.
+
+79
+00:07:21,450 --> 00:07:27,294
+写时复制：分支 0 拿到新块 6，分支 1 留在块 5。
+Copy-on-write: branch 0 gets new block 6, branch 1 stays in block 5.
+
+80
+00:07:28,550 --> 00:07:33,066
+前 5 个满块只读不写，一直共享。
+The first 5 full blocks are read-only and stay shared.
+
+81
+00:07:33,317 --> 00:07:37,797
+前缀缓存：两个请求开头 74 个 token 相同。
+Prefix caching: two requests share the same first 74 tokens.
+
+82
+00:07:37,817 --> 00:07:44,294
+只有整块相同的满块能共享：前 4 块，64 个 token。
+Only identical full blocks can be shared: the first 4, 64 tokens.
+
+83
+00:07:44,650 --> 00:07:50,890
+哈希键含全部前文：前文不同，K、V 也不同。
+The hash key covers the entire prefix: different prefix, different K/V.
+
+84
+00:07:52,150 --> 00:07:56,529
+B 查表命中 4 块：只算 29 个 token，
+B hits 4 blocks in the lookup: only 29 tokens to compute,
+
+85
+00:07:56,549 --> 00:07:59,822
+共 10 块而不是 14 块。
+10 blocks in total instead of 14.
+
+86
+00:08:00,983 --> 00:08:04,441
+面试这样答：块共享。
+Interview answer: block sharing.
+
+87
+00:08:08,683 --> 00:08:13,629
+8 个请求，长短不一，最多同时跑 4 个。
+8 requests of varying length, at most 4 running at once.
+
+88
+00:08:13,883 --> 00:08:19,853
+静态批处理：4 个一起跑，等最长的结束。
+Static batching: run 4 together and wait for the longest to finish.
+
+89
+00:08:21,583 --> 00:08:27,197
+早结束的槽位空转：28 格只有 17 格有用。
+Slots that finish early sit idle: only 17 of 28 cells do useful work.
+
+90
+00:08:27,217 --> 00:08:34,216
+5 号要等到第 8 步：13 步，利用率 62%。
+Request 5 waits until step 8: 13 steps, 62% utilization.
+
+91
+00:08:34,550 --> 00:08:40,359
+连续批处理：每步都调度，跑完立刻离开。
+Continuous batching: schedule every step; finished requests leave at once.
+
+92
+00:08:41,117 --> 00:08:46,160
+空位下一步就补上：5 号第 3 步就开始。
+Free slots are refilled the next step: request 5 starts at step 3.
+
+93
+00:08:47,517 --> 00:08:53,341
+同样 8 个请求只要 11 步，利用率 73%。
+The same 8 requests take just 11 steps, 73% utilization.
+
+94
+00:08:54,083 --> 00:08:58,294
+放大到 400 个请求：吞吐约 1.9 倍，
+Scaled to 400 requests: about 1.9× the throughput,
+
+95
+00:08:58,314 --> 00:09:01,193
+首 token 几乎不用等。
+and almost no wait for the first token.
+
+96
+00:09:01,950 --> 00:09:07,963
+固定成本占大头：batch 32 一步也只要 11.6 ms。
+Fixed cost dominates: even batch 32 takes only 11.6 ms per step.
+
+97
+00:09:08,717 --> 00:09:16,440
+到达率往上加：静态卡在 500 出头，连续涨到 1639。
+As arrival rate rises: static stalls just above 500, continuous climbs to 1639.
+
+98
+00:09:16,683 --> 00:09:21,852
+前提是 PagedAttention：显存按块随用随还。
+This requires PagedAttention: memory is taken and returned block by block.
+
+99
+00:09:22,083 --> 00:09:25,921
+面试这样答：连续批处理。
+Interview answer: continuous batching.
+
+100
+00:09:29,983 --> 00:09:31,830
+记住这几点
+Key takeaways
+
+101
+00:09:31,850 --> 00:09:38,263
+只缓存 K、V：旧 K、V 不变，结果与重算精确相同
+Cache only K and V: old K/V never change, so results exactly match recomputing
+
+102
+00:09:38,283 --> 00:09:42,791
+每 token 2×层×KV头×维×字节，
+Per token: 2 × layers × KV heads × dim × bytes,
+
+103
+00:09:42,811 --> 00:09:45,363
+随长度和 batch 涨
+growing with sequence length and batch size
+
+104
+00:09:45,383 --> 00:09:50,330
+prefill 卡算力；decode 卡带宽，强度约等于 batch
+Prefill is compute-bound; decode is bandwidth-bound, intensity ≈ batch
+
+105
+00:09:50,350 --> 00:09:55,763
+cache 不让历史注意力免费：每步仍读全部 KV
+The cache doesn't make attention over history free: each step still reads all KV
+
+106
+00:09:55,783 --> 00:10:01,197
+PagedAttention 管显存、不改数学：浪费不到一块
+PagedAttention manages memory, not the math: waste is under one block
+
+107
+00:10:01,217 --> 00:10:06,259
+写时复制共享块；连续批处理让 batch 一直满
+Copy-on-write shares blocks; continuous batching keeps the batch full
+

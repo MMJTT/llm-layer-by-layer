@@ -1,0 +1,1117 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "FlashAttention：分块 + online softmax｜不是少算，而是少搬：N×N 的 S、P 永远不落 HBM",
+   "chunks": [
+    {
+     "zh": "FlashAttention：分块 + online softmax",
+     "say": "FlashAttention：分块加 online softmax，",
+     "en": "FlashAttention: Tiling + Online Softmax"
+    },
+    {
+     "zh": "不是少算，而是少搬：N×N 的 S、P 永远不落 HBM",
+     "say": "不是少算，而是少搬：N 乘 N 的 S 和 P 永远不落到 HBM。",
+     "en": "Not less compute but less movement: the N×N S and P never touch HBM"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GPU 有两层存储：HBM 显存大但慢，SRAM 在片上，小但快",
+   "chunks": [
+    {
+     "zh": "GPU 有两层存储：HBM 显存大但慢，SRAM 在片上，",
+     "say": "GPU 有两层存储：HBM 显存大但慢，SRAM 在片上，",
+     "en": "A GPU has two memory levels: HBM is large but slow, SRAM is on-chip,"
+    },
+    {
+     "zh": "小但快",
+     "say": "小但快。",
+     "en": "small but fast."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "SRAM 全卡才约 20 MB，算之前都得先把数据搬上去",
+   "chunks": [
+    {
+     "zh": "SRAM 全卡才约 20 MB，算之前都得先把数据搬上去",
+     "say": "SRAM 全卡才大约 20 M B，算之前都得先把数据搬上去。",
+     "en": "SRAM totals only ~20 MB per GPU; data must be moved in before compute"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "判断瓶颈看算术强度：每搬 1 字节做几次运算",
+   "chunks": [
+    {
+     "zh": "判断瓶颈看算术强度：每搬 1 字节做几次运算",
+     "say": "判断瓶颈看算术强度：每搬 1 个字节做几次运算。",
+     "en": "To find the bottleneck, check arithmetic intensity: FLOPs per byte moved"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "312 TFLOPS ÷ 2 TB/s = 156：强度低于它，算力就在等数据",
+   "chunks": [
+    {
+     "zh": "312 TFLOPS ÷ 2 TB/s = 156：强度低于它，",
+     "say": "312 TFLOPS 除以每秒 2 T B，等于 156：强度低于它，",
+     "en": "312 TFLOPS ÷ 2 TB/s = 156: with intensity below that,"
+    },
+    {
+     "zh": "算力就在等数据",
+     "say": "算力就在等数据。",
+     "en": "compute sits waiting for data."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "N=8192、d=128 时，连矩阵乘 QKᵀ 的强度也只有 124",
+   "chunks": [
+    {
+     "zh": "N=8192、d=128 时，连矩阵乘 QKᵀ 的强度也只有 124",
+     "say": "N 等于 8192、d 等于 128 时，连矩阵乘 Q 乘 K 的转置，强度也只有 124。",
+     "en": "At N=8192, d=128, even the matmul QKᵀ has an intensity of only 124"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "softmax 每个元素读写 4 字节，只做约 5 次运算：强度约 1",
+   "chunks": [
+    {
+     "zh": "softmax 每个元素读写 4 字节，只做约 5 次运算：",
+     "say": "softmax 每个元素读写 4 个字节，只做大约 5 次运算，",
+     "en": "Softmax reads/writes 4 bytes per element for only ~5 operations:"
+    },
+    {
+     "zh": "强度约 1",
+     "say": "强度约等于 1。",
+     "en": "intensity ≈ 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试句：注意力的瓶颈是访存，不是算力",
+   "chunks": [
+    {
+     "zh": "面试句：注意力的瓶颈是访存，不是算力",
+     "say": "面试句：注意力的瓶颈是访存，不是算力。",
+     "en": "Interview line: attention is memory-bound, not compute-bound"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "标准实现分三个 kernel，每步结果都写回 HBM 再读回",
+   "chunks": [
+    {
+     "zh": "标准实现分三个 kernel，每步结果都写回 HBM 再读回",
+     "say": "标准实现分三个 kernel，每一步的结果都写回 HBM 再读回来。",
+     "en": "The standard version uses three kernels, each writing results to HBM and back"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "N=8192、d=128、bf16：一个头的 S 有 6700 万个元素，128 MB",
+   "chunks": [
+    {
+     "zh": "N=8192、d=128、bf16：",
+     "say": "N 等于 8192，d 等于 128，用 B F 16：",
+     "en": "N=8192, d=128, bf16:"
+    },
+    {
+     "zh": "一个头的 S 有 6700 万个元素，128 MB",
+     "say": "一个头的 S 有 6700 万个元素，128 M B。",
+     "en": "one head's S has 67M elements, 128 MB"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 1 步读 Q、K 4 MB，写出 S 128 MB",
+   "chunks": [
+    {
+     "zh": "第 1 步读 Q、K 4 MB，写出 S 128 MB",
+     "say": "第 1 步读 Q 和 K，共 4 M B，写出 S，128 M B。",
+     "en": "Step 1 reads Q, K (4 MB) and writes S (128 MB)"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 2 步读回 S、写出 P：又是两个 128 MB",
+   "chunks": [
+    {
+     "zh": "第 2 步读回 S、写出 P：又是两个 128 MB",
+     "say": "第 2 步读回 S、写出 P：又是两个 128 M B。",
+     "en": "Step 2 reads S back and writes P: another 2 × 128 MB"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 3 步读 P、读 V、写 O：合计 520 MB，几乎全是 S 和 P",
+   "chunks": [
+    {
+     "zh": "第 3 步读 P、读 V、写 O：合计 520 MB，",
+     "say": "第 3 步读 P、读 V、写 O：合计 520 M B，",
+     "en": "Step 3 reads P and V, writes O: 520 MB in total,"
+    },
+    {
+     "zh": "几乎全是 S 和 P",
+     "say": "几乎全是 S 和 P。",
+     "en": "almost all of it S and P."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "搬 520 MB 要 0.27 ms，算 344 亿次只要 0.11 ms：时间花在搬运",
+   "chunks": [
+    {
+     "zh": "搬 520 MB 要 0.27 ms，算 344 亿次只要 0.11 ms：",
+     "say": "搬 520 M B 要零点二七毫秒，算 344 亿次只要零点一一毫秒，",
+     "en": "Moving 520 MB takes 0.27 ms; 34.4B FLOPs take only 0.11 ms:"
+    },
+    {
+     "zh": "时间花在搬运",
+     "say": "时间都花在了搬运上。",
+     "en": "the time goes to data movement."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "逐算子执行约 9 次 N² 读写，1160 MB；训练还要存 P",
+   "chunks": [
+    {
+     "zh": "逐算子执行约 9 次 N² 读写，1160 MB；",
+     "say": "逐算子执行，大约有 9 次 N 平方规模的读写，1160 M B；",
+     "en": "Op-by-op execution does ~9 N²-sized reads/writes, 1160 MB;"
+    },
+    {
+     "zh": "训练还要存 P",
+     "say": "训练时还要存下 P。",
+     "en": "training must also store P."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试句：标准注意力慢在 N² 的 S、P 进出 HBM",
+   "chunks": [
+    {
+     "zh": "面试句：标准注意力慢在 N² 的 S、P 进出 HBM",
+     "say": "面试句：标准注意力慢在 N 平方大小的 S 和 P 进出 HBM。",
+     "en": "Interview line: standard attention is slow because N² S and P move via HBM"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "用 fp16 算一行分数 12、9、3：它的上限只有 65504",
+   "chunks": [
+    {
+     "zh": "用 fp16 算一行分数 12、9、3：它的上限只有 65504",
+     "say": "用 F P 16 算一行分数 12、9、3：它的上限只有 65504。",
+     "en": "Compute a row of scores 12, 9, 3 in fp16: its max value is only 65504"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "e^12 ≈ 162755 溢出成 inf，inf ÷ inf = NaN，整行作废",
+   "chunks": [
+    {
+     "zh": "e^12 ≈ 162755 溢出成 inf，inf ÷ inf = NaN，",
+     "say": "e 的 12 次方约等于 162755，溢出成 inf，inf 除以 inf 等于 NaN，",
+     "en": "e^12 ≈ 162755 overflows to inf, and inf ÷ inf = NaN:"
+    },
+    {
+     "zh": "整行作废",
+     "say": "整行作废。",
+     "en": "the whole row is ruined."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先减行最大值 m = 12：分数变成 0、−3、−9",
+   "chunks": [
+    {
+     "zh": "先减行最大值 m = 12：分数变成 0、−3、−9",
+     "say": "先减去行最大值 m，等于 12：分数变成 0、负 3、负 9。",
+     "en": "Subtract the row max m = 12 first: scores become 0, −3, −9"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "指数都 ≤ 1 不会溢出，归一化得 0.9525、0.0474、0.0001",
+   "chunks": [
+    {
+     "zh": "指数都 ≤ 1 不会溢出，",
+     "say": "指数都小于等于 1，不会溢出，",
+     "en": "All exponentials are ≤ 1, so no overflow;"
+    },
+    {
+     "zh": "归一化得 0.9525、0.0474、0.0001",
+     "say": "归一化得到零点九五二五、零点零四七四、零点零零零一。",
+     "en": "normalizing gives 0.9525, 0.0474, 0.0001"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "结果不变：分子分母同乘 e^(−m)，正好约掉",
+   "chunks": [
+    {
+     "zh": "结果不变：分子分母同乘 e^(−m)，正好约掉",
+     "say": "结果不变：分子分母同时乘以 e 的负 m 次方，正好约掉。",
+     "en": "Same result: numerator and denominator both gain e^(−m), which cancels"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代价：m 和 Σ 是整行的量，要看完整行才知道",
+   "chunks": [
+    {
+     "zh": "代价：m 和 Σ 是整行的量，要看完整行才知道",
+     "say": "代价是：m 和求和都是整行的量，要看完整行才知道。",
+     "en": "The catch: m and Σ are row-wide; you need the full row to know them"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "分块时只看块 1 会以为 m = 2.0，块 2 却冒出 3.1",
+   "chunks": [
+    {
+     "zh": "分块时只看块 1 会以为 m = 2.0，块 2 却冒出 3.1",
+     "say": "分块时只看块 1，会以为 m 等于二点零，块 2 却冒出三点一。",
+     "en": "With tiling, block 1 suggests m = 2.0, but block 2 brings 3.1"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试句：减最大值防溢出、不改结果；难点是它要整行信息",
+   "chunks": [
+    {
+     "zh": "面试句：减最大值防溢出、不改结果；",
+     "say": "面试句：减最大值是为了防溢出，而且不改结果；",
+     "en": "Interview line: subtracting the max avoids overflow, result unchanged;"
+    },
+    {
+     "zh": "难点是它要整行信息",
+     "say": "难点是它需要整行的信息。",
+     "en": "the hard part is that it needs the whole row."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "还是这一行，分两块；v 是 V 的一列，目标是 softmax(s)·v",
+   "chunks": [
+    {
+     "zh": "还是这一行，分两块；v 是 V 的一列，",
+     "say": "还是这一行，分成两块；小 v 是 V 的一列，",
+     "en": "Same row, split into two blocks; v is one column of V,"
+    },
+    {
+     "zh": "目标是 softmax(s)·v",
+     "say": "目标是 s 的 softmax 与 v 的点积。",
+     "en": "and the target is softmax(s)·v."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "只维护三个数：最大值 m、分母 l、未归一化的输出 o",
+   "chunks": [
+    {
+     "zh": "只维护三个数：最大值 m、分母 l、未归一化的输出 o",
+     "say": "只维护三个数：最大值 m、分母 l、未归一化的输出 o。",
+     "en": "Keep just three numbers: max m, denominator l, unnormalized output o"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "块 1：最大值 2.0，m = 2.0，再算 e^(s−2.0)",
+   "chunks": [
+    {
+     "zh": "块 1：最大值 2.0，m = 2.0，再算 e^(s−2.0)",
+     "say": "块 1：最大值是二点零，所以 m 等于二点零，再算 e 的 s 减二点零次方。",
+     "en": "Block 1: max is 2.0, so m = 2.0; then compute e^(s−2.0)"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "l 是这四个数的和 1.7141，o 是它们和 v 的加权和 1.3915",
+   "chunks": [
+    {
+     "zh": "l 是这四个数的和 1.7141，",
+     "say": "l 是这四个数的和，一点七一四一，",
+     "en": "l is the sum of these four numbers, 1.7141,"
+    },
+    {
+     "zh": "o 是它们和 v 的加权和 1.3915",
+     "say": "o 是它们对 v 的加权和，一点三九一五。",
+     "en": "and o is their weighted sum with v, 1.3915."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "块 2 出现 3.1 > 2.0：m 换成 3.1，旧 l、o 的基准错了",
+   "chunks": [
+    {
+     "zh": "块 2 出现 3.1 > 2.0：m 换成 3.1，",
+     "say": "块 2 出现了三点一，大于二点零：m 换成三点一，",
+     "en": "Block 2 has 3.1 > 2.0: m becomes 3.1,"
+    },
+    {
+     "zh": "旧 l、o 的基准错了",
+     "say": "旧的 l 和 o，基准就错了。",
+     "en": "so the old l and o use the wrong baseline."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "换基准只差常数：旧量统一乘 α = e^(2.0−3.1) = 0.3329",
+   "chunks": [
+    {
+     "zh": "换基准只差常数：",
+     "say": "换基准只差一个常数：",
+     "en": "Changing the baseline is just a constant factor:"
+    },
+    {
+     "zh": "旧量统一乘 α = e^(2.0−3.1) = 0.3329",
+     "say": "旧量统一乘以阿尔法，等于 e 的二点零减三点一次方，等于零点三三二九。",
+     "en": "scale the old values by α = e^(2.0−3.1) = 0.3329"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "块 2 直接按新的最大值 3.1 算指数",
+   "chunks": [
+    {
+     "zh": "块 2 直接按新的最大值 3.1 算指数",
+     "say": "块 2 直接按新的最大值三点一来算指数。",
+     "en": "Block 2 computes its exponentials directly with the new max 3.1"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "合并分母：l = α × 旧 l + 块 2 的和 = 2.1930",
+   "chunks": [
+    {
+     "zh": "合并分母：l = α × 旧 l + 块 2 的和 = 2.1930",
+     "say": "合并分母：l 等于阿尔法乘以旧 l，加上块 2 的和，等于二点一九三零。",
+     "en": "Merge denominators: l = α × old l + block-2 sum = 2.1930"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "合并输出：o = α × 旧 o + 块 2 的加权和 = −0.1340",
+   "chunks": [
+    {
+     "zh": "合并输出：",
+     "say": "合并输出：",
+     "en": "Merge outputs:"
+    },
+    {
+     "zh": "o = α × 旧 o + 块 2 的加权和 = −0.1340",
+     "say": "o 等于阿尔法乘以旧 o，加上块 2 的加权和，等于负零点一三四零。",
+     "en": "o = α × old o + block-2 weighted sum = −0.1340"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最后除一次：o ÷ l = −0.0611，和一次性 softmax 完全相同",
+   "chunks": [
+    {
+     "zh": "最后除一次：o ÷ l = −0.0611，",
+     "say": "最后除一次：o 除以 l，等于负零点零六一一，",
+     "en": "Divide once at the end: o ÷ l = −0.0611,"
+    },
+    {
+     "zh": "和一次性 softmax 完全相同",
+     "say": "和一次性算 softmax 完全相同。",
+     "en": "exactly matching a one-shot softmax."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "忘了乘 α 直接相加：得到 0.2381，错了",
+   "chunks": [
+    {
+     "zh": "忘了乘 α 直接相加：得到 0.2381，错了",
+     "say": "如果忘了乘阿尔法、直接相加：得到零点二三八一，就错了。",
+     "en": "Forget α and just add them: you get 0.2381, which is wrong"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "推广到多块就是这三行；o 是向量时每列乘同一个 α",
+   "chunks": [
+    {
+     "zh": "推广到多块就是这三行；o 是向量时每列乘同一个 α",
+     "say": "推广到多块就是这三行；o 是向量时，每一列乘同一个阿尔法。",
+     "en": "For many blocks it's these three lines; for vector o, each column uses one α"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试句：维护 m、l、o，最大值一变就把旧量乘 e^(m旧−m新)",
+   "chunks": [
+    {
+     "zh": "面试句：维护 m、l、o，",
+     "say": "面试句：维护 m、l、o，",
+     "en": "Interview line: keep m, l, o;"
+    },
+    {
+     "zh": "最大值一变就把旧量乘 e^(m旧−m新)",
+     "say": "最大值一变，就把旧量乘以 e 的 m 旧减 m 新次方。",
+     "en": "when the max changes, rescale old values by e^(m_old − m_new)"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "分块：Q 切成行块，K 和 V 切成列块；HBM 里只放输入输出",
+   "chunks": [
+    {
+     "zh": "分块：Q 切成行块，K 和 V 切成列块；",
+     "say": "分块：Q 切成行块，K 和 V 切成列块；",
+     "en": "Tiling: split Q into row blocks, and K and V into column blocks;"
+    },
+    {
+     "zh": "HBM 里只放输入输出",
+     "say": "HBM 里只放输入和输出。",
+     "en": "HBM holds only inputs and outputs."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "外层取一个 Qi 放进 SRAM，m、l、acc 清零",
+   "chunks": [
+    {
+     "zh": "外层取一个 Qi 放进 SRAM，m、l、acc 清零",
+     "say": "外层取一个 Q i 放进 SRAM，把 m、l、acc 清零。",
+     "en": "The outer loop loads one Qi into SRAM and zeroes m, l, acc"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "内层依次搬入 Kj、Vj，在 SRAM 里算小块 Sij",
+   "chunks": [
+    {
+     "zh": "内层依次搬入 Kj、Vj，在 SRAM 里算小块 Sij",
+     "say": "内层依次搬入 K j 和 V j，在 SRAM 里算小块 S i j。",
+     "en": "The inner loop loads Kj, Vj in turn and computes the tile Sij in SRAM"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "用 online 更新合进状态，Sij 用完就丢",
+   "chunks": [
+    {
+     "zh": "用 online 更新合进状态，Sij 用完就丢",
+     "say": "用 online 更新合并进状态，S i j 用完就丢。",
+     "en": "An online update merges it into the state; Sij is discarded after use"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "j 往后走只换 Kj、Vj，Qi 和 acc 一直留在 SRAM",
+   "chunks": [
+    {
+     "zh": "j 往后走只换 Kj、Vj，Qi 和 acc 一直留在 SRAM",
+     "say": "j 往后走，只换 K j 和 V j，Q i 和 acc 一直留在 SRAM 里。",
+     "en": "As j advances only Kj, Vj change; Qi and acc stay in SRAM throughout"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "扫完后 Oi = acc ÷ l，和 Li 一起写回 HBM，只写一次",
+   "chunks": [
+    {
+     "zh": "扫完后 Oi = acc ÷ l，和 Li 一起写回 HBM，",
+     "say": "扫完之后，O i 等于 acc 除以 l，和 L i 一起写回 HBM，",
+     "en": "After the sweep, Oi = acc ÷ l is written to HBM together with Li,"
+    },
+    {
+     "zh": "只写一次",
+     "say": "只写一次。",
+     "en": "only once."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一个融合 kernel 算完：S、P 从没进过 HBM",
+   "chunks": [
+    {
+     "zh": "一个融合 kernel 算完：S、P 从没进过 HBM",
+     "say": "一个融合 kernel 就算完了：S 和 P 从来没进过 HBM。",
+     "en": "One fused kernel does it all: S and P never enter HBM"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "N=1024、块 64：SRAM 里共 96 KB；朴素实现的 S、P 要 8 MB",
+   "chunks": [
+    {
+     "zh": "N=1024、块 64：SRAM 里共 96 KB；",
+     "say": "N 等于 1024、块大小 64：SRAM 里一共 96 K B；",
+     "en": "N=1024, block 64: 96 KB in SRAM in total;"
+    },
+    {
+     "zh": "朴素实现的 S、P 要 8 MB",
+     "say": "朴素实现的 S 和 P 要 8 M B。",
+     "en": "a naive S and P would need 8 MB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "数读写：Q 读一遍、O 写一遍，K、V 每个 Q 块重读一遍",
+   "chunks": [
+    {
+     "zh": "数读写：Q 读一遍、O 写一遍，",
+     "say": "数一数读写：Q 读一遍、O 写一遍，",
+     "en": "Counting traffic: Q is read once, O written once,"
+    },
+    {
+     "zh": "K、V 每个 Q 块重读一遍",
+     "say": "K 和 V 对每个 Q 块都要重读一遍。",
+     "en": "and K, V are re-read once per Q block."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "N=8192、块 128：FA 260 MB，理想三步 520，逐算子 1160",
+   "chunks": [
+    {
+     "zh": "N=8192、块 128：FA 260 MB，理想三步 520，",
+     "say": "N 等于 8192、块大小 128：FA 是 260 M B，理想三步是 520，",
+     "en": "N=8192, block 128: FA moves 260 MB, ideal three-step 520,"
+    },
+    {
+     "zh": "逐算子 1160",
+     "say": "逐算子是 1160。",
+     "en": "op-by-op 1160."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "比理想三步只少 2Br/d = 2 倍；一般读写是 Θ(N²d²/M)",
+   "chunks": [
+    {
+     "zh": "比理想三步只少 2Br/d = 2 倍；",
+     "say": "比理想三步只少了 2 B r 除以 d，也就是两倍；",
+     "en": "Only 2Br/d = 2× less than the ideal three-step;"
+    },
+    {
+     "zh": "一般读写是 Θ(N²d²/M)",
+     "say": "一般来说，读写量是西塔 N 平方 d 平方除以 M。",
+     "en": "in general, traffic is Θ(N²d²/M)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试句：读写仍是 N²，系数小；显存从 O(N²) 降到 O(N)",
+   "chunks": [
+    {
+     "zh": "面试句：读写仍是 N²，系数小；",
+     "say": "面试句：读写仍然是 N 的平方，只是系数小；",
+     "en": "Interview line: traffic is still N², with a smaller constant;"
+    },
+    {
+     "zh": "显存从 O(N²) 降到 O(N)",
+     "say": "显存从 O N 平方降到 O N。",
+     "en": "memory drops from O(N²) to O(N)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "因果 mask：query i 只看前 i 个 key，右上三角全是 −∞",
+   "chunks": [
+    {
+     "zh": "因果 mask：query i 只看前 i 个 key，",
+     "say": "因果 mask：query i 只看前 i 个 key，",
+     "en": "Causal mask: query i sees only the first i keys,"
+    },
+    {
+     "zh": "右上三角全是 −∞",
+     "say": "右上三角全是负无穷。",
+     "en": "so the upper-right triangle is all −∞."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "按块分三类：下方整块算，对角块做块内 mask",
+   "chunks": [
+    {
+     "zh": "按块分三类：下方整块算，对角块做块内 mask",
+     "say": "按块分成三类：下方的整块直接算，对角块做块内 mask，",
+     "en": "Three block types: full blocks below are computed, diagonal ones masked inside"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "右上方整块跳过：不读 K、V 也不算，扫到对角线就停",
+   "chunks": [
+    {
+     "zh": "右上方整块跳过：不读 K、V 也不算，扫到对角线就停",
+     "say": "右上方的整块跳过：不读 K、V 也不算，扫到对角线就停。",
+     "en": "Blocks above are skipped: no K/V reads, no compute; stop at the diagonal"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "8×8 块只算 36 块；N=8192 时 4096 块只算 2080 块",
+   "chunks": [
+    {
+     "zh": "8×8 块只算 36 块；",
+     "say": "8 乘 8 的块只算 36 块；",
+     "en": "Of 8×8 blocks only 36 are computed;"
+    },
+    {
+     "zh": "N=8192 时 4096 块只算 2080 块",
+     "say": "N 等于 8192 时，4096 块只算 2080 块。",
+     "en": "at N=8192, only 2080 of 4096 blocks."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "读写 260 降到 134 MB，比逐算子少 8.7 倍，计算也约减半",
+   "chunks": [
+    {
+     "zh": "读写 260 降到 134 MB，比逐算子少 8.7 倍，",
+     "say": "读写从 260 降到 134 M B，比逐算子少八点七倍，",
+     "en": "Traffic drops from 260 to 134 MB, 8.7× less than op-by-op,"
+    },
+    {
+     "zh": "计算也约减半",
+     "say": "计算量也大约减半。",
+     "en": "and compute is roughly halved."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解：这一半是因果结构送的，非因果时一块都跳不了",
+   "chunks": [
+    {
+     "zh": "误解：这一半是因果结构送的，非因果时一块都跳不了",
+     "say": "误解：这一半是因果结构送的，非因果时一块都跳不了。",
+     "en": "Pitfall: this half is a gift of causality; non-causal can't skip any block"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "反向要用 P：标准实现存下 N×N 的 P，每头 128 MB",
+   "chunks": [
+    {
+     "zh": "反向要用 P：标准实现存下 N×N 的 P，每头 128 MB",
+     "say": "反向要用 P：标准实现会存下 N 乘 N 的 P，每个头 128 M B。",
+     "en": "Backward needs P: the standard version stores the N×N P, 128 MB per head"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "FA 不存 P，只存 O 和每行一个数 L = m + log l",
+   "chunks": [
+    {
+     "zh": "FA 不存 P，只存 O 和每行一个数 L = m + log l",
+     "say": "FA 不存 P，只存 O 和每行一个数 L，L 等于 m 加 log l。",
+     "en": "FA stores no P, only O and one number per row: L = m + log l"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 4 节那一行：L = 3.1 + log 2.1930 = 3.8853",
+   "chunks": [
+    {
+     "zh": "第 4 节那一行：L = 3.1 + log 2.1930 = 3.8853",
+     "say": "第 4 节那一行：L 等于三点一加 log 二点一九三零，等于三点八八五三。",
+     "en": "For the row from Section 4: L = 3.1 + log 2.1930 = 3.8853"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "任一概率一步还原：e^(3.1 − 3.8853) = 0.4560",
+   "chunks": [
+    {
+     "zh": "任一概率一步还原：e^(3.1 − 3.8853) = 0.4560",
+     "say": "任一概率一步就能还原：e 的三点一减三点八八五三次方，等于零点四五六零。",
+     "en": "Any probability recovers in one step: e^(3.1 − 3.8853) = 0.4560"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "反向按块走：用 Q、K、L 重算 Pij，再算 dV 和 dP",
+   "chunks": [
+    {
+     "zh": "反向按块走：用 Q、K、L 重算 Pij，再算 dV 和 dP",
+     "say": "反向按块走：用 Q、K、L 重算 P i j，再算 d V 和 d P。",
+     "en": "Backward goes block by block: recompute Pij from Q, K, L, then dV and dP"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "softmax 反向：dS = P ⊙ (dP − D)，D 是每行 Σ P·dP",
+   "chunks": [
+    {
+     "zh": "softmax 反向：dS = P ⊙ (dP − D)，",
+     "say": "softmax 的反向：d S 等于 P 逐元素乘以 d P 减 D，",
+     "en": "Softmax backward: dS = P ⊙ (dP − D),"
+    },
+    {
+     "zh": "D 是每行 Σ P·dP",
+     "say": "D 是每一行 P 乘 d P 的求和。",
+     "en": "where D is the per-row Σ P·dP."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "D 不要整行 P：它就是每行 dO 和 O 的点积",
+   "chunks": [
+    {
+     "zh": "D 不要整行 P：它就是每行 dO 和 O 的点积",
+     "say": "D 不需要整行的 P：它就是每行 d O 和 O 的点积。",
+     "en": "D doesn't need the full row of P: it's just the row-wise dot of dO and O"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再算 dQ、dK；和 autograd 对比误差 ≤ 2.5e-6",
+   "chunks": [
+    {
+     "zh": "再算 dQ、dK；和 autograd 对比误差 ≤ 2.5e-6",
+     "say": "再算 d Q 和 d K；和 autograd 对比，误差小于等于二点五乘十的负六次方。",
+     "en": "Then dQ and dK; versus autograd the error is ≤ 2.5e-6"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代价：反向 FLOPs 8N²d → 10N²d；换来不存 N² 的 P",
+   "chunks": [
+    {
+     "zh": "代价：反向 FLOPs 8N²d → 10N²d；",
+     "say": "代价是：反向 FLOPs 从 8 N 平方 d 变成 10 N 平方 d；",
+     "en": "Cost: backward FLOPs go from 8N²d to 10N²d;"
+    },
+    {
+     "zh": "换来不存 N² 的 P",
+     "say": "换来的是不用存 N 平方的 P。",
+     "en": "in exchange, no N² P is stored."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试句：反向用 L 按块重算 P，以算换存",
+   "chunks": [
+    {
+     "zh": "面试句：反向用 L 按块重算 P，以算换存",
+     "say": "面试句：反向用 L 按块重算 P，以算换存。",
+     "en": "Interview line: backward recomputes P per block from L, trading compute for memory"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "FA2 改了三处，A100 上比 FA1 约快 2 倍",
+   "chunks": [
+    {
+     "zh": "FA2 改了三处，A100 上比 FA1 约快 2 倍",
+     "say": "FA2 改了三处，在 A100 上比 FA1 快大约两倍。",
+     "en": "FA2 changes three things and is about 2× faster than FA1 on A100"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "① FA1 外层是 K/V 块：每轮都要把 Oi、l、m 读出再写回",
+   "chunks": [
+    {
+     "zh": "① FA1 外层是 K/V 块：",
+     "say": "第一，FA1 的外层是 K V 块：",
+     "en": "1) FA1's outer loop is over K/V blocks:"
+    },
+    {
+     "zh": "每轮都要把 Oi、l、m 读出再写回",
+     "say": "每一轮都要把 O i、l、m 读出来再写回去。",
+     "en": "every pass reads Oi, l, m out and writes them back."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "FA2 把 Q 块放外层：Oi 留在片上，最后只写一次",
+   "chunks": [
+    {
+     "zh": "FA2 把 Q 块放外层：Oi 留在片上，最后只写一次",
+     "say": "FA2 把 Q 块放到外层：O i 留在片上，最后只写一次。",
+     "en": "FA2 puts Q blocks outside: Oi stays on-chip and is written once at the end"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "② 矩阵乘 312 TFLOPS，其他运算只有 19.5，贵 16 倍",
+   "chunks": [
+    {
+     "zh": "② 矩阵乘 312 TFLOPS，其他运算只有 19.5，",
+     "say": "第二，矩阵乘有 312 TFLOPS，其他运算只有十九点五，",
+     "en": "2) Matmul runs at 312 TFLOPS, other ops at only 19.5,"
+    },
+    {
+     "zh": "贵 16 倍",
+     "say": "贵了 16 倍。",
+     "en": "making them 16× more expensive."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以每块不除 l，最后才除一次；反向只存 L",
+   "chunks": [
+    {
+     "zh": "所以每块不除 l，最后才除一次；反向只存 L",
+     "say": "所以每块都不除 l，最后才除一次；反向只存 L。",
+     "en": "So don't divide by l per block, only once at the end; backward stores only L"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "③ batch 1、32 个头只有 32 个线程块，108 个 SM 大多闲着",
+   "chunks": [
+    {
+     "zh": "③ batch 1、32 个头只有 32 个线程块，",
+     "say": "第三，batch 为 1、32 个头时，只有 32 个线程块，",
+     "en": "3) Batch 1 with 32 heads gives only 32 thread blocks;"
+    },
+    {
+     "zh": "108 个 SM 大多闲着",
+     "say": "108 个 SM 大多都闲着。",
+     "en": "most of the 108 SMs sit idle."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "FA2 再按 Q 块切：64 × 32 = 2048 个线程块，SM 吃满",
+   "chunks": [
+    {
+     "zh": "FA2 再按 Q 块切：64 × 32 = 2048 个线程块，",
+     "say": "FA2 再按 Q 块切：64 乘 32，等于 2048 个线程块，",
+     "en": "FA2 also splits by Q block: 64 × 32 = 2048 thread blocks,"
+    },
+    {
+     "zh": "SM 吃满",
+     "say": "把 SM 全部吃满。",
+     "en": "saturating the SMs."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解 1：FA 是近似。其实是精确的，差 3e-7 只是浮点舍入",
+   "chunks": [
+    {
+     "zh": "误解 1：FA 是近似。其实是精确的，",
+     "say": "误解 1：FA 是近似。其实它是精确的，",
+     "en": "Misconception 1: FA is approximate. It's actually exact;"
+    },
+    {
+     "zh": "差 3e-7 只是浮点舍入",
+     "say": "差的三乘十的负七次方只是浮点舍入。",
+     "en": "the 3e-7 gap is just floating-point rounding."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解 2：FA 减少 FLOPs。前向仍是 4N²d，反向还多算",
+   "chunks": [
+    {
+     "zh": "误解 2：FA 减少 FLOPs。前向仍是 4N²d，",
+     "say": "误解 2：FA 减少了 FLOPs。其实前向仍是 4 N 平方 d，",
+     "en": "Misconception 2: FA cuts FLOPs. Forward is still 4N²d,"
+    },
+    {
+     "zh": "反向还多算",
+     "say": "反向还要多算。",
+     "en": "and backward computes even more."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解 3：FA 是 O(N)。只有显存是 O(N)，计算仍是 O(N²d)",
+   "chunks": [
+    {
+     "zh": "误解 3：FA 是 O(N)。只有显存是 O(N)，",
+     "say": "误解 3：FA 是 O N。其实只有显存是 O N，",
+     "en": "Misconception 3: FA is O(N). Only memory is O(N);"
+    },
+    {
+     "zh": "计算仍是 O(N²d)",
+     "say": "计算仍是 O N 平方 d。",
+     "en": "compute is still O(N²d)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答：先讲访存瓶颈，再讲分块和 online softmax",
+   "chunks": [
+    {
+     "zh": "面试这样答：先讲访存瓶颈，",
+     "say": "面试这样答：先讲访存瓶颈，",
+     "en": "In interviews: start with the memory bottleneck,"
+    },
+    {
+     "zh": "再讲分块和 online softmax",
+     "say": "再讲分块和 online softmax，",
+     "en": "then tiling and online softmax,"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最后补反向重算，以及精确、FLOPs 不变",
+   "chunks": [
+    {
+     "zh": "最后补反向重算，以及精确、FLOPs 不变",
+     "say": "最后补上反向重算，以及结果精确、FLOPs 不变。",
+     "en": "and finish with backward recomputation, exactness, and unchanged FLOPs"
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "慢在 N² 的 S、P 进出 HBM，不在 FLOPs",
+   "chunks": [
+    {
+     "zh": "慢在 N² 的 S、P 进出 HBM，不在 FLOPs",
+     "say": "慢在 N 平方的 S 和 P 进出 HBM，不在 FLOPs。",
+     "en": "The cost is N² S and P moving through HBM, not FLOPs"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "online softmax：维护 m、l、o，最大值变了乘 e^(m旧−m新)",
+   "chunks": [
+    {
+     "zh": "online softmax：维护 m、l、o，",
+     "say": "online softmax：维护 m、l、o，",
+     "en": "Online softmax: keep m, l, o;"
+    },
+    {
+     "zh": "最大值变了乘 e^(m旧−m新)",
+     "say": "最大值变了，就乘以 e 的 m 旧减 m 新次方。",
+     "en": "when the max changes, multiply by e^(m_old − m_new)"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "分块后 S、P 只在 SRAM：读写 Θ(N²d²/M)，显存 O(N)",
+   "chunks": [
+    {
+     "zh": "分块后 S、P 只在 SRAM：读写 Θ(N²d²/M)，",
+     "say": "分块后 S 和 P 只在 SRAM 里：读写量是西塔 N 平方 d 平方除以 M，",
+     "en": "With tiling, S and P live only in SRAM: traffic Θ(N²d²/M),"
+    },
+    {
+     "zh": "显存 O(N)",
+     "say": "显存是 O N。",
+     "en": "memory O(N)."
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "反向只存 L = m + log l，按块重算 P：以算换存",
+   "chunks": [
+    {
+     "zh": "反向只存 L = m + log l，按块重算 P：以算换存",
+     "say": "反向只存 L，等于 m 加 log l，按块重算 P：以算换存。",
+     "en": "Backward stores only L = m + log l, recomputing P per block: compute for memory"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "FA2：Q 块放外层、最后才除 l、沿序列并行",
+   "chunks": [
+    {
+     "zh": "FA2：Q 块放外层、最后才除 l、沿序列并行",
+     "say": "FA2：Q 块放外层、最后才除 l、沿序列并行。",
+     "en": "FA2: Q blocks outside, divide by l only at the end, parallel over sequence"
+    }
+   ]
+  }
+ ]
+}

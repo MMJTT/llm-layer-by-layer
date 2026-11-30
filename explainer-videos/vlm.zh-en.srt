@@ -1,0 +1,620 @@
+1
+00:00:00,050 --> 00:00:04,264
+VLM：一张图怎么变成一句话｜预处理
+VLM: how one image becomes a sentence | Preprocessing
+
+2
+00:00:04,284 --> 00:00:07,811
+Patch Embedding · ViT · 连接器 · 拼接
+Patch Embedding · ViT · Connector · Concatenation
+
+3
+00:00:07,831 --> 00:00:10,345
+训练 · 切图
+Training · Image tiling
+
+4
+00:00:11,183 --> 00:00:14,539
+起点：一张 5712×4284 的照片，
+Start: a 5712×4284 photo,
+
+5
+00:00:14,559 --> 00:00:18,330
+每个像素 3 个 0~255 的整数。
+each pixel is 3 integers from 0 to 255.
+
+6
+00:00:18,350 --> 00:00:23,763
+比如左上角这个像素是 (51, 18, 1)。
+For example, the top-left pixel is (51, 18, 1).
+
+7
+00:00:23,783 --> 00:00:29,306
+第一步：直接拉伸到 512×512，不保长宽比，
+Step 1: stretch directly to 512×512, ignoring aspect ratio,
+
+8
+00:00:29,326 --> 00:00:31,885
+图被压扁。
+so the image gets squashed.
+
+9
+00:00:33,117 --> 00:00:39,063
+第二步 rescale：除以 255，0~255 变成 0~1。
+Step 2, rescale: divide by 255, mapping 0–255 to 0–1.
+
+10
+00:00:39,083 --> 00:00:43,579
+第三步 normalize：(x − 0.5)/0.5，
+Step 3, normalize: (x − 0.5)/0.5,
+
+11
+00:00:43,599 --> 00:00:46,819
+51 变成 −0.600。
+so 51 becomes −0.600.
+
+12
+00:00:47,550 --> 00:00:54,918
+得到 3 张 512×512 的数字矩阵，共 786,432 个数。
+We get three 512×512 matrices, 786,432 numbers in total.
+
+13
+00:00:55,150 --> 00:00:58,375
+面试先把预处理说全。
+In an interview, first describe preprocessing completely.
+
+14
+00:01:01,617 --> 00:01:08,330
+按 16×16 切块：每边 32 块，共 1024 个 patch。
+Split into 16×16 patches: 32 per side, 1024 patches in total.
+
+15
+00:01:08,350 --> 00:01:12,125
+蛋上这块在第 16 行第 16 列，
+The patch on the egg is at row 16, column 16;
+
+16
+00:01:12,145 --> 00:01:15,597
+按行展平排第 528 个。
+flattened row by row, it is patch number 528.
+
+17
+00:01:15,617 --> 00:01:20,589
+每块 16×16×3 = 768 个数，
+Each patch has 16×16×3 = 768 numbers,
+
+18
+00:01:20,609 --> 00:01:24,353
+拉平成一个 768 维向量。
+flattened into a 768-dim vector.
+
+19
+00:01:24,583 --> 00:01:28,988
+Patch Embedding 是卷积：768 个核，
+Patch Embedding is a convolution: 768 kernels,
+
+20
+00:01:29,008 --> 00:01:31,597
+每个和 patch 一样大。
+each the same size as a patch.
+
+21
+00:01:31,617 --> 00:01:37,453
+核和 patch 逐项相乘再相加：亮度模板得 1.65。
+Multiply kernel and patch elementwise, then sum: the brightness template gives 1.65.
+
+22
+00:01:38,083 --> 00:01:45,914
+竖边模板得 −0.10。768 个核，就给出 768 个数。
+The vertical-edge template gives −0.10. 768 kernels yield 768 numbers.
+
+23
+00:01:46,150 --> 00:01:51,318
+块不重叠，卷积就是拉平后乘同一个矩阵：
+Patches don't overlap, so the conv is just flatten-then-multiply by one matrix:
+
+24
+00:01:51,338 --> 00:01:55,349
+一个 59 万参数的线性层。
+a linear layer with 590K parameters.
+
+25
+00:01:56,083 --> 00:01:59,532
+但注意力不管顺序：patch 打乱，
+But attention ignores order: shuffle the patches,
+
+26
+00:01:59,552 --> 00:02:02,555
+输出也只是跟着打乱。
+and the output is just shuffled the same way.
+
+27
+00:02:03,717 --> 00:02:08,593
+所以每个位置配一个可学习的 768 维向量，
+So each position gets a learnable 768-dim vector;
+
+28
+00:02:08,613 --> 00:02:12,293
+蛋那块加第 528 行。
+the egg patch adds row 528.
+
+29
+00:02:12,550 --> 00:02:16,959
+学到的编码呈十字形：同行同列最像，
+The learned embeddings form a cross: same row or column are most similar;
+
+30
+00:02:16,979 --> 00:02:20,275
+模型自己学会了二维。
+the model learned 2D structure on its own.
+
+31
+00:02:21,517 --> 00:02:24,890
+面试这样答 Patch Embedding。
+Here's how to answer Patch Embedding in an interview.
+
+32
+00:02:28,150 --> 00:02:33,350
+每层：自注意力 + MLP，各配 LayerNorm 和残差，
+Each layer: self-attention + MLP, each with LayerNorm and a residual,
+
+33
+00:02:33,370 --> 00:02:35,497
+叠 12 层。
+stacked 12 layers deep.
+
+34
+00:02:35,517 --> 00:02:42,979
+每层约 709 万参数，12 层加嵌入共 8640 万。
+About 7.09M params per layer; 12 layers plus embeddings total 86.4M.
+
+35
+00:02:43,917 --> 00:02:48,703
+注意力是双向的：每块都看全图 1024 块，
+Attention is bidirectional: every patch sees all 1024 patches,
+
+36
+00:02:48,723 --> 00:02:50,730
+没有因果掩码。
+with no causal mask.
+
+37
+00:02:50,750 --> 00:02:55,427
+每头每层 1024×1024 个分数，
+Each head in each layer has 1024×1024 scores;
+
+38
+00:02:55,447 --> 00:03:00,664
+12 层 12 头共约 1.51 亿。
+12 layers × 12 heads total about 151M.
+
+39
+00:03:01,417 --> 00:03:05,972
+用 PCA 给每层特征染色：进 ViT 前，
+Color each layer's features with PCA: before entering the ViT,
+
+40
+00:03:05,992 --> 00:03:08,866
+颜色只跟像素走。
+colors simply follow the pixels.
+
+41
+00:03:09,117 --> 00:03:12,674
+第 3 层还像原图；到第 7 层，
+Layer 3 still looks like the photo; by layer 7,
+
+42
+00:03:12,694 --> 00:03:15,863
+碗、蛋、桌面各成一色。
+the bowl, egg, and table each get their own color.
+
+43
+00:03:16,617 --> 00:03:21,482
+末层又变花：SigLIP 为全局图文匹配训练，
+The last layer turns noisy again: SigLIP is trained for global image-text matching,
+
+44
+00:03:21,502 --> 00:03:24,307
+偏全局语义。
+so it leans toward global semantics.
+
+45
+00:03:25,050 --> 00:03:27,388
+SigLIP 没有 [CLS]：
+SigLIP has no [CLS] token:
+
+46
+00:03:27,408 --> 00:03:31,263
+1024 个 patch 输出全部交给连接器。
+all 1024 patch outputs go to the connector.
+
+47
+00:03:31,283 --> 00:03:37,142
+CLIP 多一个 [CLS]，共 577 个；LLaVA 扔掉它，
+CLIP adds a [CLS], 577 in total; LLaVA drops it
+
+48
+00:03:37,162 --> 00:03:40,087
+只用 576 个 patch。
+and uses only the 576 patches.
+
+49
+00:03:40,983 --> 00:03:44,564
+面试这样答视觉编码器。
+Here's how to answer the vision encoder in an interview.
+
+50
+00:03:47,817 --> 00:03:55,430
+ViT 输出 768 维，LLM 词向量 576 维：对不上。
+The ViT outputs 768 dims, but LLM embeddings are 576 dims: a mismatch.
+
+51
+00:03:55,450 --> 00:04:02,745
+空间也不同：和最近的词向量，余弦平均只有 0.168。
+Different spaces too: mean cosine to the nearest word embedding is only 0.168.
+
+52
+00:04:02,983 --> 00:04:08,433
+1024 个直接进 LLM：序列 1039，
+Feeding all 1024 into the LLM: sequence length 1039,
+
+53
+00:04:08,453 --> 00:04:12,238
+注意力分数多约 173 倍。
+about 173× more attention scores.
+
+54
+00:04:13,683 --> 00:04:17,297
+Pixel Shuffle：每 4×4 个相邻 patch 拼成一个，
+Pixel Shuffle: every 4×4 neighboring patches merge into one,
+
+55
+00:04:17,317 --> 00:04:20,340
+1024 变 64。
+turning 1024 into 64.
+
+56
+00:04:20,583 --> 00:04:22,649
+token 0 由 patch 0~3、
+Token 0 is built from patches 0–3,
+
+57
+00:04:22,669 --> 00:04:29,851
+32~35、64~67、96~99 拼成。
+32–35, 64–67, and 96–99.
+
+58
+00:04:30,583 --> 00:04:37,182
+蛋那块 patch 528，落在 token 36 的第 0~767 维。
+The egg patch 528 lands in dims 0–767 of token 36.
+
+59
+00:04:37,917 --> 00:04:42,032
+这只是 reshape：16 × 768 = 12288 维，
+It's just a reshape: 16 × 768 = 12288 dims,
+
+60
+00:04:42,052 --> 00:04:46,158
+token 少 16 倍，数一个不丢。
+16× fewer tokens, not a single number lost.
+
+61
+00:04:47,283 --> 00:04:53,316
+再学一个线性层 12288 → 576：708 万参数，
+Then learn a 12288 → 576 linear layer: 7.08M params,
+
+62
+00:04:53,336 --> 00:04:56,049
+投进词向量空间。
+projecting into the word embedding space.
+
+63
+00:04:57,083 --> 00:04:59,824
+MLP 类：LLaVA 用两层 MLP，
+MLP type: LLaVA uses a two-layer MLP,
+
+64
+00:04:59,844 --> 00:05:03,063
+576 个 token 一个不减。
+keeping all 576 tokens.
+
+65
+00:05:03,083 --> 00:05:06,187
+Q-Former、Resampler：
+Q-Former and Resampler:
+
+66
+00:05:06,207 --> 00:05:10,505
+用固定 32 或 64 个 query 去读图。
+use a fixed 32 or 64 queries to read the image.
+
+67
+00:05:10,750 --> 00:05:16,785
+合并类：SmolVLM 合 16 个，Qwen2-VL 合 4 个，
+Merging type: SmolVLM merges 16, Qwen2-VL merges 4,
+
+68
+00:05:16,805 --> 00:05:19,118
+再投影。
+then projects.
+
+69
+00:05:19,850 --> 00:05:23,636
+常见误解：连接器只是改个形状。
+Common misconception: the connector just reshapes.
+
+70
+00:05:25,883 --> 00:05:29,075
+面试这样答连接器。
+Here's how to answer the connector in an interview.
+
+71
+00:05:32,317 --> 00:05:35,347
+提示词里有 64 个 <image> 占位符，
+The prompt has 64 <image> placeholders,
+
+72
+00:05:35,367 --> 00:05:40,181
+加 15 个其他 token，共 79 个。
+plus 15 other tokens, 79 in total.
+
+73
+00:05:40,417 --> 00:05:44,106
+先查词表得到 [79, 576]，
+First look up the vocab to get a [79, 576] matrix,
+
+74
+00:05:44,126 --> 00:05:48,130
+再把 64 个占位位置换成图片 token。
+then replace the 64 placeholder positions with image tokens.
+
+75
+00:05:48,150 --> 00:05:55,141
+代码就一行：按布尔掩码覆盖，占位符的词向量用不上。
+One line of code: overwrite by a boolean mask; placeholder embeddings go unused.
+
+76
+00:05:55,883 --> 00:05:59,277
+位置 id 照常 0 到 78 连续编号，
+Position ids run 0 to 78 as usual,
+
+77
+00:05:59,297 --> 00:06:02,063
+图片和文字一视同仁。
+treating image and text tokens alike.
+
+78
+00:06:02,083 --> 00:06:06,191
+mask 是 79 个 1；LLM 是因果的，
+The mask is 79 ones; the LLM is causal,
+
+79
+00:06:06,211 --> 00:06:09,793
+图片 token 也只能往前看。
+so image tokens can only attend to earlier positions.
+
+80
+00:06:10,050 --> 00:06:16,119
+Qwen2-VL 改用三维位置 (t, h, w)，叫 M-RoPE。
+Qwen2-VL uses 3D positions (t, h, w), called M-RoPE.
+
+81
+00:06:16,350 --> 00:06:18,290
+30 层读完；
+After all 30 layers,
+
+82
+00:06:18,310 --> 00:06:23,897
+最后一个位置经 lm_head 出 49280 个分数。
+the last position goes through lm_head to produce 49280 logits.
+
+83
+00:06:23,917 --> 00:06:31,473
+最高的是 An，概率 0.58；其次 In 0.14、A 0.12。
+Top is "An" at 0.58; next "In" 0.14 and "A" 0.12.
+
+84
+00:06:31,717 --> 00:06:35,880
+贪心选出 An，接到末尾再算下一个词；
+Greedy picks "An", appends it, and computes the next token;
+
+85
+00:06:35,900 --> 00:06:39,515
+图片的 KV 一直留在缓存里。
+the image KV stays in the cache throughout.
+
+86
+00:06:39,750 --> 00:06:43,170
+常见误解：LLM 在看图片。
+Common misconception: the LLM is looking at the image.
+
+87
+00:06:45,417 --> 00:06:48,422
+面试这样答拼接。
+Here's how to answer concatenation in an interview.
+
+88
+00:06:51,683 --> 00:06:52,975
+三部件：
+Three components:
+
+89
+00:06:52,995 --> 00:07:00,597
+ViT 8640 万、连接器 708 万、LLM 1.35 亿参数。
+ViT 86.4M, connector 7.08M, LLM 135M parameters.
+
+90
+00:07:00,617 --> 00:07:06,701
+阶段一 预对齐：冻结 ViT 和 LLM，只训连接器，
+Stage 1, pre-alignment: freeze the ViT and LLM, train only the connector,
+
+91
+00:07:06,721 --> 00:07:09,580
+只占 3.1%。
+just 3.1% of params.
+
+92
+00:07:10,317 --> 00:07:13,367
+为什么？连接器起初是随机的，
+Why? The connector starts out random,
+
+93
+00:07:13,387 --> 00:07:18,059
+这时放开 LLM 会被噪声带坏。
+and unfreezing the LLM now would let the noise corrupt it.
+
+94
+00:07:18,617 --> 00:07:25,779
+阶段二 指令微调：放开 LLM 和连接器，可训约 62%，
+Stage 2, instruction tuning: unfreeze LLM and connector, ~62% trainable,
+
+95
+00:07:25,799 --> 00:07:28,470
+ViT 常冻结。
+with the ViT usually frozen.
+
+96
+00:07:29,717 --> 00:07:34,389
+loss 只算回答 token：提示的 79 个位置，
+Loss covers only answer tokens: for the 79 prompt positions,
+
+97
+00:07:34,409 --> 00:07:37,031
+标签都是 −100。
+labels are all −100.
+
+98
+00:07:37,583 --> 00:07:40,146
+最后一个提示位置预测 An：
+The last prompt position predicts "An":
+
+99
+00:07:40,166 --> 00:07:45,025
+loss = −ln 0.58 = 0.54。
+loss = −ln 0.58 = 0.54.
+
+100
+00:07:45,783 --> 00:07:49,794
+图片 token 是连续向量，没有词表 id，
+Image tokens are continuous vectors with no vocab id,
+
+101
+00:07:49,814 --> 00:07:52,410
+本来就没法预测。
+so they can't be predicted anyway.
+
+102
+00:07:53,150 --> 00:07:57,078
+常见误解：VLM 也在生成图片 token。
+Common misconception: VLMs also generate image tokens.
+
+103
+00:07:59,317 --> 00:08:02,680
+面试这样答训练流程。
+Here's how to answer the training pipeline in an interview.
+
+104
+00:08:05,917 --> 00:08:12,196
+固定 512 会丢细节。切图：先等比缩到长边 2048，
+A fixed 512 loses detail. Tiling: first resize so the long side is 2048,
+
+105
+00:08:12,216 --> 00:08:16,178
+即 2048×1536。
+i.e. 2048×1536.
+
+106
+00:08:16,417 --> 00:08:22,121
+4 列 × 3 行，切成 12 块 512×512。
+4 columns × 3 rows, cut into 12 tiles of 512×512.
+
+107
+00:08:22,383 --> 00:08:24,749
+再加一张全局缩略图：
+Add one global thumbnail:
+
+108
+00:08:24,769 --> 00:08:31,616
+13 × 64 = 832 个视觉 token，序列 874。
+13 × 64 = 832 visual tokens, sequence length 874.
+
+109
+00:08:32,550 --> 00:08:37,497
+序列从 79 涨到 874，约 11 倍；
+The sequence grows from 79 to 874, about 11×;
+
+110
+00:08:37,517 --> 00:08:43,689
+注意力分数随长度平方，涨约 122 倍。
+attention scores scale with length squared, about 122× more.
+
+111
+00:08:44,150 --> 00:08:49,267
+ViT 要跑 13 遍；每个 token 缓存 11520 个数，
+The ViT runs 13 times; each token caches 11520 numbers,
+
+112
+00:08:49,287 --> 00:08:52,328
+KV cache 也涨 11 倍。
+so the KV cache also grows 11×.
+
+113
+00:08:53,583 --> 00:08:59,764
+Qwen2-VL 不切块：每 28×28 像素一个 token，
+Qwen2-VL doesn't tile: one token per 28×28 pixels,
+
+114
+00:08:59,784 --> 00:09:03,330
+分辨率直接换成 token 数。
+so resolution maps directly to token count.
+
+115
+00:09:05,583 --> 00:09:09,243
+常见误解：视觉 token 多多益善。
+Common misconception: more visual tokens is always better.
+
+116
+00:09:11,483 --> 00:09:14,875
+面试这样答高分辨率。
+Here's how to answer high resolution in an interview.
+
+117
+00:09:17,917 --> 00:09:19,763
+记住这几点
+Key takeaways
+
+118
+00:09:19,783 --> 00:09:27,963
+512×512 → 1024 个 16×16 patch，每块 768 个数
+512×512 → 1024 patches of 16×16, 768 numbers each
+
+119
+00:09:27,983 --> 00:09:33,530
+Patch Embedding 就是一个线性层，位置编码可学习
+Patch Embedding is just a linear layer; position embeddings are learned
+
+120
+00:09:33,550 --> 00:09:35,957
+Pixel Shuffle 合 16 块，
+Pixel Shuffle merges 16 patches,
+
+121
+00:09:35,977 --> 00:09:40,130
+再学一个 12288 → 576 投影
+then learns a 12288 → 576 projection
+
+122
+00:09:40,150 --> 00:09:45,797
+64 个图片 token 覆盖占位符，按普通 token 读
+64 image tokens overwrite placeholders and are read like normal tokens
+
+123
+00:09:45,817 --> 00:09:52,630
+先只训连接器对齐，再放开 LLM；loss 只算回答
+Train only the connector to align, then unfreeze the LLM; loss on answers only
+
+124
+00:09:52,650 --> 00:10:00,193
+切图 832 个视觉 token：序列 ×11，注意力 ×122
+Tiling gives 832 visual tokens: sequence ×11, attention ×122
+

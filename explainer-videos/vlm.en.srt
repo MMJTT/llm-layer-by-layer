@@ -1,0 +1,496 @@
+1
+00:00:00,050 --> 00:00:04,264
+VLM: how one image becomes a sentence | Preprocessing
+
+2
+00:00:04,284 --> 00:00:07,811
+Patch Embedding · ViT · Connector · Concatenation
+
+3
+00:00:07,831 --> 00:00:10,345
+Training · Image tiling
+
+4
+00:00:11,183 --> 00:00:14,539
+Start: a 5712×4284 photo,
+
+5
+00:00:14,559 --> 00:00:18,330
+each pixel is 3 integers from 0 to 255.
+
+6
+00:00:18,350 --> 00:00:23,763
+For example, the top-left pixel is (51, 18, 1).
+
+7
+00:00:23,783 --> 00:00:29,306
+Step 1: stretch directly to 512×512, ignoring aspect ratio,
+
+8
+00:00:29,326 --> 00:00:31,885
+so the image gets squashed.
+
+9
+00:00:33,117 --> 00:00:39,063
+Step 2, rescale: divide by 255, mapping 0–255 to 0–1.
+
+10
+00:00:39,083 --> 00:00:43,579
+Step 3, normalize: (x − 0.5)/0.5,
+
+11
+00:00:43,599 --> 00:00:46,819
+so 51 becomes −0.600.
+
+12
+00:00:47,550 --> 00:00:54,918
+We get three 512×512 matrices, 786,432 numbers in total.
+
+13
+00:00:55,150 --> 00:00:58,375
+In an interview, first describe preprocessing completely.
+
+14
+00:01:01,617 --> 00:01:08,330
+Split into 16×16 patches: 32 per side, 1024 patches in total.
+
+15
+00:01:08,350 --> 00:01:12,125
+The patch on the egg is at row 16, column 16;
+
+16
+00:01:12,145 --> 00:01:15,597
+flattened row by row, it is patch number 528.
+
+17
+00:01:15,617 --> 00:01:20,589
+Each patch has 16×16×3 = 768 numbers,
+
+18
+00:01:20,609 --> 00:01:24,353
+flattened into a 768-dim vector.
+
+19
+00:01:24,583 --> 00:01:28,988
+Patch Embedding is a convolution: 768 kernels,
+
+20
+00:01:29,008 --> 00:01:31,597
+each the same size as a patch.
+
+21
+00:01:31,617 --> 00:01:37,453
+Multiply kernel and patch elementwise, then sum: the brightness template gives 1.65.
+
+22
+00:01:38,083 --> 00:01:45,914
+The vertical-edge template gives −0.10. 768 kernels yield 768 numbers.
+
+23
+00:01:46,150 --> 00:01:51,318
+Patches don't overlap, so the conv is just flatten-then-multiply by one matrix:
+
+24
+00:01:51,338 --> 00:01:55,349
+a linear layer with 590K parameters.
+
+25
+00:01:56,083 --> 00:01:59,532
+But attention ignores order: shuffle the patches,
+
+26
+00:01:59,552 --> 00:02:02,555
+and the output is just shuffled the same way.
+
+27
+00:02:03,717 --> 00:02:08,593
+So each position gets a learnable 768-dim vector;
+
+28
+00:02:08,613 --> 00:02:12,293
+the egg patch adds row 528.
+
+29
+00:02:12,550 --> 00:02:16,959
+The learned embeddings form a cross: same row or column are most similar;
+
+30
+00:02:16,979 --> 00:02:20,275
+the model learned 2D structure on its own.
+
+31
+00:02:21,517 --> 00:02:24,890
+Here's how to answer Patch Embedding in an interview.
+
+32
+00:02:28,150 --> 00:02:33,350
+Each layer: self-attention + MLP, each with LayerNorm and a residual,
+
+33
+00:02:33,370 --> 00:02:35,497
+stacked 12 layers deep.
+
+34
+00:02:35,517 --> 00:02:42,979
+About 7.09M params per layer; 12 layers plus embeddings total 86.4M.
+
+35
+00:02:43,917 --> 00:02:48,703
+Attention is bidirectional: every patch sees all 1024 patches,
+
+36
+00:02:48,723 --> 00:02:50,730
+with no causal mask.
+
+37
+00:02:50,750 --> 00:02:55,427
+Each head in each layer has 1024×1024 scores;
+
+38
+00:02:55,447 --> 00:03:00,664
+12 layers × 12 heads total about 151M.
+
+39
+00:03:01,417 --> 00:03:05,972
+Color each layer's features with PCA: before entering the ViT,
+
+40
+00:03:05,992 --> 00:03:08,866
+colors simply follow the pixels.
+
+41
+00:03:09,117 --> 00:03:12,674
+Layer 3 still looks like the photo; by layer 7,
+
+42
+00:03:12,694 --> 00:03:15,863
+the bowl, egg, and table each get their own color.
+
+43
+00:03:16,617 --> 00:03:21,482
+The last layer turns noisy again: SigLIP is trained for global image-text matching,
+
+44
+00:03:21,502 --> 00:03:24,307
+so it leans toward global semantics.
+
+45
+00:03:25,050 --> 00:03:27,388
+SigLIP has no [CLS] token:
+
+46
+00:03:27,408 --> 00:03:31,263
+all 1024 patch outputs go to the connector.
+
+47
+00:03:31,283 --> 00:03:37,142
+CLIP adds a [CLS], 577 in total; LLaVA drops it
+
+48
+00:03:37,162 --> 00:03:40,087
+and uses only the 576 patches.
+
+49
+00:03:40,983 --> 00:03:44,564
+Here's how to answer the vision encoder in an interview.
+
+50
+00:03:47,817 --> 00:03:55,430
+The ViT outputs 768 dims, but LLM embeddings are 576 dims: a mismatch.
+
+51
+00:03:55,450 --> 00:04:02,745
+Different spaces too: mean cosine to the nearest word embedding is only 0.168.
+
+52
+00:04:02,983 --> 00:04:08,433
+Feeding all 1024 into the LLM: sequence length 1039,
+
+53
+00:04:08,453 --> 00:04:12,238
+about 173× more attention scores.
+
+54
+00:04:13,683 --> 00:04:17,297
+Pixel Shuffle: every 4×4 neighboring patches merge into one,
+
+55
+00:04:17,317 --> 00:04:20,340
+turning 1024 into 64.
+
+56
+00:04:20,583 --> 00:04:22,649
+Token 0 is built from patches 0–3,
+
+57
+00:04:22,669 --> 00:04:29,851
+32–35, 64–67, and 96–99.
+
+58
+00:04:30,583 --> 00:04:37,182
+The egg patch 528 lands in dims 0–767 of token 36.
+
+59
+00:04:37,917 --> 00:04:42,032
+It's just a reshape: 16 × 768 = 12288 dims,
+
+60
+00:04:42,052 --> 00:04:46,158
+16× fewer tokens, not a single number lost.
+
+61
+00:04:47,283 --> 00:04:53,316
+Then learn a 12288 → 576 linear layer: 7.08M params,
+
+62
+00:04:53,336 --> 00:04:56,049
+projecting into the word embedding space.
+
+63
+00:04:57,083 --> 00:04:59,824
+MLP type: LLaVA uses a two-layer MLP,
+
+64
+00:04:59,844 --> 00:05:03,063
+keeping all 576 tokens.
+
+65
+00:05:03,083 --> 00:05:06,187
+Q-Former and Resampler:
+
+66
+00:05:06,207 --> 00:05:10,505
+use a fixed 32 or 64 queries to read the image.
+
+67
+00:05:10,750 --> 00:05:16,785
+Merging type: SmolVLM merges 16, Qwen2-VL merges 4,
+
+68
+00:05:16,805 --> 00:05:19,118
+then projects.
+
+69
+00:05:19,850 --> 00:05:23,636
+Common misconception: the connector just reshapes.
+
+70
+00:05:25,883 --> 00:05:29,075
+Here's how to answer the connector in an interview.
+
+71
+00:05:32,317 --> 00:05:35,347
+The prompt has 64 <image> placeholders,
+
+72
+00:05:35,367 --> 00:05:40,181
+plus 15 other tokens, 79 in total.
+
+73
+00:05:40,417 --> 00:05:44,106
+First look up the vocab to get a [79, 576] matrix,
+
+74
+00:05:44,126 --> 00:05:48,130
+then replace the 64 placeholder positions with image tokens.
+
+75
+00:05:48,150 --> 00:05:55,141
+One line of code: overwrite by a boolean mask; placeholder embeddings go unused.
+
+76
+00:05:55,883 --> 00:05:59,277
+Position ids run 0 to 78 as usual,
+
+77
+00:05:59,297 --> 00:06:02,063
+treating image and text tokens alike.
+
+78
+00:06:02,083 --> 00:06:06,191
+The mask is 79 ones; the LLM is causal,
+
+79
+00:06:06,211 --> 00:06:09,793
+so image tokens can only attend to earlier positions.
+
+80
+00:06:10,050 --> 00:06:16,119
+Qwen2-VL uses 3D positions (t, h, w), called M-RoPE.
+
+81
+00:06:16,350 --> 00:06:18,290
+After all 30 layers,
+
+82
+00:06:18,310 --> 00:06:23,897
+the last position goes through lm_head to produce 49280 logits.
+
+83
+00:06:23,917 --> 00:06:31,473
+Top is "An" at 0.58; next "In" 0.14 and "A" 0.12.
+
+84
+00:06:31,717 --> 00:06:35,880
+Greedy picks "An", appends it, and computes the next token;
+
+85
+00:06:35,900 --> 00:06:39,515
+the image KV stays in the cache throughout.
+
+86
+00:06:39,750 --> 00:06:43,170
+Common misconception: the LLM is looking at the image.
+
+87
+00:06:45,417 --> 00:06:48,422
+Here's how to answer concatenation in an interview.
+
+88
+00:06:51,683 --> 00:06:52,975
+Three components:
+
+89
+00:06:52,995 --> 00:07:00,597
+ViT 86.4M, connector 7.08M, LLM 135M parameters.
+
+90
+00:07:00,617 --> 00:07:06,701
+Stage 1, pre-alignment: freeze the ViT and LLM, train only the connector,
+
+91
+00:07:06,721 --> 00:07:09,580
+just 3.1% of params.
+
+92
+00:07:10,317 --> 00:07:13,367
+Why? The connector starts out random,
+
+93
+00:07:13,387 --> 00:07:18,059
+and unfreezing the LLM now would let the noise corrupt it.
+
+94
+00:07:18,617 --> 00:07:25,779
+Stage 2, instruction tuning: unfreeze LLM and connector, ~62% trainable,
+
+95
+00:07:25,799 --> 00:07:28,470
+with the ViT usually frozen.
+
+96
+00:07:29,717 --> 00:07:34,389
+Loss covers only answer tokens: for the 79 prompt positions,
+
+97
+00:07:34,409 --> 00:07:37,031
+labels are all −100.
+
+98
+00:07:37,583 --> 00:07:40,146
+The last prompt position predicts "An":
+
+99
+00:07:40,166 --> 00:07:45,025
+loss = −ln 0.58 = 0.54.
+
+100
+00:07:45,783 --> 00:07:49,794
+Image tokens are continuous vectors with no vocab id,
+
+101
+00:07:49,814 --> 00:07:52,410
+so they can't be predicted anyway.
+
+102
+00:07:53,150 --> 00:07:57,078
+Common misconception: VLMs also generate image tokens.
+
+103
+00:07:59,317 --> 00:08:02,680
+Here's how to answer the training pipeline in an interview.
+
+104
+00:08:05,917 --> 00:08:12,196
+A fixed 512 loses detail. Tiling: first resize so the long side is 2048,
+
+105
+00:08:12,216 --> 00:08:16,178
+i.e. 2048×1536.
+
+106
+00:08:16,417 --> 00:08:22,121
+4 columns × 3 rows, cut into 12 tiles of 512×512.
+
+107
+00:08:22,383 --> 00:08:24,749
+Add one global thumbnail:
+
+108
+00:08:24,769 --> 00:08:31,616
+13 × 64 = 832 visual tokens, sequence length 874.
+
+109
+00:08:32,550 --> 00:08:37,497
+The sequence grows from 79 to 874, about 11×;
+
+110
+00:08:37,517 --> 00:08:43,689
+attention scores scale with length squared, about 122× more.
+
+111
+00:08:44,150 --> 00:08:49,267
+The ViT runs 13 times; each token caches 11520 numbers,
+
+112
+00:08:49,287 --> 00:08:52,328
+so the KV cache also grows 11×.
+
+113
+00:08:53,583 --> 00:08:59,764
+Qwen2-VL doesn't tile: one token per 28×28 pixels,
+
+114
+00:08:59,784 --> 00:09:03,330
+so resolution maps directly to token count.
+
+115
+00:09:05,583 --> 00:09:09,243
+Common misconception: more visual tokens is always better.
+
+116
+00:09:11,483 --> 00:09:14,875
+Here's how to answer high resolution in an interview.
+
+117
+00:09:17,917 --> 00:09:19,763
+Key takeaways
+
+118
+00:09:19,783 --> 00:09:27,963
+512×512 → 1024 patches of 16×16, 768 numbers each
+
+119
+00:09:27,983 --> 00:09:33,530
+Patch Embedding is just a linear layer; position embeddings are learned
+
+120
+00:09:33,550 --> 00:09:35,957
+Pixel Shuffle merges 16 patches,
+
+121
+00:09:35,977 --> 00:09:40,130
+then learns a 12288 → 576 projection
+
+122
+00:09:40,150 --> 00:09:45,797
+64 image tokens overwrite placeholders and are read like normal tokens
+
+123
+00:09:45,817 --> 00:09:52,630
+Train only the connector to align, then unfreeze the LLM; loss on answers only
+
+124
+00:09:52,650 --> 00:10:00,193
+Tiling gives 832 visual tokens: sequence ×11, attention ×122
+

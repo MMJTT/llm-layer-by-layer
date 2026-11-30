@@ -1,0 +1,1560 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "Omni 模型怎么看懂视频（下）：按时间排队、位置编码和回答｜上集回顾 · 每 2 秒一块 · RoPE → M-RoPE → TMRoPE · KV cache · Thinker–Talker",
+   "chunks": [
+    {
+     "zh": "Omni 模型怎么看懂视频（下）：",
+     "say": "Omni 模型怎么看懂视频，下集：",
+     "en": "How Omni models understand video (Part 2):"
+    },
+    {
+     "zh": "按时间排队、位置编码和回答｜上集回顾",
+     "say": "按时间排队、位置编码和回答。先回顾上集，",
+     "en": "Time-ordered queuing, position encoding, answering | Recap"
+    },
+    {
+     "zh": "每 2 秒一块 · RoPE → M-RoPE → TMRoPE",
+     "say": "每 2 秒一块，从 RoPE 到 M RoPE，再到 TMRoPE，",
+     "en": "2-second chunks · RoPE → M-RoPE → TMRoPE"
+    },
+    {
+     "zh": "KV cache · Thinker–Talker",
+     "say": "还有 KV cache，以及 Thinker 和 Talker。",
+     "en": "KV cache · Thinker–Talker"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "上集讲到：一段视频，对模型来说是一串画面加一条音轨。",
+   "chunks": [
+    {
+     "zh": "上集讲到：一段视频，",
+     "say": "上集讲到：一段视频，",
+     "en": "Last time: a video,"
+    },
+    {
+     "zh": "对模型来说是一串画面加一条音轨。",
+     "say": "对模型来说是一串画面加一条音轨。",
+     "en": "to the model, is a sequence of frames plus an audio track."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "画面每秒抽 2 帧，缩到 448×252；相邻两帧并成一组，一组正好 1 秒。",
+   "chunks": [
+    {
+     "zh": "画面每秒抽 2 帧，缩到 448×252；",
+     "say": "画面每秒抽 2 帧，缩到 448 乘 252；",
+     "en": "Frames are sampled at 2 per second and resized to 448×252;"
+    },
+    {
+     "zh": "相邻两帧并成一组，一组正好 1 秒。",
+     "say": "相邻两帧并成一组，一组正好 1 秒。",
+     "en": "two adjacent frames form a group, exactly 1 second each."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每组切成 16 × 9 = 144 个小方块，每个方块变成一个 token。",
+   "chunks": [
+    {
+     "zh": "每组切成 16 × 9 = 144 个小方块，",
+     "say": "每组切成 16 乘 9，等于 144 个小方块，",
+     "en": "Each group is cut into 16 × 9 = 144 patches,"
+    },
+    {
+     "zh": "每个方块变成一个 token。",
+     "say": "每个方块变成一个 token。",
+     "en": "and each patch becomes one token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "token 其实是一串数，叫向量；这里每串 3584 个数，叫 3584 维。",
+   "chunks": [
+    {
+     "zh": "token 其实是一串数，叫向量；这里每串 3584 个数，",
+     "say": "token 其实是一串数，叫向量；这里每串 3584 个数，",
+     "en": "A token is really a list of numbers, a vector; here each has 3584 numbers,"
+    },
+    {
+     "zh": "叫 3584 维。",
+     "say": "叫 3584 维。",
+     "en": "i.e. 3584 dimensions."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "声音每 40 毫秒变成一个 token：1 秒 25 个，也是 3584 维。",
+   "chunks": [
+    {
+     "zh": "声音每 40 毫秒变成一个 token：1 秒 25 个，",
+     "say": "声音每 40 毫秒变成一个 token：1 秒 25 个，",
+     "en": "Audio becomes one token every 40 ms: 25 per second,"
+    },
+    {
+     "zh": "也是 3584 维。",
+     "say": "也是 3584 维。",
+     "en": "also 3584-dimensional."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "上集的账：1 分钟 8640 个视频 token、1500 个音频 token。",
+   "chunks": [
+    {
+     "zh": "上集的账：",
+     "say": "上集的账：",
+     "en": "Last episode's tally:"
+    },
+    {
+     "zh": "1 分钟 8640 个视频 token、1500 个音频 token。",
+     "say": "1 分钟 8640 个视频 token、1500 个音频 token。",
+     "en": "1 minute = 8640 video tokens and 1500 audio tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一集讲：怎么排队、怎么标位置、内存怎么算、怎么回答。",
+   "chunks": [
+    {
+     "zh": "这一集讲：",
+     "say": "这一集讲：",
+     "en": "This episode covers:"
+    },
+    {
+     "zh": "怎么排队、怎么标位置、内存怎么算、怎么回答。",
+     "say": "怎么排队、怎么标位置、内存怎么算、怎么回答。",
+     "en": "ordering, position labels, memory math, and answering."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "LLM 只能从左往右读一条队，叫序列。8640 个视频、1500 个音频 token 怎么排？",
+   "chunks": [
+    {
+     "zh": "LLM 只能从左往右读一条队，叫序列。",
+     "say": "LLM 只能从左往右读一条队，叫序列。",
+     "en": "An LLM reads one queue left to right, called a sequence."
+    },
+    {
+     "zh": "8640 个视频、1500 个音频 token 怎么排？",
+     "say": "8640 个视频、1500 个音频 token 怎么排？",
+     "en": "How to order 8640 video and 1500 audio tokens?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最简单：全部视频放前面，全部音频接在后面。",
+   "chunks": [
+    {
+     "zh": "最简单：全部视频放前面，全部音频接在后面。",
+     "say": "最简单：全部视频放前面，全部音频接在后面。",
+     "en": "Simplest: all video first, then all audio after it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可第 30 秒的画面排第 4320 位，声音排第 9390 位，隔了 5070 个。",
+   "chunks": [
+    {
+     "zh": "可第 30 秒的画面排第 4320 位，声音排第 9390 位，",
+     "say": "可第 30 秒的画面排第 4320 位，声音排第 9390 位，",
+     "en": "But the frame at 30 s sits at position 4320, its audio at 9390,"
+    },
+    {
+     "zh": "隔了 5070 个。",
+     "say": "隔了 5070 个。",
+     "en": "5070 positions apart."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "问题一：同一时刻的画面和声音隔了几千个位置，很难对上。",
+   "chunks": [
+    {
+     "zh": "问题一：同一时刻的画面和声音隔了几千个位置，",
+     "say": "问题一：同一时刻的画面和声音隔了几千个位置，",
+     "en": "Problem 1: picture and sound of the same moment are thousands apart,"
+    },
+    {
+     "zh": "很难对上。",
+     "say": "很难对上。",
+     "en": "hard to match up."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "问题二：直播时得等视频全部进完才轮到声音，没法边播边读。",
+   "chunks": [
+    {
+     "zh": "问题二：直播时得等视频全部进完才轮到声音，",
+     "say": "问题二：直播时得等视频全部进完才轮到声音，",
+     "en": "Problem 2: when streaming, audio must wait for all the video,"
+    },
+    {
+     "zh": "没法边播边读。",
+     "say": "没法边播边读。",
+     "en": "so it can't read while it plays."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "解决：按真实时间每 2 秒切一块，块内先放视频、再放音频。",
+   "chunks": [
+    {
+     "zh": "解决：按真实时间每 2 秒切一块，",
+     "say": "解决：按真实时间每 2 秒切一块，",
+     "en": "Fix: cut into chunks every 2 seconds of real time,"
+    },
+    {
+     "zh": "块内先放视频、再放音频。",
+     "say": "块内先放视频、再放音频。",
+     "en": "video first, then audio within each chunk."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一块：2 × 144 = 288 个视频，加 2 × 25 = 50 个音频，共 338 个。",
+   "chunks": [
+    {
+     "zh": "一块：2 × 144 = 288 个视频，",
+     "say": "一块：2 乘 144 等于 288 个视频，",
+     "en": "One chunk: 2 × 144 = 288 video tokens,"
+    },
+    {
+     "zh": "加 2 × 25 = 50 个音频，共 338 个。",
+     "say": "加 2 乘 25 等于 50 个音频，共 338 个。",
+     "en": "plus 2 × 25 = 50 audio tokens, 338 in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "60 秒共 30 块：30 × 338 = 10140 个，总数没变，只换了顺序。",
+   "chunks": [
+    {
+     "zh": "60 秒共 30 块：30 × 338 = 10140 个，总数没变，",
+     "say": "60 秒共 30 块：30 乘 338 等于 10140 个，总数没变，",
+     "en": "60 s = 30 chunks: 30 × 338 = 10140 tokens; same total,"
+    },
+    {
+     "zh": "只换了顺序。",
+     "say": "只换了顺序。",
+     "en": "only the order changed."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前后各加两个特殊标记：不是内容，只告诉模型从哪开始、到哪结束。",
+   "chunks": [
+    {
+     "zh": "前后各加两个特殊标记：不是内容，",
+     "say": "前后各加两个特殊标记：不是内容，",
+     "en": "Two special markers go at the start and end: not content,"
+    },
+    {
+     "zh": "只告诉模型从哪开始、到哪结束。",
+     "say": "只告诉模型从哪开始、到哪结束。",
+     "en": "they just tell the model where it begins and ends."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 30 秒落在第 16 块：画面和声音相距不到 338 个位置。",
+   "chunks": [
+    {
+     "zh": "第 30 秒落在第 16 块：",
+     "say": "第 30 秒落在第 16 块：",
+     "en": "Second 30 falls in chunk 16:"
+    },
+    {
+     "zh": "画面和声音相距不到 338 个位置。",
+     "say": "画面和声音相距不到 338 个位置。",
+     "en": "picture and sound are under 338 positions apart."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "问题放在最后：读到问题时，音视频都已经读过、存好了。",
+   "chunks": [
+    {
+     "zh": "问题放在最后：读到问题时，",
+     "say": "问题放在最后：读到问题时，",
+     "en": "The question goes last: when it's read,"
+    },
+    {
+     "zh": "音视频都已经读过、存好了。",
+     "say": "音视频都已经读过、存好了。",
+     "en": "the audio and video are already read and cached."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结：怎么排队。",
+   "chunks": [
+    {
+     "zh": "小结：怎么排队。",
+     "say": "小结：怎么排队。",
+     "en": "Recap: how to order tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "排好了队，模型自己知道谁在前、谁在后吗？看两句话。",
+   "chunks": [
+    {
+     "zh": "排好了队，模型自己知道谁在前、谁在后吗？看两句话。",
+     "say": "排好了队，模型自己知道谁在前、谁在后吗？看两句话。",
+     "en": "Once ordered, does the model know what comes first? Look at two sentences."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "注意力：每个 token 和别的 token 比有多像，越像越关注。",
+   "chunks": [
+    {
+     "zh": "注意力：每个 token 和别的 token 比有多像，",
+     "say": "注意力：每个 token 和别的 token 比有多像，",
+     "en": "Attention: each token checks how similar it is to the others,"
+    },
+    {
+     "zh": "越像越关注。",
+     "say": "越像越关注。",
+     "en": "and attends more to the more similar ones."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "“有多像”用点积算：对应相乘再相加，猫 · 狗 = 1×2 + 2×1 = 4。",
+   "chunks": [
+    {
+     "zh": "“有多像”用点积算：对应相乘再相加，猫",
+     "say": "“有多像”用点积算：对应相乘再相加，猫",
+     "en": "Similarity is a dot product: multiply pairwise, then sum: cat"
+    },
+    {
+     "zh": "狗 = 1×2 + 2×1 = 4。",
+     "say": "点乘狗，等于 1 乘 2 加 2 乘 1，等于 4。",
+     "en": "· dog = 1×2 + 2×1 = 4."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两句话里三对词的点积完全一样：2、4、1，顺序换了分数不变。",
+   "chunks": [
+    {
+     "zh": "两句话里三对词的点积完全一样：2、4、1，",
+     "say": "两句话里三对词的点积完全一样：2、4、1，",
+     "en": "The three word pairs have identical dot products in both: 2, 4, 1;"
+    },
+    {
+     "zh": "顺序换了分数不变。",
+     "say": "顺序换了分数不变。",
+     "en": "reordering doesn't change the scores."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "意思相反的两句话，在注意力眼里是同一堆词：它分不清先后。",
+   "chunks": [
+    {
+     "zh": "意思相反的两句话，在注意力眼里是同一堆词：",
+     "say": "意思相反的两句话，在注意力眼里是同一堆词：",
+     "en": "To attention, two sentences with opposite meanings are the same bag of words:"
+    },
+    {
+     "zh": "它分不清先后。",
+     "say": "它分不清先后。",
+     "en": "it can't tell order."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "解决：给每个 token 编个号，叫位置。文字按 0、1、2 往后数。",
+   "chunks": [
+    {
+     "zh": "解决：给每个 token 编个号，叫位置。",
+     "say": "解决：给每个 token 编个号，叫位置。",
+     "en": "Fix: give each token a number, its position."
+    },
+    {
+     "zh": "文字按 0、1、2 往后数。",
+     "say": "文字按 0、1、2 往后数。",
+     "en": "Text counts up 0, 1, 2, ..."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最早的做法：把位置号变成一个向量，直接加到 token 上。",
+   "chunks": [
+    {
+     "zh": "最早的做法：把位置号变成一个向量，",
+     "say": "最早的做法：把位置号变成一个向量，",
+     "en": "The earliest approach: turn the position into a vector"
+    },
+    {
+     "zh": "直接加到 token 上。",
+     "say": "直接加到 token 上。",
+     "en": "and add it straight onto the token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可模型更在乎两个词隔几位；加法只给编号，距离要它自己学。",
+   "chunks": [
+    {
+     "zh": "可模型更在乎两个词隔几位；加法只给编号，",
+     "say": "可模型更在乎两个词隔几位；加法只给编号，",
+     "en": "But the model cares about how far apart words are; addition only gives IDs,"
+    },
+    {
+     "zh": "距离要它自己学。",
+     "say": "距离要它自己学。",
+     "en": "so it must learn distance on its own."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结：为什么要位置。",
+   "chunks": [
+    {
+     "zh": "小结：为什么要位置。",
+     "say": "小结：为什么要位置。",
+     "en": "Recap: why positions are needed."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "RoPE 的想法：不加东西，而是按位置把向量转一个角度。",
+   "chunks": [
+    {
+     "zh": "RoPE 的想法：不加东西，",
+     "say": "RoPE 的想法：不加东西，",
+     "en": "RoPE's idea: add nothing,"
+    },
+    {
+     "zh": "而是按位置把向量转一个角度。",
+     "say": "而是按位置把向量转一个角度。",
+     "en": "instead rotate the vector by an angle based on position."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先看 2 维：(1, 0) 是指向右边的箭头。规定每往后一位多转 30°。",
+   "chunks": [
+    {
+     "zh": "先看 2 维：(1, 0) 是指向右边的箭头。",
+     "say": "先看 2 维：1 逗号 0 是指向右边的箭头。",
+     "en": "Start in 2D: (1, 0) is an arrow pointing right."
+    },
+    {
+     "zh": "规定每往后一位多转 30°。",
+     "say": "规定每往后一位多转 30 度。",
+     "en": "Each position further adds 30° of rotation."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "q 在第 1 位转 30°，k 在第 3 位转 90°，坐标用 cos、sin 算。",
+   "chunks": [
+    {
+     "zh": "q 在第 1 位转 30°，k 在第 3 位转 90°，",
+     "say": "q 在第 1 位转 30 度，k 在第 3 位转 90 度，",
+     "en": "q at position 1 rotates 30°, k at position 3 rotates 90°,"
+    },
+    {
+     "zh": "坐标用 cos、sin 算。",
+     "say": "坐标用 cos、sin 算。",
+     "en": "coordinates come from cos and sin."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "点积 = 0.87 × 0.00 + 0.50 × 1.00 = 0.50，正是 cos 60°。",
+   "chunks": [
+    {
+     "zh": "点积 = 0.87 × 0.00 + 0.50 × 1.00 = 0.50，",
+     "say": "点积等于零点八七乘零，加零点五乘一，等于零点五，",
+     "en": "Dot product = 0.87 × 0.00 + 0.50 × 1.00 = 0.50,"
+    },
+    {
+     "zh": "正是 cos 60°。",
+     "say": "正是 cos 60 度。",
+     "en": "exactly cos 60°."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两个都往后挪 3 位：q 到第 4 位转 120°，k 到第 6 位转 180°。",
+   "chunks": [
+    {
+     "zh": "两个都往后挪 3 位：q 到第 4 位转 120°，",
+     "say": "两个都往后挪 3 位：q 到第 4 位转 120 度，",
+     "en": "Shift both by 3: q at position 4 rotates 120°,"
+    },
+    {
+     "zh": "k 到第 6 位转 180°。",
+     "say": "k 到第 6 位转 180 度。",
+     "en": "k at position 6 rotates 180°."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "点积 = (-0.50) × (-1.00) + 0.87 × 0.00 = 0.50，一点没变。",
+   "chunks": [
+    {
+     "zh": "点积 = (-0.50) × (-1.00)",
+     "say": "点积等于负零点五乘负一，",
+     "en": "Dot product = (-0.50) × (-1.00)"
+    },
+    {
+     "zh": "+ 0.87 × 0.00 = 0.50，",
+     "say": "加零点八七乘零，等于零点五，",
+     "en": "+ 0.87 × 0.00 = 0.50,"
+    },
+    {
+     "zh": "一点没变。",
+     "say": "一点没变。",
+     "en": "unchanged."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "夹角 = 位置差 × 30°，两次都是 60°：分数只看隔了几位。",
+   "chunks": [
+    {
+     "zh": "夹角 = 位置差 × 30°，两次都是 60°：",
+     "say": "夹角等于位置差乘 30 度，两次都是 60 度：",
+     "en": "Angle = position gap × 30°, 60° both times:"
+    },
+    {
+     "zh": "分数只看隔了几位。",
+     "say": "分数只看隔了几位。",
+     "en": "the score depends only on the distance."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真实的 q、k 每头 128 维：两两一对共 64 对，每对都是一根小箭头。",
+   "chunks": [
+    {
+     "zh": "真实的 q、k 每头 128 维：两两一对共 64 对，",
+     "say": "真实的 q、k 每头 128 维：两两一对共 64 对，",
+     "en": "Real q and k have 128 dims per head: paired up into 64 pairs,"
+    },
+    {
+     "zh": "每对都是一根小箭头。",
+     "say": "每对都是一根小箭头。",
+     "en": "each pair a small arrow."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每对转速不同，这叫频率：第 1 对每位转约 57°，越往后越慢。",
+   "chunks": [
+    {
+     "zh": "每对转速不同，这叫频率：第 1 对每位转约 57°，",
+     "say": "每对转速不同，这叫频率：第 1 对每位转约 57 度，",
+     "en": "Each pair spins at its own rate, its frequency: pair 1 turns ~57° per position,"
+    },
+    {
+     "zh": "越往后越慢。",
+     "say": "越往后越慢。",
+     "en": "and later pairs turn ever slower."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最后一对约 506 万位才转一圈。像钟表：快针看近，慢针看远。",
+   "chunks": [
+    {
+     "zh": "最后一对约 506 万位才转一圈。像钟表：快针看近，",
+     "say": "最后一对约 506 万位才转一圈。像钟表：快针看近，",
+     "en": "The last pair takes ~5.06M positions per turn. Like a clock: fast hands see near,"
+    },
+    {
+     "zh": "慢针看远。",
+     "say": "慢针看远。",
+     "en": "slow hands see far."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结：RoPE。",
+   "chunks": [
+    {
+     "zh": "小结：RoPE。",
+     "say": "小结：RoPE。",
+     "en": "Recap: RoPE."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "文字只有前后，图片还有上下、左右。先把一张小图拉成一条来编号。",
+   "chunks": [
+    {
+     "zh": "文字只有前后，图片还有上下、左右。",
+     "say": "文字只有前后，图片还有上下、左右。",
+     "en": "Text only has before and after; images also have up-down and left-right."
+    },
+    {
+     "zh": "先把一张小图拉成一条来编号。",
+     "say": "先把一张小图拉成一条来编号。",
+     "en": "First flatten a small image into a line and number it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "5 号右边的邻居差 1，正上方却差 4；真实一组 16 列，就差 16。",
+   "chunks": [
+    {
+     "zh": "5 号右边的邻居差 1，正上方却差 4；",
+     "say": "5 号右边的邻居差 1，正上方却差 4；",
+     "en": "Token 5's right neighbor differs by 1, but the one above differs by 4;"
+    },
+    {
+     "zh": "真实一组 16 列，就差 16。",
+     "say": "真实一组 16 列，就差 16。",
+     "en": "with 16 real columns per group, it differs by 16."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "M-RoPE：每个 token 三个编号 (t, h, w)，即时刻、行、列。",
+   "chunks": [
+    {
+     "zh": "M-RoPE：每个 token 三个编号 (t, h, w)，",
+     "say": "M RoPE：每个 token 三个编号 t、h、w，",
+     "en": "M-RoPE: each token gets three IDs (t, h, w),"
+    },
+    {
+     "zh": "即时刻、行、列。",
+     "say": "即时刻、行、列。",
+     "en": "namely time, row and column."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "64 对分三份：16 对按 t 转，24 对按 h，24 对按 w，各看各的差。",
+   "chunks": [
+    {
+     "zh": "64 对分三份：16 对按 t 转，24 对按 h，",
+     "say": "64 对分三份：16 对按 t 转，24 对按 h，",
+     "en": "The 64 pairs split three ways: 16 rotate by t, 24 by h,"
+    },
+    {
+     "zh": "24 对按 w，各看各的差。",
+     "say": "24 对按 w，各看各的差。",
+     "en": "24 by w, each tracking its own gap."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "例：一张图从 20 开始编，第 2 行第 5 列的 patch 是 (20, 22, 25)。",
+   "chunks": [
+    {
+     "zh": "例：一张图从 20 开始编，",
+     "say": "例：一张图从 20 开始编，",
+     "en": "Example: an image numbered from 20,"
+    },
+    {
+     "zh": "第 2 行第 5 列的 patch 是 (20, 22, 25)。",
+     "say": "第 2 行第 5 列的 patch 是 20、22、25。",
+     "en": "the patch at row 2, column 5 is (20, 22, 25)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "文字三个编号相同，如 (7, 7, 7)：三份转得一样，就是普通 RoPE。",
+   "chunks": [
+    {
+     "zh": "文字三个编号相同，如 (7, 7, 7)：三份转得一样，",
+     "say": "文字三个编号相同，比如 7、7、7：三份转得一样，",
+     "en": "Text has three equal IDs, e.g. (7, 7, 7): all three parts rotate alike,"
+    },
+    {
+     "zh": "就是普通 RoPE。",
+     "say": "就是普通 RoPE。",
+     "en": "which is plain RoPE."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen2-VL 的视频：t 是第几组帧，第 0、1、2 组是 20、21、22。",
+   "chunks": [
+    {
+     "zh": "Qwen2-VL 的视频：t 是第几组帧，",
+     "say": "Qwen2 VL 的视频：t 是第几组帧，",
+     "en": "In Qwen2-VL video, t is the frame-group index:"
+    },
+    {
+     "zh": "第 0、1、2 组是 20、21、22。",
+     "say": "第 0、1、2 组是 20、21、22。",
+     "en": "groups 0, 1, 2 get 20, 21, 22."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结：M-RoPE。",
+   "chunks": [
+    {
+     "zh": "小结：M-RoPE。",
+     "say": "小结：M RoPE。",
+     "en": "Recap: M-RoPE."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "只用 1D 序号：1.0 秒的画面排 164，同一时刻的声音排 333。",
+   "chunks": [
+    {
+     "zh": "只用 1D 序号：1.0 秒的画面排 164，",
+     "say": "只用一维序号：一点零秒的画面排 164，",
+     "en": "With a 1D index only: the frame at 1.0 s is at 164,"
+    },
+    {
+     "zh": "同一时刻的声音排 333。",
+     "say": "同一时刻的声音排 333。",
+     "en": "and the audio of the same moment at 333."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "换成 1288×728，同样两个差 1221：距离跟着分辨率变，和时间无关。",
+   "chunks": [
+    {
+     "zh": "换成 1288×728，同样两个差 1221：",
+     "say": "换成 1288 乘 728，同样两个差 1221：",
+     "en": "At 1288×728, the same two are 1221 apart:"
+    },
+    {
+     "zh": "距离跟着分辨率变，和时间无关。",
+     "say": "距离跟着分辨率变，和时间无关。",
+     "en": "distance tracks resolution, not time."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen2-VL 用组号当 t：fps 一变，t 差 1 可能是 1 秒，也可能是 2 秒。",
+   "chunks": [
+    {
+     "zh": "Qwen2-VL 用组号当 t：fps 一变，",
+     "say": "Qwen2 VL 用组号当 t：帧率一变，",
+     "en": "Qwen2-VL uses group index as t: when fps changes,"
+    },
+    {
+     "zh": "t 差 1 可能是 1 秒，也可能是 2 秒。",
+     "say": "t 差 1 可能是 1 秒，也可能是 2 秒。",
+     "en": "a t gap of 1 may mean 1 second or 2 seconds."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "TMRoPE 用真实时间：t 每 40 毫秒加 1，正好一个音频 token 长。",
+   "chunks": [
+    {
+     "zh": "TMRoPE 用真实时间：t 每 40 毫秒加 1，",
+     "say": "TMRoPE 用真实时间：t 每 40 毫秒加 1，",
+     "en": "TMRoPE uses real time: t increases by 1 every 40 ms,"
+    },
+    {
+     "zh": "正好一个音频 token 长。",
+     "say": "正好一个音频 token 长。",
+     "en": "exactly one audio token's length."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "视频从 20 开始：2 fps 时 t 是 20、45、70，1 fps 时是 20、70。",
+   "chunks": [
+    {
+     "zh": "视频从 20 开始：2 fps 时 t 是 20、45、70，",
+     "say": "视频从 20 开始：每秒 2 帧时 t 是 20、45、70，",
+     "en": "Video starts at 20: at 2 fps, t is 20, 45, 70;"
+    },
+    {
+     "zh": "1 fps 时是 20、70。",
+     "say": "每秒 1 帧时是 20、70。",
+     "en": "at 1 fps, 20, 70."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "视频 token：t 看时刻，h、w 是 9 × 16 网格里的行列，也从 20 起。",
+   "chunks": [
+    {
+     "zh": "视频 token：t 看时刻，",
+     "say": "视频 token：t 看时刻，",
+     "en": "Video tokens: t marks the time,"
+    },
+    {
+     "zh": "h、w 是 9 × 16 网格里的行列，也从 20 起。",
+     "say": "h、w 是 9 乘 16 网格里的行列，也从 20 起。",
+     "en": "h and w are row and column in the 9 × 16 grid, also from 20."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "音频没有行列：第 k 个音频 token 的三个编号都是 20 + k。",
+   "chunks": [
+    {
+     "zh": "音频没有行列：",
+     "say": "音频没有行列：",
+     "en": "Audio has no rows or columns:"
+    },
+    {
+     "zh": "第 k 个音频 token 的三个编号都是 20 + k。",
+     "say": "第 k 个音频 token 的三个编号都是 20 加 k。",
+     "en": "the k-th audio token has all three IDs equal to 20 + k."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "1.0 秒的画面 t = 45，第 25 个音频也是 45：一看就是同一时刻。",
+   "chunks": [
+    {
+     "zh": "1.0 秒的画面 t = 45，第 25 个音频也是 45：",
+     "say": "一点零秒的画面 t 等于 45，第 25 个音频也是 45：",
+     "en": "The frame at 1.0 s has t = 45, and audio token 25 is also 45:"
+    },
+    {
+     "zh": "一看就是同一时刻。",
+     "say": "一看就是同一时刻。",
+     "en": "clearly the same moment."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "放回队伍里：t 先到 45，又跳回 20 放音频。排队顺序和时间是两回事。",
+   "chunks": [
+    {
+     "zh": "放回队伍里：t 先到 45，又跳回 20 放音频。",
+     "say": "放回队伍里：t 先到 45，又跳回 20 放音频。",
+     "en": "Back in the sequence: t reaches 45, then jumps back to 20 for audio."
+    },
+    {
+     "zh": "排队顺序和时间是两回事。",
+     "say": "排队顺序和时间是两回事。",
+     "en": "Sequence order and time are different things."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "音频最后是 1519，问题从 1520 开始：编号跟时长走，不跟分辨率。",
+   "chunks": [
+    {
+     "zh": "音频最后是 1519，问题从 1520 开始：",
+     "say": "音频最后是 1519，问题从 1520 开始：",
+     "en": "Audio ends at 1519, the question starts at 1520:"
+    },
+    {
+     "zh": "编号跟时长走，不跟分辨率。",
+     "say": "编号跟时长走，不跟分辨率。",
+     "en": "IDs follow duration, not resolution."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结：TMRoPE。",
+   "chunks": [
+    {
+     "zh": "小结：TMRoPE。",
+     "say": "小结：TMRoPE。",
+     "en": "Recap: TMRoPE."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答位置编码。",
+   "chunks": [
+    {
+     "zh": "面试这样答位置编码。",
+     "say": "面试这样答位置编码。",
+     "en": "How to answer position encoding in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "模型一个字一个字写回答：每写一个新 token，都要回头看前面所有 token。",
+   "chunks": [
+    {
+     "zh": "模型一个字一个字写回答：每写一个新 token，",
+     "say": "模型一个字一个字写回答：每写一个新 token，",
+     "en": "The model writes its answer token by token: each new token"
+    },
+    {
+     "zh": "都要回头看前面所有 token。",
+     "say": "都要回头看前面所有 token。",
+     "en": "must look back at all previous tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "回头看要用前面每个 token 的 K 和 V：拿 Q 和所有 K 比，按分数取 V。",
+   "chunks": [
+    {
+     "zh": "回头看要用前面每个 token 的 K 和 V：",
+     "say": "回头看要用前面每个 token 的 K 和 V：",
+     "en": "Looking back uses every previous token's K and V:"
+    },
+    {
+     "zh": "拿 Q 和所有 K 比，按分数取 V。",
+     "say": "拿 Q 和所有 K 比，按分数取 V。",
+     "en": "compare Q with all K, then take V by the scores."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "KV cache：算过的 K、V 存起来。玩具：1 层 1 个头，每头 4 维，已有 3 个。",
+   "chunks": [
+    {
+     "zh": "KV cache：算过的 K、V 存起来。玩具：",
+     "say": "KV cache：算过的 K、V 存起来。玩具例子：",
+     "en": "KV cache: store the K and V already computed. Toy example:"
+    },
+    {
+     "zh": "1 层 1 个头，每头 4 维，已有 3 个。",
+     "say": "1 层 1 个头，每头 4 维，已有 3 个。",
+     "en": "1 layer, 1 head, 4 dims per head, 3 tokens so far."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "存了 2 × 3 × 4 = 24 个数。新来一个，只算自己那一行，接在末尾。",
+   "chunks": [
+    {
+     "zh": "存了 2 × 3 × 4 = 24 个数。新来一个，",
+     "say": "存了 2 乘 3 乘 4，等于 24 个数。新来一个，",
+     "en": "That stores 2 × 3 × 4 = 24 numbers. A new token"
+    },
+    {
+     "zh": "只算自己那一行，接在末尾。",
+     "say": "只算自己那一行，接在末尾。",
+     "en": "computes only its own row and appends it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen2.5-7B 有 28 层，每层 4 组 K、V 头、每头 128 维：一个 token 存 28672 个数。",
+   "chunks": [
+    {
+     "zh": "Qwen2.5-7B 有 28 层，",
+     "say": "Qwen 二点五 7B 有 28 层，",
+     "en": "Qwen2.5-7B has 28 layers,"
+    },
+    {
+     "zh": "每层 4 组 K、V 头、每头 128 维：",
+     "say": "每层 4 组 K、V 头、每头 128 维：",
+     "en": "4 KV head groups per layer, 128 dims per head:"
+    },
+    {
+     "zh": "一个 token 存 28672 个数。",
+     "say": "一个 token 存 28672 个数。",
+     "en": "28672 numbers per token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "bf16 每个数 2 字节：28672 × 2 = 57344 字节 = 56 KiB。",
+   "chunks": [
+    {
+     "zh": "bf16 每个数 2 字节：",
+     "say": "B F 16 每个数 2 字节：",
+     "en": "bf16 uses 2 bytes per number:"
+    },
+    {
+     "zh": "28672 × 2 = 57344 字节 = 56 KiB。",
+     "say": "28672 乘 2 等于 57344 字节，也就是 56 K i B。",
+     "en": "28672 × 2 = 57344 bytes = 56 KiB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么才 4 组？28 个查询头共用它们，这叫 GQA；各用各的要大 7 倍。",
+   "chunks": [
+    {
+     "zh": "为什么才 4 组？28 个查询头共用它们，这叫 GQA；",
+     "say": "为什么才 4 组？28 个查询头共用它们，这叫 GQA；",
+     "en": "Why only 4 groups? 28 query heads share them, called GQA;"
+    },
+    {
+     "zh": "各用各的要大 7 倍。",
+     "say": "各用各的要大 7 倍。",
+     "en": "separate heads would be 7× larger."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "1 分钟 10140 个 token，每个 56 KiB：约 555 MiB 的 KV cache。",
+   "chunks": [
+    {
+     "zh": "1 分钟 10140 个 token，每个 56 KiB：",
+     "say": "1 分钟 10140 个 token，每个 56 K i B：",
+     "en": "1 minute = 10140 tokens at 56 KiB each:"
+    },
+    {
+     "zh": "约 555 MiB 的 KV cache。",
+     "say": "约 555 M i B 的 KV cache。",
+     "en": "about 555 MiB of KV cache."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "10 分钟 101400 个：约 5.4 GiB，是 32K 上下文的 3.1 倍，放不下。",
+   "chunks": [
+    {
+     "zh": "10 分钟 101400 个：约 5.4 GiB，",
+     "say": "10 分钟 101400 个：约五点四 G i B，",
+     "en": "10 minutes = 101400 tokens: about 5.4 GiB,"
+    },
+    {
+     "zh": "是 32K 上下文的 3.1 倍，放不下。",
+     "say": "是 32K 上下文的三点一倍，放不下。",
+     "en": "3.1× a 32K context, it doesn't fit."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结：KV cache。",
+   "chunks": [
+    {
+     "zh": "小结：KV cache。",
+     "say": "小结：KV cache。",
+     "en": "Recap: KV cache."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "预算 ≈ 秒数 × (每秒视频 token + 25)：1 分钟正好 60 × 169 = 10140。",
+   "chunks": [
+    {
+     "zh": "预算 ≈ 秒数 × (每秒视频 token + 25)：",
+     "say": "预算约等于秒数，乘以每秒视频 token 加 25：",
+     "en": "Budget ≈ seconds × (video tokens per second + 25):"
+    },
+    {
+     "zh": "1 分钟正好 60 × 169 = 10140。",
+     "say": "1 分钟正好 60 乘 169，等于 10140。",
+     "en": "1 minute is exactly 60 × 169 = 10140."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "10 分钟视频。旋钮一降 fps：1 fps 时 43200 + 15000 = 58200，还超。",
+   "chunks": [
+    {
+     "zh": "10 分钟视频。旋钮一降 fps：",
+     "say": "10 分钟视频。旋钮一，降帧率：",
+     "en": "A 10-minute video. Knob 1, lower fps:"
+    },
+    {
+     "zh": "1 fps 时 43200 + 15000 = 58200，还超。",
+     "say": "每秒 1 帧时 43200 加 15000 等于 58200，还超。",
+     "en": "at 1 fps, 43200 + 15000 = 58200, still over."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "0.5 fps：36600，仍然超；音频那 15000 个一个也没少。",
+   "chunks": [
+    {
+     "zh": "0.5 fps：36600，仍然超；",
+     "say": "每秒零点五帧：36600，仍然超；",
+     "en": "At 0.5 fps: 36600, still over;"
+    },
+    {
+     "zh": "音频那 15000 个一个也没少。",
+     "say": "音频那 15000 个一个也没少。",
+     "en": "the 15000 audio tokens don't shrink at all."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "旋钮二降分辨率：336×196 每组 12 × 7 = 84 个，共 27600，装下了。",
+   "chunks": [
+    {
+     "zh": "旋钮二降分辨率：336×196 每组 12 × 7 = 84 个，",
+     "say": "旋钮二，降分辨率：336 乘 196 每组 12 乘 7，等于 84 个，",
+     "en": "Knob 2, lower resolution: 336×196 gives 12 × 7 = 84 per group,"
+    },
+    {
+     "zh": "共 27600，装下了。",
+     "say": "共 27600，装下了。",
+     "en": "27600 total, it fits."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "要是 2 fps 硬塞，32768 ÷ 169 ≈ 194：只装得下前 194 秒。",
+   "chunks": [
+    {
+     "zh": "要是 2 fps 硬塞，32768 ÷ 169 ≈ 194：",
+     "say": "要是每秒 2 帧硬塞，32768 除以 169 约等于 194：",
+     "en": "Forcing 2 fps: 32768 ÷ 169 ≈ 194,"
+    },
+    {
+     "zh": "只装得下前 194 秒。",
+     "say": "只装得下前 194 秒。",
+     "en": "so only the first 194 seconds fit."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "旋钮三删重复 token。玩具：4 组 × 12 个，背景不动，橙色物体每组右移一格。",
+   "chunks": [
+    {
+     "zh": "旋钮三删重复 token。玩具：4 组 × 12 个，",
+     "say": "旋钮三，删重复 token。玩具例子：4 组乘 12 个，",
+     "en": "Knob 3, drop duplicate tokens. Toy: 4 groups × 12 tokens,"
+    },
+    {
+     "zh": "背景不动，橙色物体每组右移一格。",
+     "say": "背景不动，橙色物体每组右移一格。",
+     "en": "static background, an orange object moves one cell right per group."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "和上一组同一格比余弦（1 = 完全同向）：背景 ≥ 0.995，物体经过的 ≤ 0.38。",
+   "chunks": [
+    {
+     "zh": "和上一组同一格比余弦（1 = 完全同向）：",
+     "say": "和上一组同一格比余弦，1 表示完全同向：",
+     "en": "Cosine vs. the same cell in the previous group (1 = same direction):"
+    },
+    {
+     "zh": "背景 ≥ 0.995，物体经过的 ≤ 0.38。",
+     "say": "背景大于等于零点九九五，物体经过的小于等于零点三八。",
+     "en": "background ≥ 0.995, cells the object passes ≤ 0.38."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "余弦 > 0.95 就删：48 个剩 18 个，省 62.5%；细微变化也可能被误删。",
+   "chunks": [
+    {
+     "zh": "余弦 > 0.95 就删：48 个剩 18 个，省 62.5%；",
+     "say": "余弦大于零点九五就删：48 个剩 18 个，省百分之六十二点五；",
+     "en": "Drop if cosine > 0.95: 48 become 18, saving 62.5%;"
+    },
+    {
+     "zh": "细微变化也可能被误删。",
+     "say": "细微变化也可能被误删。",
+     "en": "subtle changes may be wrongly dropped too."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：帧越多越好。",
+   "chunks": [
+    {
+     "zh": "常见误解：帧越多越好。",
+     "say": "常见误解：帧越多越好。",
+     "en": "Common misconception: more frames is always better."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结：token 预算。",
+   "chunks": [
+    {
+     "zh": "小结：token 预算。",
+     "say": "小结：token 预算。",
+     "en": "Recap: token budget."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答 KV 和预算。",
+   "chunks": [
+    {
+     "zh": "面试这样答 KV 和预算。",
+     "say": "面试这样答 KV 和预算。",
+     "en": "How to answer KV cache and budget in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "谁来回答？Thinker：就是那个 7B 的 LLM，一个字一个字写出文字。",
+   "chunks": [
+    {
+     "zh": "谁来回答？Thinker：就是那个 7B 的 LLM，",
+     "say": "谁来回答？Thinker：就是那个 7B 的 LLM，",
+     "en": "Who answers? The Thinker: the 7B LLM itself,"
+    },
+    {
+     "zh": "一个字一个字写出文字。",
+     "say": "一个字一个字写出文字。",
+     "en": "writing text token by token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "要说出来，交给 Talker：读 Thinker 的隐藏状态和写出的字，输出语音 token。",
+   "chunks": [
+    {
+     "zh": "要说出来，交给 Talker：",
+     "say": "要说出来，交给 Talker：",
+     "en": "To speak, it hands off to the Talker:"
+    },
+    {
+     "zh": "读 Thinker 的隐藏状态和写出的字，",
+     "say": "读 Thinker 的隐藏状态和写出的字，",
+     "en": "which reads the Thinker's hidden states and written text"
+    },
+    {
+     "zh": "输出语音 token。",
+     "say": "输出语音 token。",
+     "en": "and outputs speech tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "隐藏状态是模型内部每个 token 的向量：比光给文字多了语气和情绪。",
+   "chunks": [
+    {
+     "zh": "隐藏状态是模型内部每个 token 的向量：",
+     "say": "隐藏状态是模型内部每个 token 的向量：",
+     "en": "Hidden states are the model's internal per-token vectors:"
+    },
+    {
+     "zh": "比光给文字多了语气和情绪。",
+     "say": "比光给文字多了语气和情绪。",
+     "en": "they carry tone and emotion beyond plain text."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "语音 token 由滑动窗口的 DiT 变成 mel 谱，再转成波形：边写边说。",
+   "chunks": [
+    {
+     "zh": "语音 token 由滑动窗口的 DiT 变成 mel 谱，",
+     "say": "语音 token 由滑动窗口的 DiT 变成 mel 谱，",
+     "en": "Speech tokens go through a sliding-window DiT into a mel spectrogram,"
+    },
+    {
+     "zh": "再转成波形：边写边说。",
+     "say": "再转成波形：边写边说。",
+     "en": "then into a waveform: speaking while writing."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "流式：通话时音视频一段段到来。原版 Whisper 编码器却要整段一起看。",
+   "chunks": [
+    {
+     "zh": "流式：通话时音视频一段段到来。",
+     "say": "流式：通话时音视频一段段到来。",
+     "en": "Streaming: during a call, audio and video arrive piece by piece."
+    },
+    {
+     "zh": "原版 Whisper 编码器却要整段一起看。",
+     "say": "原版 Whisper 编码器却要整段一起看。",
+     "en": "But the original Whisper encoder must see the whole clip at once."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Omni 的音频编码器改成每 2 秒一块：块内互相看，块之间不看。",
+   "chunks": [
+    {
+     "zh": "Omni 的音频编码器改成每 2 秒一块：块内互相看，",
+     "say": "Omni 的音频编码器改成每 2 秒一块：块内互相看，",
+     "en": "Omni's audio encoder uses 2-second chunks: attention within a chunk,"
+    },
+    {
+     "zh": "块之间不看。",
+     "say": "块之间不看。",
+     "en": "none across chunks."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "30 秒 1500 个位置：整段要算 225 万对，分块只要 15 万对。",
+   "chunks": [
+    {
+     "zh": "30 秒 1500 个位置：整段要算 225 万对，",
+     "say": "30 秒 1500 个位置：整段要算 225 万对，",
+     "en": "30 s = 1500 positions: full attention needs 2.25 million pairs,"
+    },
+    {
+     "zh": "分块只要 15 万对。",
+     "say": "分块只要 15 万对。",
+     "en": "chunked needs only 150,000."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "新来 2 秒只编这一块，对上 2 秒交错块，编好就读进 LLM 的 KV cache。",
+   "chunks": [
+    {
+     "zh": "新来 2 秒只编这一块，对上 2 秒交错块，",
+     "say": "新来 2 秒只编这一块，对上 2 秒交错块，",
+     "en": "Each new 2 s encodes only that chunk, matching the 2 s interleaved block,"
+    },
+    {
+     "zh": "编好就读进 LLM 的 KV cache。",
+     "say": "编好就读进 LLM 的 KV cache。",
+     "en": "and goes straight into the LLM's KV cache."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练第一步：冻住 LLM，用图文对、音频-文本对训练两路编码器。",
+   "chunks": [
+    {
+     "zh": "训练第一步：冻住 LLM，",
+     "say": "训练第一步：冻住 LLM，",
+     "en": "Training stage 1: freeze the LLM,"
+    },
+    {
+     "zh": "用图文对、音频-文本对训练两路编码器。",
+     "say": "用图文对、音频文本对训练两路编码器。",
+     "en": "train both encoders on image-text and audio-text pairs."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二步：全部解冻，用混合的多模态数据一起训，其中有带声音的视频。",
+   "chunks": [
+    {
+     "zh": "第二步：全部解冻，用混合的多模态数据一起训，",
+     "say": "第二步：全部解冻，用混合的多模态数据一起训，",
+     "en": "Stage 2: unfreeze everything and train on mixed multimodal data,"
+    },
+    {
+     "zh": "其中有带声音的视频。",
+     "say": "其中有带声音的视频。",
+     "en": "including videos with sound."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第三步：序列加长到 32K，读得了长视频；之后指令微调、训练 Talker。",
+   "chunks": [
+    {
+     "zh": "第三步：序列加长到 32K，读得了长视频；",
+     "say": "第三步：序列加长到 32K，读得了长视频；",
+     "en": "Stage 3: extend sequences to 32K to handle long videos;"
+    },
+    {
+     "zh": "之后指令微调、训练 Talker。",
+     "say": "之后指令微调、训练 Talker。",
+     "en": "then instruction tuning and Talker training."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结：怎么回答。",
+   "chunks": [
+    {
+     "zh": "小结：怎么回答。",
+     "say": "小结：怎么回答。",
+     "en": "Recap: how it answers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答整体架构。",
+   "chunks": [
+    {
+     "zh": "面试这样答整体架构。",
+     "say": "面试这样答整体架构。",
+     "en": "How to answer the overall architecture in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "每 2 秒一块，块内先视频后音频：一块 338 个，1 分钟 10140 个",
+   "chunks": [
+    {
+     "zh": "每 2 秒一块，块内先视频后音频：一块 338 个，",
+     "say": "每 2 秒一块，块内先视频后音频：一块 338 个，",
+     "en": "2-second chunks, video before audio: 338 tokens per chunk,"
+    },
+    {
+     "zh": "1 分钟 10140 个",
+     "say": "1 分钟 10140 个。",
+     "en": "10140 per minute"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "注意力本身不分先后，所以每个 token 都要带位置",
+   "chunks": [
+    {
+     "zh": "注意力本身不分先后，所以每个 token 都要带位置",
+     "say": "注意力本身不分先后，所以每个 token 都要带位置。",
+     "en": "Attention itself ignores order, so every token needs a position"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "RoPE 按位置把向量转个角度：点积只看两者隔了几位",
+   "chunks": [
+    {
+     "zh": "RoPE 按位置把向量转个角度：点积只看两者隔了几位",
+     "say": "RoPE 按位置把向量转个角度：点积只看两者隔了几位。",
+     "en": "RoPE rotates vectors by position: dot products depend only on distance"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "M-RoPE 给 (t, h, w) 三个编号；TMRoPE 的 t 每 40 毫秒加 1",
+   "chunks": [
+    {
+     "zh": "M-RoPE 给 (t, h, w) 三个编号；",
+     "say": "M RoPE 给 t、h、w 三个编号；",
+     "en": "M-RoPE assigns three IDs (t, h, w);"
+    },
+    {
+     "zh": "TMRoPE 的 t 每 40 毫秒加 1",
+     "say": "TMRoPE 的 t 每 40 毫秒加 1。",
+     "en": "TMRoPE's t increases by 1 every 40 ms"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "KV cache 每个 token 56 KiB：1 分钟约 555 MiB，靠 fps 和分辨率控预算",
+   "chunks": [
+    {
+     "zh": "KV cache 每个 token 56 KiB：1 分钟约 555 MiB，",
+     "say": "KV cache 每个 token 56 K i B：1 分钟约 555 M i B，",
+     "en": "KV cache is 56 KiB per token: about 555 MiB per minute,"
+    },
+    {
+     "zh": "靠 fps 和分辨率控预算",
+     "say": "靠帧率和分辨率控制预算。",
+     "en": "budget controlled by fps and resolution"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "Thinker 读完写字，Talker 接着说话；2 秒分块让它边收边答",
+   "chunks": [
+    {
+     "zh": "Thinker 读完写字，Talker 接着说话；",
+     "say": "Thinker 读完写字，Talker 接着说话；",
+     "en": "The Thinker reads and writes; the Talker then speaks;"
+    },
+    {
+     "zh": "2 秒分块让它边收边答",
+     "say": "2 秒分块让它边收边答。",
+     "en": "2-second chunks let it answer while still receiving"
+    }
+   ]
+  }
+ ]
+}

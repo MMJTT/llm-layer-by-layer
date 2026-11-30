@@ -1,0 +1,424 @@
+1
+00:00:00,050 --> 00:00:02,588
+Tensor Parallelism and Pipeline Parallelism
+
+2
+00:00:02,608 --> 00:00:06,482
+Why split the model, how TP splits a layer,
+
+3
+00:00:06,502 --> 00:00:10,261
+PP's bubble, and how to configure 3D parallelism
+
+4
+00:00:11,117 --> 00:00:16,530
+First, the math: one training GPU has about 80 GB of memory.
+
+5
+00:00:16,550 --> 00:00:23,630
+A 70B model needs 140 GB for bf16 weights alone; one GPU can't hold it.
+
+6
+00:00:23,650 --> 00:00:30,644
+Training also needs gradients, fp32 master weights, and Adam's m and v.
+
+7
+00:00:30,883 --> 00:00:38,263
+16 bytes per parameter: 70B needs 1120 GB, 14× one GPU.
+
+8
+00:00:38,283 --> 00:00:43,284
+Pure data parallelism keeps a full copy per GPU: doesn't work.
+
+9
+00:00:43,517 --> 00:00:49,422
+ZeRO-3 shards storage, but each GPU still computes a whole layer.
+
+10
+00:00:49,683 --> 00:00:55,863
+So split the model itself: within a layer is TP, across layers is PP.
+
+11
+00:00:55,883 --> 00:01:03,763
+TP = 8 gives 17.5 GB per GPU; adding PP = 2 needs only 8.75 GB.
+
+12
+00:01:03,783 --> 00:01:09,496
+Interview answer: 16 bytes per param; split the model only if it won't fit.
+
+13
+00:01:10,250 --> 00:01:18,563
+An MLP: Y = GeLU(X·W1)·W2, with TP over two GPUs.
+
+14
+00:01:18,583 --> 00:01:25,097
+Split W1 by columns: left two to GPU0, right two to GPU1.
+
+15
+00:01:25,117 --> 00:01:29,697
+Each GPU gets the full X and computes two columns of h.
+
+16
+00:01:29,717 --> 00:01:34,715
+E.g. h[0]: X dot column 0 of W1 gives 2.
+
+17
+00:01:35,250 --> 00:01:41,772
+GeLU is elementwise, computed on local columns, no communication.
+
+18
+00:01:42,017 --> 00:01:48,897
+Split W2 by rows: top two rows to GPU0, matching its two columns of h.
+
+19
+00:01:48,917 --> 00:01:53,101
+After multiplying, each GPU holds a partial sum.
+
+20
+00:01:54,050 --> 00:01:59,919
+One all-reduce sums them, exactly matching the unsplit result.
+
+21
+00:02:00,650 --> 00:02:06,863
+Conversely, splitting W1 by rows gives each GPU only a partial sum of h.
+
+22
+00:02:06,883 --> 00:02:09,476
+But GeLU is nonlinear:
+
+23
+00:02:09,496 --> 00:02:16,346
+GeLU(1) + GeLU(1) = 1.68 ≠ GeLU(2) = 1.95
+
+24
+00:02:16,583 --> 00:02:23,972
+So you must communicate before GeLU and again at output: double the cost.
+
+25
+00:02:24,217 --> 00:02:32,146
+SwiGLU likewise: gate and up share the column split; elementwise, no comms.
+
+26
+00:02:32,383 --> 00:02:37,760
+Interview answer: column then row; forward needs just 1 all-reduce.
+
+27
+00:02:38,517 --> 00:02:42,597
+f is the entry of the TP region, g is the exit.
+
+28
+00:02:42,617 --> 00:02:47,497
+Forward: f does nothing; g sums the partial results.
+
+29
+00:02:47,517 --> 00:02:53,030
+Backward: every GPU already has dY, so g's backward is identity.
+
+30
+00:02:53,050 --> 00:02:58,463
+f's backward needs an all-reduce: dX sums both GPUs' contributions.
+
+31
+00:02:58,483 --> 00:03:03,882
+Let dh = [1, 0, 0, 1]: each GPU computes its own dX.
+
+32
+00:03:04,617 --> 00:03:10,878
+Summed: [2, 0, −2, 1], exactly the unsplit dh·W1ᵀ.
+
+33
+00:03:11,617 --> 00:03:16,497
+Two TP blocks per layer: 2 in forward, 2 in backward.
+
+34
+00:03:16,517 --> 00:03:23,258
+Each message is b×s×h: measured 8192 B in the toy model.
+
+35
+00:03:23,517 --> 00:03:26,963
+Wrapping gate and up separately measures 3;
+
+36
+00:03:26,983 --> 00:03:32,263
+Megatron fuses them into one layer, saving 1.
+
+37
+00:03:32,817 --> 00:03:38,362
+Interview answer: f and g are conjugates; 4 all-reduces per layer.
+
+38
+00:03:39,117 --> 00:03:46,207
+Attention splits by head: heads are independent; column-split q/k/v = split heads.
+
+39
+00:03:46,450 --> 00:03:52,563
+o_proj is row-split into partial sums, then one all-reduce.
+
+40
+00:03:52,583 --> 00:03:59,233
+Toy model with TP = 2: 2 Q heads and 1 KV head per GPU.
+
+41
+00:03:59,483 --> 00:04:06,423
+With GQA each GPU needs at least one KV head, so TP ≤ number of KV heads.
+
+42
+00:04:06,683 --> 00:04:12,836
+Pitfall: QK-Norm is replicated per GPU; its gradients need another all-reduce.
+
+43
+00:04:13,683 --> 00:04:18,820
+Norm and dropout are recomputed and stored redundantly on every GPU.
+
+44
+00:04:19,083 --> 00:04:22,763
+All-reduce can be split into reduce-scatter + all-gather.
+
+45
+00:04:22,783 --> 00:04:27,905
+Reduce-scatter: sum and shard at once; each GPU gets half.
+
+46
+00:04:28,250 --> 00:04:33,074
+All-gather puts it back together: same result as all-reduce.
+
+47
+00:04:33,317 --> 00:04:35,936
+Sequence parallelism: f becomes all-gather,
+
+48
+00:04:35,956 --> 00:04:38,536
+g becomes reduce-scatter.
+
+49
+00:04:39,083 --> 00:04:44,409
+Norm-region activations drop to 1/N; total communication is unchanged.
+
+50
+00:04:44,750 --> 00:04:51,047
+Misconception: SP isn't context parallelism, which splits attention itself.
+
+51
+00:04:51,283 --> 00:04:57,255
+Interview answer: SP splits the all-reduce; norm activations drop to 1/N.
+
+52
+00:04:58,017 --> 00:05:03,663
+TP's cost: 4 all-reduces per layer, and compute waits on them.
+
+53
+00:05:03,683 --> 00:05:10,513
+Let's compute: 7B, TP = 8, 32 MiB per message.
+
+54
+00:05:11,250 --> 00:05:14,145
+128 times per micro-batch;
+
+55
+00:05:14,165 --> 00:05:19,563
+with ring all-reduce, each GPU sends about 7.5 GB in total.
+
+56
+00:05:20,317 --> 00:05:24,859
+Yet this micro-batch's compute takes only about 132 ms.
+
+57
+00:05:25,917 --> 00:05:29,197
+Over intra-node NVLink it takes just 25 ms.
+
+58
+00:05:29,217 --> 00:05:35,038
+Across nodes over IB it takes 150–301 ms, longer than compute.
+
+59
+00:05:35,383 --> 00:05:41,831
+Misconception: TP splits compute so it's free; in fact GPUs sit waiting.
+
+60
+00:05:42,083 --> 00:05:47,753
+Interview answer: keep the TP group inside one node, ≤ 8 GPUs.
+
+61
+00:05:48,483 --> 00:05:55,230
+When one node isn't enough, split layers across nodes: pipeline parallelism.
+
+62
+00:05:55,250 --> 00:06:01,166
+Stages pass only activations: 32 MiB each time for 7B.
+
+63
+00:06:01,417 --> 00:06:05,297
+Naive approach: only one GPU works at any moment.
+
+64
+00:06:05,317 --> 00:06:11,297
+Red is idle time: with m = 1, the bubble is 75%.
+
+65
+00:06:11,317 --> 00:06:17,330
+GPipe feeds in 4 micro-batches: 42.9%.
+
+66
+00:06:17,350 --> 00:06:21,863
+m = 8: down to 27.3%.
+
+67
+00:06:21,883 --> 00:06:29,246
+Each micro-batch takes 3 slots: total time (8+3)×3 = 33.
+
+68
+00:06:29,783 --> 00:06:36,230
+Each GPU idles (p−1)×3 = 9 slots: fill plus drain.
+
+69
+00:06:36,483 --> 00:06:42,900
+bubble = (p−1)/(m+p−1): larger m, smaller bubble.
+
+70
+00:06:44,150 --> 00:06:51,800
+Misconception: small m is fine. At m = 4, nearly half the time is idle.
+
+71
+00:06:52,050 --> 00:06:57,983
+Interview answer: shrink the bubble with larger m; rule of thumb m ≥ 4p.
+
+72
+00:06:58,717 --> 00:07:06,130
+GPipe: all forwards finish before backward; each GPU stores m activations.
+
+73
+00:07:06,150 --> 00:07:12,429
+1F1B: p−d−1 warmup forwards, then alternate one forward, one backward.
+
+74
+00:07:12,983 --> 00:07:18,902
+Both total 33: 1F1B doesn't shrink the bubble.
+
+75
+00:07:19,450 --> 00:07:25,330
+Activations are freed only after backward: see how many GPU0 stores.
+
+76
+00:07:25,350 --> 00:07:31,713
+GPipe stores 8; 1F1B stores only 4, 3, 2, 1.
+
+77
+00:07:32,650 --> 00:07:37,840
+Peak drops from m to p, so m can safely grow.
+
+78
+00:07:38,083 --> 00:07:42,028
+Interleaved: each GPU holds v non-contiguous chunks of layers.
+
+79
+00:07:42,583 --> 00:07:48,717
+Each chunk is half the size: total time 33 → 28.5.
+
+80
+00:07:48,950 --> 00:07:55,773
+Bubble shrinks by 1/v: 27.3% → 15.8%.
+
+81
+00:07:56,317 --> 00:08:02,075
+Cost: v× the transfers, and peak activations rise to 5.5 copies.
+
+82
+00:08:02,817 --> 00:08:06,513
+Zero Bubble: split backward into B and W.
+
+83
+00:08:06,850 --> 00:08:14,325
+Move W into the gaps: 9 slots → 3; ZB-H2 can reach 0.
+
+84
+00:08:15,083 --> 00:08:21,094
+Interview answer: 1F1B saves activations; interleaving and ZB cut bubbles.
+
+85
+00:08:21,850 --> 00:08:27,414
+Total GPUs = TP × PP × DP; in rank ordering TP varies fastest,
+
+86
+00:08:27,434 --> 00:08:29,935
+PP is outermost.
+
+87
+00:08:30,483 --> 00:08:35,474
+A TP group is adjacent ranks, placed in the same node.
+
+88
+00:08:35,717 --> 00:08:40,640
+Rank 0's DP partner is 2; its PP partner is 4.
+
+89
+00:08:41,683 --> 00:08:47,730
+16 GPUs: TP = 8 within a node, PP = 2 across two nodes.
+
+90
+00:08:47,750 --> 00:08:55,348
+rank 13 = 1·8 + 0·8 + 5 → (1, 0, 5)
+
+91
+00:08:56,083 --> 00:09:01,363
+Replicate the pipeline 4× for DP: 64 GPUs in total.
+
+92
+00:09:01,383 --> 00:09:06,762
+TP uses NVLink; PP and DP use inter-node IB.
+
+93
+00:09:07,617 --> 00:09:15,238
+Exercise: 70B, 80 layers, 8 KV heads, 64 GPUs: how to configure?
+
+94
+00:09:15,483 --> 00:09:24,257
+TP = 8, PP = 2, leaving DP = 4; m = 128 per pipeline.
+
+95
+00:09:25,517 --> 00:09:30,102
+Model states per GPU: 70 GB without ZeRO-1,
+
+96
+00:09:30,122 --> 00:09:33,309
+only 30.6 GB with it.
+
+97
+00:09:35,050 --> 00:09:40,447
+Rule of thumb: fit the model first, then give as many GPUs as possible to DP.
+
+98
+00:09:41,183 --> 00:09:46,963
+Interview answer: TP within a node, PP across nodes, DP outermost.
+
+99
+00:09:47,517 --> 00:09:49,363
+Key takeaways
+
+100
+00:09:49,383 --> 00:09:56,530
+16 bytes per param: training 70B needs 1120 GB, so the model must be split.
+
+101
+00:09:56,550 --> 00:10:02,863
+MLP column then row: no mid communication, 1 all-reduce in forward.
+
+102
+00:10:02,883 --> 00:10:09,397
+2 all-reduces forward, 2 backward per layer: keep TP within a node.
+
+103
+00:10:09,417 --> 00:10:15,530
+Sequence parallelism = RS + AG: same comms, norm activations down to 1/N.
+
+104
+00:10:15,550 --> 00:10:21,560
+bubble = (p−1)/(m+p−1): 1F1B doesn't change it,
+
+105
+00:10:21,580 --> 00:10:24,230
+but activations drop from m to p.
+
+106
+00:10:24,250 --> 00:10:30,671
+TP in-node, PP cross-node, DP outermost: TP varies fastest in rank order.
+

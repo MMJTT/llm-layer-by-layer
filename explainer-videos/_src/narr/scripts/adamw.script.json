@@ -1,0 +1,1212 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "从 SGD 到 AdamW，再到学习率调度｜动量 · Adam 的两个矩与偏差修正 · 解耦衰减 · warmup、cosine、WSD",
+   "chunks": [
+    {
+     "zh": "从 SGD 到 AdamW，再到学习率调度｜动量",
+     "say": "从 SGD 到 AdamW，再到学习率调度：动量，",
+     "en": "From SGD to AdamW to LR schedules | Momentum"
+    },
+    {
+     "zh": "Adam 的两个矩与偏差修正 · 解耦衰减",
+     "say": "Adam 的两个矩与偏差修正、解耦衰减，",
+     "en": "Adam's two moments & bias correction · decoupled decay"
+    },
+    {
+     "zh": "warmup、cosine、WSD",
+     "say": "还有 warmup、cosine 和 WSD。",
+     "en": "warmup, cosine, WSD"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "病态损失 f = ½(x² + 25y²)：y 方向比 x 陡 25 倍。",
+   "chunks": [
+    {
+     "zh": "病态损失 f = ½(x² + 25y²)：",
+     "say": "先看一个病态损失，f 等于二分之一乘以 x 的平方加 25 y 的平方，",
+     "en": "An ill-conditioned loss: f = ½(x² + 25y²):"
+    },
+    {
+     "zh": "y 方向比 x 陡 25 倍。",
+     "say": "y 方向比 x 方向陡 25 倍。",
+     "en": "the y direction is 25× steeper than x."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "梯度 g = (x, 25y)，起点处是 (−8, 62.5)。",
+   "chunks": [
+    {
+     "zh": "梯度 g = (x, 25y)，起点处是 (−8, 62.5)。",
+     "say": "梯度 g 等于 x 和 25 y，起点处是负 8 和六十二点五。",
+     "en": "Gradient g = (x, 25y); at the start it's (−8, 62.5)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "η = 0.07 走一步：x 乘 0.93，y 乘 −0.75，直接冲过谷底。",
+   "chunks": [
+    {
+     "zh": "η = 0.07 走一步：x 乘 0.93，y 乘 −0.75，",
+     "say": "伊塔取零点零七走一步：x 乘零点九三，y 乘负零点七五，",
+     "en": "One step with η = 0.07: x is scaled by 0.93, y by −0.75,"
+    },
+    {
+     "zh": "直接冲过谷底。",
+     "say": "直接冲过了谷底。",
+     "en": "overshooting straight past the valley floor."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "y 的因子是负的，每步变号，在两壁间来回跳：这就是之字形。",
+   "chunks": [
+    {
+     "zh": "y 的因子是负的，每步变号，在两壁间来回跳：",
+     "say": "y 的因子是负的，每步都变号，在两壁之间来回跳，",
+     "en": "y's factor is negative, so it flips sign each step, bouncing between walls:"
+    },
+    {
+     "zh": "这就是之字形。",
+     "say": "这就是之字形。",
+     "en": "that's the zigzag."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "要稳定得 |1 − 25η| < 1，即 η < 0.08：上限由最陡方向定。",
+   "chunks": [
+    {
+     "zh": "要稳定得 |1 − 25η| < 1，即 η < 0.08：",
+     "say": "要稳定，就得 1 减 25 伊塔的绝对值小于 1，也就是伊塔小于零点零八：",
+     "en": "Stability needs |1 − 25η| < 1, i.e. η < 0.08:"
+    },
+    {
+     "zh": "上限由最陡方向定。",
+     "say": "上限由最陡的方向决定。",
+     "en": "the upper bound is set by the steepest direction."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "η = 0.081 只超一点，y 每步放大 2.5%，30 步后 f 涨到 344。",
+   "chunks": [
+    {
+     "zh": "η = 0.081 只超一点，y 每步放大 2.5%，",
+     "say": "伊塔取零点零八一，只超一点点，y 每步就放大百分之二点五，",
+     "en": "η = 0.081 is barely over, yet y grows 2.5% per step;"
+    },
+    {
+     "zh": "30 步后 f 涨到 344。",
+     "say": "30 步后 f 涨到 344。",
+     "en": "after 30 steps f climbs to 344."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "η 取 0.01 不跳了，可 x 每步只乘 0.99，60 步后 f 还有 9.58。",
+   "chunks": [
+    {
+     "zh": "η 取 0.01 不跳了，可 x 每步只乘 0.99，",
+     "say": "伊塔取零点零一，不跳了，可是 x 每步只乘零点九九，",
+     "en": "With η = 0.01 the bouncing stops, but x only shrinks by 0.99 per step;"
+    },
+    {
+     "zh": "60 步后 f 还有 9.58。",
+     "say": "60 步后 f 还有九点五八。",
+     "en": "after 60 steps f is still 9.58."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两个方向的曲率之比叫条件数 κ：最优 η 下，步数和 κ 成正比。",
+   "chunks": [
+    {
+     "zh": "两个方向的曲率之比叫条件数 κ：最优 η 下，",
+     "say": "两个方向的曲率之比叫条件数卡帕：在最优的伊塔下，",
+     "en": "The ratio of curvatures is the condition number κ: at the optimal η,"
+    },
+    {
+     "zh": "步数和 κ 成正比。",
+     "say": "所需步数和卡帕成正比。",
+     "en": "the number of steps scales with κ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：上限看最陡方向，速度看最平方向，步数正比于 κ。",
+   "chunks": [
+    {
+     "zh": "面试：上限看最陡方向，速度看最平方向，",
+     "say": "面试要点：上限看最陡的方向，速度看最平的方向，",
+     "en": "Interview: the bound depends on the steepest direction, speed on the flattest;"
+    },
+    {
+     "zh": "步数正比于 κ。",
+     "say": "步数正比于卡帕。",
+     "en": "steps scale with κ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "动量：给参数一个速度 b，每步 b ← μ·b + g，再沿 b 走。",
+   "chunks": [
+    {
+     "zh": "动量：给参数一个速度 b，每步 b ← μ·b + g，",
+     "say": "动量：给参数一个速度 b，每步让 b 等于缪乘 b 再加 g，",
+     "en": "Momentum: give parameters a velocity b; each step b ← μ·b + g,"
+    },
+    {
+     "zh": "再沿 b 走。",
+     "say": "然后沿着 b 走。",
+     "en": "then move along b."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "η = 0.01、μ = 0.9：第 1 步 b 就是 g，和 SGD 一样。",
+   "chunks": [
+    {
+     "zh": "η = 0.01、μ = 0.9：第 1 步 b 就是 g，",
+     "say": "伊塔取零点零一，缪取零点九：第 1 步 b 就是 g，",
+     "en": "η = 0.01, μ = 0.9: at step 1, b is just g,"
+    },
+    {
+     "zh": "和 SGD 一样。",
+     "say": "和 SGD 一样。",
+     "en": "same as SGD."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 2 步 b 叠上旧速度，x 的步子涨到 0.151：稳态有效 η 放大 10 倍。",
+   "chunks": [
+    {
+     "zh": "第 2 步 b 叠上旧速度，x 的步子涨到 0.151：",
+     "say": "第 2 步 b 叠上了旧速度，x 的步子涨到零点一五一：",
+     "en": "At step 2, b adds the old velocity; x's step grows to 0.151:"
+    },
+    {
+     "zh": "稳态有效 η 放大 10 倍。",
+     "say": "稳态下有效的伊塔放大了 10 倍。",
+     "en": "at steady state the effective η is 10× larger."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "同样 η = 0.01，40 步后的 f：不加动量 14.3，加了 0.78。",
+   "chunks": [
+    {
+     "zh": "同样 η = 0.01，40 步后的 f：不加动量 14.3，",
+     "say": "同样伊塔取零点零一，看 40 步后的 f：不加动量是十四点三，",
+     "en": "Same η = 0.01, f after 40 steps: 14.3 without momentum,"
+    },
+    {
+     "zh": "加了 0.78。",
+     "say": "加了动量只有零点七八。",
+     "en": "0.78 with it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "y 的梯度忽正忽负，平均后从 31.6 压到 7.0：抖动被抵消。",
+   "chunks": [
+    {
+     "zh": "y 的梯度忽正忽负，平均后从 31.6 压到 7.0：",
+     "say": "y 的梯度忽正忽负，平均之后从三十一点六压到七点零：",
+     "en": "y's gradient flips sign; averaging cuts it from 31.6 to 7.0:"
+    },
+    {
+     "zh": "抖动被抵消。",
+     "say": "抖动被抵消了。",
+     "en": "the oscillation cancels out."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代价是冲过头再折回；Nesterov 提前刹车，80 步后 f 再低 5 倍。",
+   "chunks": [
+    {
+     "zh": "代价是冲过头再折回；Nesterov 提前刹车，",
+     "say": "代价是冲过头再折回来；Nesterov 会提前刹车，",
+     "en": "The cost is overshooting and turning back; Nesterov brakes early,"
+    },
+    {
+     "zh": "80 步后 f 再低 5 倍。",
+     "say": "80 步后 f 再低 5 倍。",
+     "en": "giving 5× lower f after 80 steps."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：动量是梯度的滑动平均，同号方向加速，震荡方向抵消。",
+   "chunks": [
+    {
+     "zh": "面试：动量是梯度的滑动平均，同号方向加速，",
+     "say": "面试要点：动量是梯度的滑动平均，同号的方向加速，",
+     "en": "Interview: momentum is a moving average of gradients; consistent directions speed up,"
+    },
+    {
+     "zh": "震荡方向抵消。",
+     "say": "震荡的方向互相抵消。",
+     "en": "oscillating ones cancel."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "动量没改变一件事：x、y 共用一个 η，可 y 的梯度大 7.8 倍。",
+   "chunks": [
+    {
+     "zh": "动量没改变一件事：x、y 共用一个 η，",
+     "say": "但动量没改变一件事：x 和 y 共用一个伊塔，",
+     "en": "One thing momentum doesn't fix: x and y share one η,"
+    },
+    {
+     "zh": "可 y 的梯度大 7.8 倍。",
+     "say": "可 y 的梯度大七点八倍。",
+     "en": "yet y's gradient is 7.8× larger."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "RMSProp：再记一个 v，是 g² 的滑动平均，更新时除以 √v。",
+   "chunks": [
+    {
+     "zh": "RMSProp：再记一个 v，是 g² 的滑动平均，",
+     "say": "RMSProp：再记一个 v，它是 g 的平方的滑动平均，",
+     "en": "RMSProp: also track v, a moving average of g²,"
+    },
+    {
+     "zh": "更新时除以 √v。",
+     "say": "更新时除以根号 v。",
+     "en": "and divide the update by √v."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 1 步：v = 0.01·g²，开方得 (0.8, 6.25)。",
+   "chunks": [
+    {
+     "zh": "第 1 步：v = 0.01·g²，开方得 (0.8, 6.25)。",
+     "say": "第 1 步：v 等于零点零一乘 g 的平方，开方得到零点八和六点二五。",
+     "en": "Step 1: v = 0.01·g², whose square root is (0.8, 6.25)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "g/√v = (−10, 10)：尺度拉平了。可都是 10 不是 1，v 被低估了。",
+   "chunks": [
+    {
+     "zh": "g/√v = (−10, 10)：尺度拉平了。",
+     "say": "g 除以根号 v 等于负 10 和 10：尺度被拉平了。",
+     "en": "g/√v = (−10, 10): the scales are equalized."
+    },
+    {
+     "zh": "可都是 10 不是 1，v 被低估了。",
+     "say": "可都是 10 而不是 1，说明 v 被低估了。",
+     "en": "But it's 10, not 1: v is underestimated."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Adam = 动量的分子 + RMSProp 的分母，再修正偏差。",
+   "chunks": [
+    {
+     "zh": "Adam = 动量的分子 + RMSProp 的分母，再修正偏差。",
+     "say": "Adam 等于动量的分子加上 RMSProp 的分母，再修正偏差。",
+     "en": "Adam = momentum's numerator + RMSProp's denominator, plus bias correction."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "η = 0.3：修正后 m = g、√v = |g|，两个坐标都恰好挪 0.3：sign 下降。",
+   "chunks": [
+    {
+     "zh": "η = 0.3：修正后 m = g、√v = |g|，",
+     "say": "伊塔取零点三：修正后 m 等于 g，根号 v 等于 g 的绝对值，",
+     "en": "η = 0.3: after correction, m = g and √v = |g|,"
+    },
+    {
+     "zh": "两个坐标都恰好挪 0.3：sign 下降。",
+     "say": "两个坐标都恰好挪零点三，这就是 sign 下降。",
+     "en": "so both coordinates move exactly 0.3: sign descent."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先沿对角线走，再平滑地弯向原点，不再每步来回跳。",
+   "chunks": [
+    {
+     "zh": "先沿对角线走，再平滑地弯向原点，不再每步来回跳。",
+     "say": "它先沿对角线走，再平滑地弯向原点，不再每步来回跳。",
+     "en": "It first moves diagonally, then curves smoothly to the origin, no more zigzag."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "梯度整体乘 100，分子分母同乘 100，步长不变：只看 η。",
+   "chunks": [
+    {
+     "zh": "梯度整体乘 100，分子分母同乘 100，步长不变：",
+     "say": "梯度整体乘 100，分子分母同乘 100，步长不变：",
+     "en": "Scale the gradient by 100: numerator and denominator both scale, step unchanged:"
+    },
+    {
+     "zh": "只看 η。",
+     "say": "只看伊塔。",
+     "en": "only η matters."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以 η 就是每个参数每步挪多远；带噪声时更小，约 0.37η。",
+   "chunks": [
+    {
+     "zh": "所以 η 就是每个参数每步挪多远；带噪声时更小，",
+     "say": "所以伊塔就是每个参数每步挪多远；带噪声时会更小，",
+     "en": "So η is how far each parameter moves per step; with noise it's smaller,"
+    },
+    {
+     "zh": "约 0.37η。",
+     "say": "大约零点三七伊塔。",
+     "en": "about 0.37η."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "到了原点附近步子也不缩，会小幅来回：要靠学习率衰减收尾。",
+   "chunks": [
+    {
+     "zh": "到了原点附近步子也不缩，会小幅来回：",
+     "say": "到了原点附近，步子也不会缩，会小幅来回晃：",
+     "en": "Near the origin the step doesn't shrink, so it jitters slightly:"
+    },
+    {
+     "zh": "要靠学习率衰减收尾。",
+     "say": "要靠学习率衰减来收尾。",
+     "en": "learning-rate decay is needed to finish."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：Adam 的更新无量纲，学习率≈每个参数每步挪多少。",
+   "chunks": [
+    {
+     "zh": "面试：Adam 的更新无量纲，",
+     "say": "面试要点：Adam 的更新是无量纲的，",
+     "en": "Interview: Adam's update is dimensionless;"
+    },
+    {
+     "zh": "学习率≈每个参数每步挪多少。",
+     "say": "学习率约等于每个参数每步挪多少。",
+     "en": "the LR ≈ how far each parameter moves per step."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "m、v 从 0 起步。设梯度恒为 1：第 1 步 m 只有 0.1。",
+   "chunks": [
+    {
+     "zh": "m、v 从 0 起步。设梯度恒为 1：",
+     "say": "m 和 v 都从 0 起步。假设梯度恒为 1：",
+     "en": "m and v start at 0. Suppose the gradient is always 1:"
+    },
+    {
+     "zh": "第 1 步 m 只有 0.1。",
+     "say": "第 1 步 m 只有零点一。",
+     "en": "at step 1, m is only 0.1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 10 步 m 才 0.65；v 的 β2 = 0.999，还不到 1%。",
+   "chunks": [
+    {
+     "zh": "第 10 步 m 才 0.65；v 的 β2 = 0.999，",
+     "say": "第 10 步 m 才零点六五；v 的贝塔 2 等于零点九九九，",
+     "en": "At step 10, m is just 0.65; v with β2 = 0.999"
+    },
+    {
+     "zh": "还不到 1%。",
+     "say": "还不到百分之一。",
+     "en": "is still under 1%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "因为 m = (1 − β1ᵗ)·g；除掉这个系数，修正后的 m、v 每步都回到真值 1。",
+   "chunks": [
+    {
+     "zh": "因为 m = (1 − β1ᵗ)·g；除掉这个系数，",
+     "say": "因为 m 等于 1 减贝塔 1 的 t 次方，再乘 g；除掉这个系数，",
+     "en": "Because m = (1 − β1ᵗ)·g; dividing out this factor,"
+    },
+    {
+     "zh": "修正后的 m、v 每步都回到真值 1。",
+     "say": "修正后的 m 和 v 每一步都回到真值 1。",
+     "en": "the corrected m and v equal the true value 1 at every step."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "不修正，步长就被放大：第 1 步 3.16 倍，第 10 步 6.53 倍。",
+   "chunks": [
+    {
+     "zh": "不修正，步长就被放大：第 1 步 3.16 倍，",
+     "say": "如果不修正，步长就会被放大：第 1 步放大三点一六倍，",
+     "en": "Without correction the step is inflated: 3.16× at step 1,"
+    },
+    {
+     "zh": "第 10 步 6.53 倍。",
+     "say": "第 10 步放大六点五三倍。",
+     "en": "6.53× at step 10."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "v 被低估得更多，分母偏小；第 1000 步还放大 1.26 倍。",
+   "chunks": [
+    {
+     "zh": "v 被低估得更多，分母偏小；",
+     "say": "v 被低估得更多，分母偏小；",
+     "en": "v is underestimated even more, so the denominator is too small;"
+    },
+    {
+     "zh": "第 1000 步还放大 1.26 倍。",
+     "say": "到第 1000 步还放大一点二六倍。",
+     "en": "even at step 1000 the step is 1.26× too big."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ε：步长 ≈ η·|g|/(|g| + ε)，|g| 小于 ε 就退化成 SGD；Llama 2 用 1e-5。",
+   "chunks": [
+    {
+     "zh": "ε：步长 ≈ η·|g|/(|g| + ε)，",
+     "say": "再看艾普西龙：步长约等于伊塔乘 g 的绝对值，除以 g 的绝对值加艾普西龙，",
+     "en": "ε: step ≈ η·|g|/(|g| + ε),"
+    },
+    {
+     "zh": "|g| 小于 ε 就退化成 SGD；Llama 2 用 1e-5。",
+     "say": "g 的绝对值小于艾普西龙，就退化成 SGD；Llama 2 用十的负五次方。",
+     "en": "so when |g| < ε it degrades to SGD; Llama 2 uses 1e-5."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "β2 决定 v 记多久：0.999 大约记 1000 步，0.95 只记 20 步。",
+   "chunks": [
+    {
+     "zh": "β2 决定 v 记多久：0.999 大约记 1000 步，",
+     "say": "贝塔 2 决定 v 记多久：零点九九九大约记 1000 步，",
+     "en": "β2 sets how long v remembers: 0.999 covers about 1000 steps,"
+    },
+    {
+     "zh": "0.95 只记 20 步。",
+     "say": "零点九五只记 20 步。",
+     "en": "0.95 only 20."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 400 步梯度突增 10 倍：0.999 的 v 跟不上，更新冲到 3.8 倍。",
+   "chunks": [
+    {
+     "zh": "第 400 步梯度突增 10 倍：0.999 的 v 跟不上，",
+     "say": "第 400 步梯度突然增大 10 倍：零点九九九的 v 跟不上，",
+     "en": "At step 400 the gradient jumps 10×: v with 0.999 can't keep up,"
+    },
+    {
+     "zh": "更新冲到 3.8 倍。",
+     "say": "更新冲到了三点八倍。",
+     "en": "and the update spikes to 3.8×."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "0.95 的 v 几步就跟上，只放大 1.3 倍：大模型普遍用 0.95。",
+   "chunks": [
+    {
+     "zh": "0.95 的 v 几步就跟上，只放大 1.3 倍：",
+     "say": "零点九五的 v 几步就跟上了，只放大一点三倍：",
+     "en": "v with 0.95 catches up in a few steps, only 1.3×:"
+    },
+    {
+     "zh": "大模型普遍用 0.95。",
+     "say": "所以大模型普遍用零点九五。",
+     "en": "so LLMs commonly use 0.95."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：偏差修正抵消 0 初值，ε 定多小算噪声，β2 取 0.95。",
+   "chunks": [
+    {
+     "zh": "面试：偏差修正抵消 0 初值，ε 定多小算噪声，",
+     "say": "面试要点：偏差修正抵消 0 初值，艾普西龙决定多小算噪声，",
+     "en": "Interview: bias correction offsets the zero init; ε sets what counts as noise;"
+    },
+    {
+     "zh": "β2 取 0.95。",
+     "say": "贝塔 2 取零点九五。",
+     "en": "use β2 = 0.95."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "L2 正则：loss 加上 ½λ‖θ‖²，梯度就多出一项 λθ。",
+   "chunks": [
+    {
+     "zh": "L2 正则：loss 加上 ½λ‖θ‖²，",
+     "say": "L2 正则：loss 加上二分之一兰姆达乘以西塔范数的平方，",
+     "en": "L2 regularization: add ½λ‖θ‖² to the loss,"
+    },
+    {
+     "zh": "梯度就多出一项 λθ。",
+     "say": "梯度就多出一项兰姆达西塔。",
+     "en": "and the gradient gains a term λθ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "对 SGD，加 λθ 正好等于每步把 θ 缩成 (1 − ηλ) 倍。",
+   "chunks": [
+    {
+     "zh": "对 SGD，",
+     "say": "对 SGD 来说，",
+     "en": "For SGD,"
+    },
+    {
+     "zh": "加 λθ 正好等于每步把 θ 缩成 (1 − ηλ) 倍。",
+     "say": "加上兰姆达西塔，正好等于每步把西塔缩成 1 减伊塔兰姆达倍。",
+     "en": "adding λθ is exactly shrinking θ by (1 − ηλ) each step."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "对 Adam：λθ 先混进 m 和 v，再和梯度一起被 √v 除掉。",
+   "chunks": [
+    {
+     "zh": "对 Adam：λθ 先混进 m 和 v，",
+     "say": "对 Adam 来说：兰姆达西塔先混进 m 和 v，",
+     "en": "For Adam: λθ is first mixed into m and v,"
+    },
+    {
+     "zh": "再和梯度一起被 √v 除掉。",
+     "say": "再和梯度一起被根号 v 除掉。",
+     "en": "then divided by √v along with the gradient."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "于是衰减约是 η·λθ/√v：强弱跟着这个坐标的梯度走。",
+   "chunks": [
+    {
+     "zh": "于是衰减约是 η·λθ/√v：",
+     "say": "于是衰减大约是伊塔乘兰姆达西塔再除以根号 v：",
+     "en": "So the decay is roughly η·λθ/√v:"
+    },
+    {
+     "zh": "强弱跟着这个坐标的梯度走。",
+     "say": "强弱跟着这个坐标的梯度走。",
+     "en": "its strength depends on that coordinate's gradient."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代一对数：θ = 1、λ = 1、η = 1e-3，梯度只有噪声。",
+   "chunks": [
+    {
+     "zh": "代一对数：θ = 1、λ = 1、η = 1e-3，",
+     "say": "代一组数：西塔等于 1，兰姆达等于 1，伊塔等于十的负三次方，",
+     "en": "Plug in numbers: θ = 1, λ = 1, η = 1e-3,"
+    },
+    {
+     "zh": "梯度只有噪声。",
+     "say": "梯度只有噪声。",
+     "en": "and the gradient is pure noise."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "A 组噪声大，√v ≈ 10，衰减弱 10 倍；B 组噪声小，每步挪满 η。",
+   "chunks": [
+    {
+     "zh": "A 组噪声大，√v ≈ 10，衰减弱 10 倍；",
+     "say": "A 组噪声大，根号 v 约等于 10，衰减弱了 10 倍；",
+     "en": "Group A is noisy, √v ≈ 10, so decay is 10× weaker;"
+    },
+    {
+     "zh": "B 组噪声小，每步挪满 η。",
+     "say": "B 组噪声小，每步挪满伊塔。",
+     "en": "group B is quiet and moves the full η each step."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Adam + L2 跑到 1000 步：A 还剩 0.91，B 只剩 0.26。",
+   "chunks": [
+    {
+     "zh": "Adam + L2 跑到 1000 步：A 还剩 0.91，",
+     "say": "Adam 加 L2 跑到 1000 步：A 还剩零点九一，",
+     "en": "Adam + L2 after 1000 steps: A keeps 0.91,"
+    },
+    {
+     "zh": "B 只剩 0.26。",
+     "say": "B 只剩零点二六。",
+     "en": "B only 0.26."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "AdamW 把衰减拿到外面，直接减 η·λθ，不经过 m、v。",
+   "chunks": [
+    {
+     "zh": "AdamW 把衰减拿到外面，直接减 η·λθ，",
+     "say": "AdamW 把衰减拿到外面，直接减去伊塔乘兰姆达西塔，",
+     "en": "AdamW moves decay outside, subtracting η·λθ directly,"
+    },
+    {
+     "zh": "不经过 m、v。",
+     "say": "不经过 m 和 v。",
+     "en": "bypassing m and v."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两组都按 (1 − ηλ)ᵗ 缩，1000 步都约 0.37，与梯度无关。",
+   "chunks": [
+    {
+     "zh": "两组都按 (1 − ηλ)ᵗ 缩，1000 步都约 0.37，",
+     "say": "两组都按 1 减伊塔兰姆达的 t 次方来缩，1000 步后都约是零点三七，",
+     "en": "Both shrink as (1 − ηλ)ᵗ, about 0.37 after 1000 steps,"
+    },
+    {
+     "zh": "与梯度无关。",
+     "say": "与梯度无关。",
+     "en": "independent of the gradient."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解：AdamW 就是 Adam 加 L2。PyTorch 的 Adam 带 wd 恰恰是 L2。",
+   "chunks": [
+    {
+     "zh": "误解：AdamW 就是 Adam 加 L2。",
+     "say": "误解：AdamW 就是 Adam 加 L2。",
+     "en": "Myth: AdamW is just Adam plus L2."
+    },
+    {
+     "zh": "PyTorch 的 Adam 带 wd 恰恰是 L2。",
+     "say": "其实 PyTorch 里 Adam 带 wd，恰恰就是 L2。",
+     "en": "In fact, PyTorch's Adam with wd is exactly L2."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解：wd = 0.1 是每步缩 10%。实际只乘 1 − lr·wd，1 万步才缩约 26%。",
+   "chunks": [
+    {
+     "zh": "误解：wd = 0.1 是每步缩 10%。实际只乘 1 − lr",
+     "say": "误解：wd 等于零点一，就是每步缩百分之十。实际上只乘 1 减 lr",
+     "en": "Myth: wd = 0.1 shrinks weights 10% per step. It only multiplies by 1 − lr"
+    },
+    {
+     "zh": "wd，1 万步才缩约 26%。",
+     "say": "乘 wd，1 万步才缩大约百分之二十六。",
+     "en": "·wd; 10k steps shrink them only ~26%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：L2 被 √v 扭曲；AdamW 解耦，所有参数同比例缩。",
+   "chunks": [
+    {
+     "zh": "面试：L2 被 √v 扭曲；AdamW 解耦，",
+     "say": "面试要点：L2 被根号 v 扭曲了；AdamW 是解耦的，",
+     "en": "Interview: L2 gets distorted by √v; AdamW decouples it,"
+    },
+    {
+     "zh": "所有参数同比例缩。",
+     "say": "所有参数按同样比例缩。",
+     "en": "so all parameters shrink proportionally."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "weight decay 管的是矩阵的尺度，不是所有参数都该往 0 拉。",
+   "chunks": [
+    {
+     "zh": "weight decay 管的是矩阵的尺度，",
+     "say": "weight decay 管的是矩阵的尺度，",
+     "en": "Weight decay controls the scale of matrices;"
+    },
+    {
+     "zh": "不是所有参数都该往 0 拉。",
+     "say": "并不是所有参数都该往 0 拉。",
+     "en": "not every parameter should be pulled to 0."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "bias 只是平移，没有尺度过大的问题，往 0 拉没有好处。",
+   "chunks": [
+    {
+     "zh": "bias 只是平移，没有尺度过大的问题，",
+     "say": "bias 只是平移，没有尺度过大的问题，",
+     "en": "A bias is just a shift, with no scale blow-up problem;"
+    },
+    {
+     "zh": "往 0 拉没有好处。",
+     "say": "往 0 拉没有好处。",
+     "en": "pulling it to 0 doesn't help."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "norm 的 γ 中性值是 1：往 0 拉，就是把整层输出往下压。",
+   "chunks": [
+    {
+     "zh": "norm 的 γ 中性值是 1：往 0 拉，",
+     "say": "norm 的伽马中性值是 1：往 0 拉，",
+     "en": "Norm's γ has a neutral value of 1: pulling it to 0"
+    },
+    {
+     "zh": "就是把整层输出往下压。",
+     "say": "就等于把整层输出往下压。",
+     "en": "just squashes the whole layer's output."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "embedding：稀有 token 少有梯度，却每步被缩，常不衰减。",
+   "chunks": [
+    {
+     "zh": "embedding：稀有 token 少有梯度，却每步被缩，",
+     "say": "embedding：稀有 token 很少有梯度，却每步都被缩，",
+     "en": "Embeddings: rare tokens rarely get gradients, yet shrink every step,"
+    },
+    {
+     "zh": "常不衰减。",
+     "say": "所以常常不衰减。",
+     "en": "so they're often not decayed."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "规则：ndim < 2 或名字带 embed 的不衰减，分两组给 AdamW。",
+   "chunks": [
+    {
+     "zh": "规则：ndim < 2 或名字带 embed 的不衰减，",
+     "say": "规则：维度小于 2，或者名字里带 embed 的不衰减，",
+     "en": "Rule: no decay for ndim < 2 or names containing 'embed';"
+    },
+    {
+     "zh": "分两组给 AdamW。",
+     "say": "分成两组交给 AdamW。",
+     "en": "pass two param groups to AdamW."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具 MiniMind：28 个张量衰减，18 个不衰减；embedding 和 lm_head 共享。",
+   "chunks": [
+    {
+     "zh": "玩具 MiniMind：28 个张量衰减，18 个不衰减；",
+     "say": "在玩具 MiniMind 里：28 个张量衰减，18 个不衰减；",
+     "en": "Toy MiniMind: 28 tensors decayed, 18 not;"
+    },
+    {
+     "zh": "embedding 和 lm_head 共享。",
+     "say": "embedding 和 lm head 是共享的。",
+     "en": "embedding and lm_head are tied."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "AdamW 每个参数多存 m、v 两份 fp32，混合精度共 16 字节。",
+   "chunks": [
+    {
+     "zh": "AdamW 每个参数多存 m、v 两份 fp32，",
+     "say": "AdamW 给每个参数多存 m 和 v 两份 F P 32，",
+     "en": "AdamW stores two extra fp32 copies, m and v, per parameter;"
+    },
+    {
+     "zh": "混合精度共 16 字节。",
+     "say": "混合精度下一共 16 字节。",
+     "en": "16 bytes total with mixed precision."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "7B 模型光 m、v 就 56 GB；Lion、Muon 只存一份，28 GB。",
+   "chunks": [
+    {
+     "zh": "7B 模型光 m、v 就 56 GB；Lion、Muon 只存一份，",
+     "say": "7 B 模型光 m 和 v 就要 56 G B；Lion 和 Muon 只存一份，",
+     "en": "A 7B model needs 56 GB for m and v alone; Lion and Muon store one copy,"
+    },
+    {
+     "zh": "28 GB。",
+     "say": "是 28 G B。",
+     "en": "28 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：bias、γ、embedding 通常不衰减；AdamW 多两份 fp32。",
+   "chunks": [
+    {
+     "zh": "面试：bias、γ、embedding 通常不衰减；",
+     "say": "面试要点：bias、伽马和 embedding 通常不衰减；",
+     "en": "Interview: bias, γ, and embeddings are usually not decayed;"
+    },
+    {
+     "zh": "AdamW 多两份 fp32。",
+     "say": "AdamW 多存两份 F P 32。",
+     "en": "AdamW keeps two extra fp32 copies."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Adam 第 1 步每个权重挪满 η：峰值 0.03，初始化标准差才 0.02。",
+   "chunks": [
+    {
+     "zh": "Adam 第 1 步每个权重挪满 η：峰值 0.03，",
+     "say": "Adam 第 1 步，每个权重都挪满伊塔：峰值是零点零三，",
+     "en": "Adam's first step moves every weight by the full η: peak 0.03,"
+    },
+    {
+     "zh": "初始化标准差才 0.02。",
+     "say": "而初始化标准差才零点零二。",
+     "en": "while the init std is only 0.02."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "实测第 1 步改动：不 warmup 是权重的 1.5 倍，warmup 后 0.075。",
+   "chunks": [
+    {
+     "zh": "实测第 1 步改动：不 warmup 是权重的 1.5 倍，",
+     "say": "实测第 1 步的改动量：不 warmup 是权重的一点五倍，",
+     "en": "Measured step-1 update: 1.5× the weights without warmup,"
+    },
+    {
+     "zh": "warmup 后 0.075。",
+     "say": "warmup 之后只有零点零七五。",
+     "en": "0.075 with warmup."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "warmup 让 lr 从 0 爬升：v 先攒够样本，网络先离开陡区。",
+   "chunks": [
+    {
+     "zh": "warmup 让 lr 从 0 爬升：v 先攒够样本，",
+     "say": "warmup 让 lr 从 0 慢慢爬升：v 先攒够样本，",
+     "en": "Warmup ramps the LR up from 0: v gathers enough samples first,"
+    },
+    {
+     "zh": "网络先离开陡区。",
+     "say": "网络也先离开陡峭的区域。",
+     "en": "and the network leaves the steep region first."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MiniMind 的 get_lr：前 5% 线性升到峰值。",
+   "chunks": [
+    {
+     "zh": "MiniMind 的 get_lr：前 5% 线性升到峰值。",
+     "say": "MiniMind 的 get lr 函数：前百分之五线性升到峰值。",
+     "en": "MiniMind's get_lr: linear ramp to the peak over the first 5%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "之后 cosine 降到 10%：进度一半时 cos = 0，正好 0.55。",
+   "chunks": [
+    {
+     "zh": "之后 cosine 降到 10%：进度一半时 cos = 0，",
+     "say": "之后用 cosine 降到百分之十：进度一半时 cos 等于 0，",
+     "en": "Then cosine decays to 10%: at the halfway point cos = 0,"
+    },
+    {
+     "zh": "正好 0.55。",
+     "say": "正好是零点五五。",
+     "en": "giving exactly 0.55."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "cosine 由总步数定死：训到一半想加训，lr 已经降下去了。",
+   "chunks": [
+    {
+     "zh": "cosine 由总步数定死：训到一半想加训，",
+     "say": "cosine 由总步数定死了：训到一半想加训，",
+     "en": "Cosine is fixed by total steps: if you want to train longer midway,"
+    },
+    {
+     "zh": "lr 已经降下去了。",
+     "say": "lr 已经降下去了。",
+     "en": "the LR has already dropped."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "WSD 保持峰值到最后 20% 才降：常数段能延长，衰减能从任意存档分叉。",
+   "chunks": [
+    {
+     "zh": "WSD 保持峰值到最后 20% 才降：常数段能延长，",
+     "say": "WSD 保持峰值，到最后百分之二十才下降：常数段可以延长，",
+     "en": "WSD holds the peak until the last 20%: the constant phase can be extended,"
+    },
+    {
+     "zh": "衰减能从任意存档分叉。",
+     "say": "衰减也能从任意存档分叉出来。",
+     "en": "and decay can branch off from any checkpoint."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具 MiniMind 验证 loss：warmup + cosine 最低，0.716。",
+   "chunks": [
+    {
+     "zh": "玩具 MiniMind 验证 loss：",
+     "say": "玩具 MiniMind 的验证 loss：",
+     "en": "Toy MiniMind validation loss:"
+    },
+    {
+     "zh": "warmup + cosine 最低，0.716。",
+     "say": "warmup 加 cosine 最低，是零点七一六。",
+     "en": "warmup + cosine is lowest, at 0.716."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "不 warmup 是 0.826，比小学习率常数还差；WSD 衰减太短没追上。",
+   "chunks": [
+    {
+     "zh": "不 warmup 是 0.826，比小学习率常数还差；",
+     "say": "不 warmup 是零点八二六，比小学习率的常数调度还差；",
+     "en": "No warmup gives 0.826, worse than a small constant LR;"
+    },
+    {
+     "zh": "WSD 衰减太短没追上。",
+     "say": "WSD 的衰减段太短，没追上。",
+     "en": "WSD's decay phase was too short to catch up."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解：batch 翻 4 倍，lr 也翻 4 倍。Adam 经验上按 √ 放大。",
+   "chunks": [
+    {
+     "zh": "误解：batch 翻 4 倍，lr 也翻 4 倍。",
+     "say": "误解：batch 翻 4 倍，lr 也翻 4 倍。",
+     "en": "Myth: 4× the batch means 4× the LR."
+    },
+    {
+     "zh": "Adam 经验上按 √ 放大。",
+     "say": "Adam 经验上是按根号来放大。",
+     "en": "For Adam, the empirical rule is square-root scaling."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Llama 2 7B：β = (0.9, 0.95)、ε = 1e-5、λ = 0.1，峰值 3e-4。",
+   "chunks": [
+    {
+     "zh": "Llama 2 7B：",
+     "say": "Llama 2 7 B 的配置：",
+     "en": "Llama 2 7B:"
+    },
+    {
+     "zh": "β = (0.9, 0.95)、ε = 1e-5、λ = 0.1，",
+     "say": "贝塔取零点九和零点九五，艾普西龙是十的负五次方，兰姆达是零点一，",
+     "en": "β = (0.9, 0.95), ε = 1e-5, λ = 0.1,"
+    },
+    {
+     "zh": "峰值 3e-4。",
+     "say": "峰值学习率是 3 乘十的负四次方。",
+     "en": "peak LR 3e-4."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：warmup 防早期满步长；WSD 比 cosine 多了能延长、能分叉。",
+   "chunks": [
+    {
+     "zh": "面试：warmup 防早期满步长；",
+     "say": "面试要点：warmup 防止早期就用满步长；",
+     "en": "Interview: warmup prevents full-size steps early on;"
+    },
+    {
+     "zh": "WSD 比 cosine 多了能延长、能分叉。",
+     "say": "WSD 比 cosine 多了能延长、能分叉的好处。",
+     "en": "WSD beats cosine by being extendable and branchable."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "SGD：η 的上限看最陡方向，收敛速度看最平方向",
+   "chunks": [
+    {
+     "zh": "SGD：η 的上限看最陡方向，收敛速度看最平方向",
+     "say": "SGD：伊塔的上限看最陡的方向，收敛速度看最平的方向。",
+     "en": "SGD: η's bound depends on the steepest direction, speed on the flattest"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "动量抵消震荡方向；Adam 用 √v 给每个坐标定尺度",
+   "chunks": [
+    {
+     "zh": "动量抵消震荡方向；Adam 用 √v 给每个坐标定尺度",
+     "say": "动量抵消震荡的方向；Adam 用根号 v 给每个坐标定尺度。",
+     "en": "Momentum cancels oscillation; Adam uses √v to scale each coordinate"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "1 − βᵗ 抵消 0 初始化；ε 决定多小的梯度算噪声",
+   "chunks": [
+    {
+     "zh": "1 − βᵗ 抵消 0 初始化；ε 决定多小的梯度算噪声",
+     "say": "1 减贝塔的 t 次方抵消 0 初始化；艾普西龙决定多小的梯度算噪声。",
+     "en": "1 − βᵗ offsets the zero init; ε decides which gradients count as noise"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "AdamW 把衰减移出梯度：每步乘 1 − lr·wd",
+   "chunks": [
+    {
+     "zh": "AdamW 把衰减移出梯度：每步乘 1 − lr·wd",
+     "say": "AdamW 把衰减移出梯度：每步乘以 1 减 lr 乘 wd。",
+     "en": "AdamW moves decay out of the gradient: multiply by 1 − lr·wd each step"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "bias、norm 的 γ、embedding 通常不衰减；m、v 两份 fp32",
+   "chunks": [
+    {
+     "zh": "bias、norm 的 γ、embedding 通常不衰减；",
+     "say": "bias、norm 的伽马和 embedding 通常不衰减；",
+     "en": "Bias, norm γ, and embeddings are usually not decayed;"
+    },
+    {
+     "zh": "m、v 两份 fp32",
+     "say": "m 和 v 要存两份 F P 32。",
+     "en": "m and v cost two fp32 copies"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "warmup 防早期满步长；cosine 定死总步数，WSD 可延长",
+   "chunks": [
+    {
+     "zh": "warmup 防早期满步长；cosine 定死总步数，",
+     "say": "warmup 防止早期满步长；cosine 定死了总步数，",
+     "en": "Warmup prevents early full-size steps; cosine fixes total steps,"
+    },
+    {
+     "zh": "WSD 可延长",
+     "say": "WSD 可以延长。",
+     "en": "WSD can be extended"
+    }
+   ]
+  }
+ ]
+}

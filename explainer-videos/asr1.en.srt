@@ -1,0 +1,744 @@
+1
+00:00:00,050 --> 00:00:03,292
+ASR speech-to-text (Part 1):
+
+2
+00:00:03,312 --> 00:00:07,943
+How sound becomes numbers a model can read | Sound · Sampling
+
+3
+00:00:07,963 --> 00:00:12,907
+Fourier transform · Spectrogram · log-mel · Encoder
+
+4
+00:00:13,750 --> 00:00:19,392
+Sound is air vibrating: the air gets squeezed dense, then thinned out,
+
+5
+00:00:19,412 --> 00:00:22,097
+and this pattern of density travels onward.
+
+6
+00:00:22,117 --> 00:00:26,586
+Plot the air pressure as a curve: above normal goes up,
+
+7
+00:00:26,606 --> 00:00:29,226
+below normal goes down.
+
+8
+00:00:29,483 --> 00:00:33,873
+A microphone has a thin diaphragm; as pressure pushes and pulls,
+
+9
+00:00:33,893 --> 00:00:36,197
+the diaphragm moves back and forth.
+
+10
+00:00:36,217 --> 00:00:41,403
+A circuit turns its position into voltage; the voltage-over-time curve
+
+11
+00:00:41,423 --> 00:00:43,287
+is called the waveform.
+
+12
+00:00:43,550 --> 00:00:48,218
+One rise and fall is a period; the number of periods per second
+
+13
+00:00:48,238 --> 00:00:50,997
+is the frequency, measured in hertz (Hz).
+
+14
+00:00:51,017 --> 00:00:55,762
+Top: 2 periods in 20 ms, so 100 per second,
+
+15
+00:00:55,782 --> 00:01:01,695
+that is 100 Hz; bottom: 4 periods, so 200 Hz.
+
+16
+00:01:02,650 --> 00:01:08,266
+Higher frequency, higher pitch. The height is the amplitude: a bigger amplitude
+
+17
+00:01:08,286 --> 00:01:11,074
+keeps the pitch, just louder.
+
+18
+00:01:11,817 --> 00:01:14,650
+Recap: sound itself.
+
+19
+00:01:16,883 --> 00:01:19,373
+A computer can't store a continuous curve;
+
+20
+00:01:19,393 --> 00:01:23,859
+it measures the voltage at short fixed intervals: sampling;
+
+21
+00:01:23,879 --> 00:01:26,596
+each number is a sample.
+
+22
+00:01:27,750 --> 00:01:32,684
+Measurements per second is the sample rate. Speech often uses 16 kHz:
+
+23
+00:01:32,704 --> 00:01:38,450
+16,000 per second, 0.0625 ms apart.
+
+24
+00:01:38,983 --> 00:01:44,400
+At 400 Hz one period is 1000 ÷ 400 = 2.5 ms,
+
+25
+00:01:44,420 --> 00:01:49,328
+holding 40 samples; the 5 ms shown has 80.
+
+26
+00:01:50,383 --> 00:01:52,738
+Each sample is just a decimal number.
+
+27
+00:01:52,758 --> 00:01:55,800
+Audio files store 16-bit integers;
+
+28
+00:01:55,820 --> 00:02:00,970
+dividing by 32768 maps them to −1 to 1.
+
+29
+00:02:01,717 --> 00:02:06,752
+Sampling too slowly fails: measure a 400 Hz tone only 600 times a second,
+
+30
+00:02:06,772 --> 00:02:10,833
+and the points also fit a 200 Hz curve.
+
+31
+00:02:12,783 --> 00:02:16,256
+Rule: the sample rate must be at least twice the highest frequency.
+
+32
+00:02:16,276 --> 00:02:21,712
+16 kHz covers up to 8000 Hz, enough for speech.
+
+33
+00:02:22,450 --> 00:02:26,661
+The example is 1 s long: at first only 400 Hz,
+
+34
+00:02:26,681 --> 00:02:31,353
+then from 0.5 s a quieter 2000 Hz is added.
+
+35
+00:02:31,373 --> 00:02:34,670
+One second is 16,000 numbers.
+
+36
+00:02:35,517 --> 00:02:37,640
+Recap: sampling.
+
+37
+00:02:39,883 --> 00:02:43,519
+First, what a Transformer reads: a sequence of tokens,
+
+38
+00:02:43,539 --> 00:02:47,963
+each token a vector, i.e. a list of numbers.
+
+39
+00:02:47,983 --> 00:02:51,521
+Attention compares every token with every token:
+
+40
+00:02:51,541 --> 00:02:56,634
+4 tokens give 4 × 4 = 16 scores.
+
+41
+00:02:57,383 --> 00:03:02,573
+One sample per token: 30 s is 480,000 tokens,
+
+42
+00:03:02,593 --> 00:03:09,280
+2.3 × 10¹¹ scores, taking 460 GB to store.
+
+43
+00:03:10,817 --> 00:03:16,534
+Second problem: one sample carries almost no meaning. Take the same sound
+
+44
+00:03:16,554 --> 00:03:19,443
+starting 20 samples later...
+
+45
+00:03:20,183 --> 00:03:25,285
+Point by point, every value flips sign: correlation −1.00;
+
+46
+00:03:25,305 --> 00:03:30,028
+yet to the ear it sounds the same, just 1.25 ms later.
+
+47
+00:03:30,383 --> 00:03:35,485
+What truly stays the same is which frequencies are present and how strong:
+
+48
+00:03:35,505 --> 00:03:38,924
+on that, the two clips are identical.
+
+49
+00:03:39,983 --> 00:03:43,417
+Recap: the two problems with raw samples.
+
+50
+00:03:45,650 --> 00:03:49,237
+Spectrum: how strong each frequency is in a sound.
+
+51
+00:03:49,257 --> 00:03:53,223
+Like a prism splitting white light into colors.
+
+52
+00:03:53,983 --> 00:03:59,973
+Smallest example, just 8 points: a slow wave, 1 cycle, amplitude 1;
+
+53
+00:03:59,993 --> 00:04:04,063
+a fast wave, 2 cycles, amplitude 0.5.
+
+54
+00:04:05,017 --> 00:04:11,739
+Add point by point, e.g. point 2: 0.707 + 0.5 = 1.207,
+
+55
+00:04:11,759 --> 00:04:15,131
+giving the sequence we actually hear.
+
+56
+00:04:18,283 --> 00:04:23,663
+Given only these 8 numbers, how do we recover the two waves? Take a test wave,
+
+57
+00:04:23,683 --> 00:04:27,697
+multiply point by point, then sum it all.
+
+58
+00:04:27,717 --> 00:04:34,274
+The products are 0, 0.854, 1, 0.146... summing to exactly 4.
+
+59
+00:04:34,294 --> 00:04:38,115
+The more alike the two waves, the bigger the sum.
+
+60
+00:04:39,350 --> 00:04:44,253
+Try test waves of different speeds: 1 cycle scores 4,
+
+61
+00:04:44,273 --> 00:04:49,282
+2 cycles score 2, 3 cycles score 0: it's not in the signal.
+
+62
+00:04:49,517 --> 00:04:55,442
+Score = amplitude × points ÷ 2: 1 × 8 ÷ 2 = 4,
+
+63
+00:04:55,462 --> 00:05:01,070
+0.5 × 8 ÷ 2 = 2. Both waves recovered.
+
+64
+00:05:02,317 --> 00:05:05,016
+Real sounds don't necessarily start at 0,
+
+65
+00:05:05,036 --> 00:05:10,430
+so each frequency uses both a sine and a cosine test wave.
+
+66
+00:05:10,450 --> 00:05:15,178
+Shift the signal by 2 points: the sine score goes 4 → 0,
+
+67
+00:05:15,198 --> 00:05:23,296
+cosine 0 → −4; strength √(0² + (−4)²) is still 4.
+
+68
+00:05:24,050 --> 00:05:29,289
+Strength reflects only which frequencies and how strong, not the start:
+
+69
+00:05:29,309 --> 00:05:32,548
+exactly the fix for the previous section's problem.
+
+70
+00:05:32,783 --> 00:05:37,137
+Doing this for every frequency is the Fourier transform;
+
+71
+00:05:37,157 --> 00:05:43,543
+FFT is the fast algorithm; N points give N ÷ 2 + 1 frequencies.
+
+72
+00:05:44,383 --> 00:05:47,028
+Recap: the Fourier transform.
+
+73
+00:05:49,283 --> 00:05:53,572
+An FFT over the whole clip can't tell when a frequency appears.
+
+74
+00:05:53,592 --> 00:05:57,742
+So we cut it into 25 ms pieces called frames,
+
+75
+00:05:57,762 --> 00:06:00,639
+within which the sound is roughly constant.
+
+76
+00:06:03,183 --> 00:06:06,840
+Frame length 25 ms = 400 samples,
+
+77
+00:06:06,860 --> 00:06:11,694
+each step moves 10 ms = 160 samples, the hop;
+
+78
+00:06:11,714 --> 00:06:14,907
+30 s gives 3000 frames.
+
+79
+00:06:16,150 --> 00:06:21,578
+Take frame 60. Cut out directly, its edges break off abruptly;
+
+80
+00:06:21,598 --> 00:06:25,534
+the FFT treats the cut as many fake frequencies.
+
+81
+00:06:25,783 --> 00:06:30,515
+So first multiply by a window function. The Hann window is 1 in the middle
+
+82
+00:06:30,535 --> 00:06:33,334
+and falls smoothly to 0 at both ends.
+
+83
+00:06:34,483 --> 00:06:38,248
+Energy spilling into other frequencies is spectral leakage:
+
+84
+00:06:38,268 --> 00:06:42,794
+at 1010 Hz, 3.4% leaks without a window;
+
+85
+00:06:42,814 --> 00:06:48,047
+with a Hann window, only 0.006%.
+
+86
+00:06:49,283 --> 00:06:55,673
+An FFT of 400 numbers: 201 frequency bins, 40 Hz each;
+
+87
+00:06:55,693 --> 00:07:00,834
+sine² + cosine² in each bin is the power.
+
+88
+00:07:01,583 --> 00:07:07,327
+Frame 60: 400 Hz is in bin 10, power 2500;
+
+89
+00:07:07,347 --> 00:07:12,702
+2000 Hz is in bin 50, power 625.
+
+90
+00:07:12,950 --> 00:07:18,873
+It checks by hand: amplitude 0.5 × window sum 200 ÷ 2 = 50,
+
+91
+00:07:18,893 --> 00:07:25,996
+squared is 2500; likewise 25² = 625.
+
+92
+00:07:27,750 --> 00:07:33,068
+Do this for every frame and line them up in time: the spectrogram:
+
+93
+00:07:33,088 --> 00:07:38,320
+x-axis time, y-axis frequency, brighter means stronger.
+
+94
+00:07:38,550 --> 00:07:41,684
+400 Hz is a bright line running throughout;
+
+95
+00:07:41,704 --> 00:07:44,812
+2000 Hz appears only from 0.5 s.
+
+96
+00:07:44,832 --> 00:07:48,483
+30 s gives [201, 3000].
+
+97
+00:07:49,317 --> 00:07:51,707
+Recap: the spectrogram.
+
+98
+00:07:53,950 --> 00:07:57,955
+Ears are sensitive to low-frequency differences, dull to high ones;
+
+99
+00:07:57,975 --> 00:08:03,154
+but bins are equally wide, so there are too many at high frequencies.
+
+100
+00:08:04,017 --> 00:08:09,238
+The mel scale reorders frequency by perception: points evenly spaced above
+
+101
+00:08:09,258 --> 00:08:14,576
+land on the Hz axis dense at low and sparse at high frequencies.
+
+102
+00:08:18,917 --> 00:08:22,687
+Place 80 triangular filters evenly on the mel axis:
+
+103
+00:08:22,707 --> 00:08:26,246
+the narrowest, 74 Hz, covers just 1 bin;
+
+104
+00:08:26,266 --> 00:08:31,012
+the widest, 591 Hz, covers 14 bins.
+
+105
+00:08:32,050 --> 00:08:37,011
+Each filter takes a weighted sum of bins by its triangle height:
+
+106
+00:08:37,031 --> 00:08:45,580
+0.0199 × 2500 + 0.0050 × 625 ≈ 52.9.
+
+107
+00:08:45,817 --> 00:08:50,924
+The 80 filters form a fixed [80, 201] matrix;
+
+108
+00:08:50,944 --> 00:08:56,275
+multiplied by the power spectrum, 201 frequencies shrink to 80.
+
+109
+00:08:57,317 --> 00:09:02,075
+These energies range from near 0 to tens, orders of magnitude apart.
+
+110
+00:09:02,095 --> 00:09:07,215
+Taking log₁₀ squeezes them into a similar range.
+
+111
+00:09:07,450 --> 00:09:11,114
+The benefit: doubling the volume multiplies power by 4;
+
+112
+00:09:11,134 --> 00:09:14,495
+after the log, each channel just gains 0.602,
+
+113
+00:09:14,515 --> 00:09:17,778
+so loudness becomes a constant offset.
+
+114
+00:09:18,017 --> 00:09:19,765
+Whisper then clamps:
+
+115
+00:09:19,785 --> 00:09:24,494
+anything more than 8 below the max is raised to −6.277;
+
+116
+00:09:24,514 --> 00:09:30,062
+then (x + 4) ÷ 4, landing in −1 to 1.5.
+
+117
+00:09:32,117 --> 00:09:36,575
+1 s gives [80, 100]; Whisper always takes 30 s,
+
+118
+00:09:36,595 --> 00:09:42,062
+zero-padded: [80, 3000] is the model input.
+
+119
+00:09:43,750 --> 00:09:47,704
+Common misconception: the mel spectrogram is part of the model.
+
+120
+00:09:49,450 --> 00:09:52,027
+Recap: log-mel.
+
+121
+00:09:54,283 --> 00:10:00,424
+The input is a tensor, a multi-dim array, of shape [80, 3000]:
+
+122
+00:10:00,444 --> 00:10:06,209
+3000 frames, 80 numbers each, called 80 channels.
+
+123
+00:10:07,050 --> 00:10:10,543
+Start with the smallest example: a row of 6 numbers
+
+124
+00:10:10,563 --> 00:10:15,797
+and a width-3 window [1, 2, 1], called the convolution kernel.
+
+125
+00:10:15,817 --> 00:10:20,687
+The ends lack 3 numbers, so pad a 0 on each side: padding.
+
+126
+00:10:20,707 --> 00:10:25,453
+The window covers 3 numbers, multiplies element-wise, and sums.
+
+127
+00:10:25,683 --> 00:10:30,768
+Then shift right by one and repeat; 6 inputs give 6 outputs:
+
+128
+00:10:30,788 --> 00:10:34,006
+4, 3, 5, 8, 5, 1.
+
+129
+00:10:36,150 --> 00:10:41,529
+Stride 2: move 2 each time, leaving 4, 5, 5; the length halves.
+
+130
+00:10:41,549 --> 00:10:48,752
+Formula: ⌊(6 + 2 − 3) ÷ 2⌋ + 1 = 3.
+
+131
+00:10:49,583 --> 00:10:54,759
+The real first layer: the kernel covers 3 frames × 80 channels at once,
+
+132
+00:10:54,779 --> 00:10:59,462
+that is 240 numbers in, 1 number out.
+
+133
+00:10:59,717 --> 00:11:05,725
+There are 768 such kernels, so each frame gets 768 numbers;
+
+134
+00:11:05,745 --> 00:11:09,394
+the length is unchanged: [768, 3000].
+
+135
+00:11:12,950 --> 00:11:19,397
+Layer 2: 768 channels in, 768 out, stride 2:
+
+136
+00:11:19,417 --> 00:11:24,836
+by the same formula, length 3000 → 1500.
+
+137
+00:11:25,783 --> 00:11:29,969
+Why halve it? Attention scores grow with length squared:
+
+138
+00:11:29,989 --> 00:11:36,616
+3000² is 9 million, 1500² is 2.25 million.
+
+139
+00:11:37,650 --> 00:11:44,259
+Each output position covers 2 frames = 20 ms; tracing the links back,
+
+140
+00:11:44,279 --> 00:11:48,672
+it sees 5 frames in total, about 65 ms.
+
+141
+00:11:50,117 --> 00:11:52,688
+Recap: the convolutional front end.
+
+142
+00:11:54,950 --> 00:12:00,739
+Transpose the conv output to [1500, 768]: 1500 tokens,
+
+143
+00:12:00,759 --> 00:12:06,682
+each a 768-dim vector, i.e. 768 numbers.
+
+144
+00:12:07,517 --> 00:12:10,085
+Attention: each token, by similarity,
+
+145
+00:12:10,105 --> 00:12:15,045
+pulls information from all tokens and mixes it with weights.
+
+146
+00:12:15,083 --> 00:12:18,424
+But it ignores order: shuffle the tokens,
+
+147
+00:12:18,444 --> 00:12:24,360
+and each token's result is unchanged. So we must tell it positions.
+
+148
+00:12:25,117 --> 00:12:30,511
+The fix: add a fixed vector per position, the sinusoidal positional encoding,
+
+149
+00:12:30,531 --> 00:12:34,216
+also of shape [1500, 768].
+
+150
+00:12:34,450 --> 00:12:40,376
+The first 384 dims are sines of varying speed, the last 384 cosines;
+
+151
+00:12:40,396 --> 00:12:45,095
+each position's combination is unique, like a fingerprint.
+
+152
+00:12:45,350 --> 00:12:48,465
+Add it element-wise to the conv output:
+
+153
+00:12:48,485 --> 00:12:55,322
+[1500, 768] + [1500, 768], shape unchanged.
+
+154
+00:12:55,583 --> 00:13:00,820
+Next come 12 Transformer layers, each self-attention + MLP;
+
+155
+00:13:00,840 --> 00:13:07,169
+12 heads of 64 dims each, MLP hidden size 3072.
+
+156
+00:13:07,517 --> 00:13:11,051
+Attention is bidirectional: no causal mask,
+
+157
+00:13:11,071 --> 00:13:17,730
+every position sees the full 30 s; the shape stays [1500, 768].
+
+158
+00:13:18,583 --> 00:13:21,557
+Recap: positions and the encoder.
+
+159
+00:13:23,817 --> 00:13:28,829
+The encoder outputs [1500, 768]. Take row 30:
+
+160
+00:13:28,849 --> 00:13:32,827
+it covers the 20 ms from 0.60 to 0.62 s.
+
+161
+00:13:32,883 --> 00:13:38,418
+Its 768 numbers describe what sound is made in those 20 ms;
+
+162
+00:13:38,438 --> 00:13:43,163
+through attention, they already blend in the surrounding sound.
+
+163
+00:13:43,717 --> 00:13:49,575
+But it isn't a character: at normal speed a Chinese character lasts ~0.2 s,
+
+164
+00:13:49,595 --> 00:13:52,531
+spanning about 10 positions.
+
+165
+00:13:53,283 --> 00:13:54,755
+Recap the whole pipeline:
+
+166
+00:13:54,775 --> 00:13:58,704
+480,000 samples → 3000 frames →
+
+167
+00:13:58,724 --> 00:14:04,333
+201 frequencies → 80 mel channels.
+
+168
+00:14:04,583 --> 00:14:08,930
+Then through convolution, positional encoding and 12 Transformer layers,
+
+169
+00:14:08,950 --> 00:14:12,917
+it becomes 1500 vectors of 768 dims.
+
+170
+00:14:13,150 --> 00:14:17,546
+The top row is all fixed computation with no learnable parameters;
+
+171
+00:14:17,566 --> 00:14:22,069
+the trainable model starts at the convolution.
+
+172
+00:14:22,317 --> 00:14:25,896
+What actually enters the model is [1, 80, 3000]:
+
+173
+00:14:25,916 --> 00:14:31,274
+the extra first dim is the batch: how many audio clips in it.
+
+174
+00:14:32,317 --> 00:14:36,228
+How to answer on the input and encoder in an interview.
+
+175
+00:14:37,983 --> 00:14:41,538
+Next episode: how these 1500 vectors become text:
+
+176
+00:14:41,558 --> 00:14:46,396
+CTC, Whisper's decoder, and how to evaluate.
+
+177
+00:14:47,950 --> 00:14:49,797
+Key takeaways
+
+178
+00:14:49,817 --> 00:14:57,030
+Sound is pressure fluctuation; 16 kHz sampling, 16,000 numbers per second
+
+179
+00:14:57,050 --> 00:15:03,297
+Raw samples are too long and individually meaningless, so split into frequencies
+
+180
+00:15:03,317 --> 00:15:09,730
+Fourier transform: compare against sines and cosines of each frequency
+
+181
+00:15:09,750 --> 00:15:16,168
+25 ms frames, 10 ms hop, Hann window, FFT:
+
+182
+00:15:16,188 --> 00:15:18,997
+201 frequency bins per frame
+
+183
+00:15:19,017 --> 00:15:24,885
+80 mel filters + log₁₀ + normalization:
+
+184
+00:15:24,905 --> 00:15:28,097
+30 s → [80, 3000]
+
+185
+00:15:28,117 --> 00:15:33,903
+Conv stride 2 → 1500 positions, 20 ms each;
+
+186
+00:15:33,923 --> 00:15:37,208
+encoder output [1500, 768]
+

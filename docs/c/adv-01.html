@@ -219,7 +219,7 @@ N=16  总参数  6.29M  耗时  16.51 ms
 </tbody>
 </table></div>
 <p>一个容易忽略的细节：top-1 再归一化后权重恒等于 1，<code>topk_weight</code> 对路由器<strong>没有梯度</strong>，路由器就学不到东西。MiniMind 用 <code>top1 - top1.detach() + 1.0</code> 让前向数值是 1、反向梯度等于 top1 概率的梯度，这是直通估计（straight-through）的常见写法。</p></div><div class="md"><hr />
-<h2 id="adv-01-s5">2 门控与 Top-K 路由</h2></div><figure class="vid" data-vid="moe"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>MoE：路由、Top-K 与负载均衡</b><span class="vid-meta">8:51 · 9.3 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：MoE：路由、Top-K 与负载均衡"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="adv-01-s6">2.1 公式</h3>
+<h2 id="adv-01-s5">2 门控与 Top-K 路由</h2></div><figure class="vid" data-vid="moe"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>MoE：路由、Top-K 与负载均衡</b><span class="vid-meta">10:22 · 14.2 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：MoE：路由、Top-K 与负载均衡"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="adv-01-s6">2.1 公式</h3>
 <p>DeepSeekMoE（arXiv 2401.06066，§2 式 (3)–(5)）把一个 MoE 层写成（这里先不看共享专家）：</p>
 <p><span class="mjx d">\[
 h_t=\sum_{i=1}^{N}\big(g_{i,t}\,\mathrm{FFN}_i(u_t)\big)+u_t,\qquad
@@ -851,7 +851,7 @@ MTP 模块（D=1，embedding 和输出头与主模型共享）约 11.6B，不计
 <li><strong>97.4% 的参数是路由专家</strong>，但每个 token 只用其中 8/256 = 3.1%；</li>
 <li>激活的 37.6B 里，注意力（MLA）占 11.4B，接近三分之一：MoE 稀疏化的只是 FFN，注意力是每个 token 都要算的；</li>
 <li>每层 MoE 有 257 个专家共 11.3B 参数，每个 token 只激活 9 个共 396M；</li>
-<li>推理时 FP8 权重约 671GB，一台 8×80GB（共 640GB）的机器放不下，需要一台 8×141GB 的机器（如 H200），或两台 8×80GB 做跨机并行（还没算 KV cache），这就是 MoE「用显存换算力」的代价；</li>
+<li>推理时 FP8 权重也要 671GB，一台 8×80GB 的机器总共只有 640GB，连权重都放不下，需要一台 8×141GB 的机器（比如 H200），或者两台 8×80GB 做跨机并行（还没算 KV cache），这就是 MoE「用显存换算力」的代价；</li>
 <li>MTP 模块按一个完整的 MoE 块加投影矩阵估算约 11.6B，embedding 和输出头与主模型共享，不计入 671B（MTP 专题会讲）。</li>
 </ul>
 <h3 id="adv-01-s29">8.2 DeepSeekMoE 16B</h3>

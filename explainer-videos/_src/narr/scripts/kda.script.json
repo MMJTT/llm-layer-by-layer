@@ -1,0 +1,1290 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "线性注意力 → DeltaNet → KDA｜把 KV cache 换成一个固定大小、会改写、会遗忘的状态 S",
+   "chunks": [
+    {
+     "zh": "线性注意力 → DeltaNet → KDA",
+     "say": "从线性注意力到 DeltaNet，再到 KDA：",
+     "en": "Linear Attention → DeltaNet → KDA"
+    },
+    {
+     "zh": "把 KV cache 换成一个固",
+     "say": "把 KV cache 换成一个",
+     "en": "Replacing the KV cache with a fixed-size state S"
+    },
+    {
+     "zh": "定大小、会改写、会遗忘的状态 S",
+     "say": "固定大小、会改写、会遗忘的状态 S。",
+     "en": "that can be rewritten and can forget"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "softmax：分母对所有 j 求和，把全部 qₜ⋅kⱼ 绑在一起归一化",
+   "chunks": [
+    {
+     "zh": "softmax：分母对所有 j 求和，",
+     "say": "softmax 的分母要对所有 j 求和，",
+     "en": "Softmax: the denominator sums over all j,"
+    },
+    {
+     "zh": "把全部 qₜ⋅kⱼ 绑在一起归一化",
+     "say": "把全部 q t 点乘 k j 绑在一起归一化。",
+     "en": "tying every qₜ·kⱼ together in one normalization."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练时只能算满 T×T 的分数矩阵：T 翻倍，分数变 4 倍",
+   "chunks": [
+    {
+     "zh": "训练时只能算满 T×T 的分数矩阵：T 翻倍，",
+     "say": "训练时只能算满 T 乘 T 的分数矩阵：T 翻倍，",
+     "en": "Training must fill the full T×T score matrix: double T,"
+    },
+    {
+     "zh": "分数变 4 倍",
+     "say": "分数就变成 4 倍。",
+     "en": "and the scores grow 4×."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "单头 fp32：T = 1024 是 4 MB，T = 2048 就是 16 MB",
+   "chunks": [
+    {
+     "zh": "单头 fp32：T = 1024 是 4 MB，",
+     "say": "单头 F P 32 下，T 等于 1024 时是 4 M B，",
+     "en": "One head in fp32: 4 MB at T = 1024,"
+    },
+    {
+     "zh": "T = 2048 就是 16 MB",
+     "say": "T 等于 2048 就是 16 M B。",
+     "en": "and 16 MB at T = 2048."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：FlashAttention 只省显存，计算还是 O(T²d)",
+   "chunks": [
+    {
+     "zh": "常见误解：FlashAttention 只省显存，",
+     "say": "常见误解：FlashAttention 只省显存，",
+     "en": "Common misconception: FlashAttention only saves memory;"
+    },
+    {
+     "zh": "计算还是 O(T²d)",
+     "say": "计算量仍是 T 的平方乘 d 的量级。",
+     "en": "compute is still O(T²d)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二笔账在解码：每生成一个 token，K、V cache 各多一列",
+   "chunks": [
+    {
+     "zh": "第二笔账在解码：每生成一个 token，",
+     "say": "第二笔账在解码：每生成一个 token，",
+     "en": "The second cost is in decoding: for each new token,"
+    },
+    {
+     "zh": "K、V cache 各多一列",
+     "say": "K 和 V 的 cache 就各多一列。",
+     "en": "the K and V caches each grow by one column."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "d = 64、t = 4096 时每头要存 52 万个数，每步还要全读一遍",
+   "chunks": [
+    {
+     "zh": "d = 64、t = 4096 时每头要存 52 万个数，",
+     "say": "d 等于 64、t 等于 4096 时，每个头要存 52 万个数，",
+     "en": "With d = 64 and t = 4096, each head stores 520K numbers,"
+    },
+    {
+     "zh": "每步还要全读一遍",
+     "say": "而且每一步都要全读一遍。",
+     "en": "and every step reads all of them."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "线性注意力只存一个 d×d 的状态：4096 个数，小 128 倍且不再增长",
+   "chunks": [
+    {
+     "zh": "线性注意力只存一个 d×d 的状态：4096 个数，",
+     "say": "线性注意力只存一个 d 乘 d 的状态，也就是 4096 个数，",
+     "en": "Linear attention stores only a d×d state: 4096 numbers,"
+    },
+    {
+     "zh": "小 128 倍且不再增长",
+     "say": "小了 128 倍，而且不再增长。",
+     "en": "128× smaller, and it no longer grows."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试一句话：softmax 拆不开，训练平方、解码 cache 线性涨",
+   "chunks": [
+    {
+     "zh": "面试一句话：softmax 拆不开，",
+     "say": "面试一句话：softmax 拆不开，",
+     "en": "Interview one-liner: softmax can't be factored apart,"
+    },
+    {
+     "zh": "训练平方、解码 cache 线性涨",
+     "say": "训练是平方复杂度，解码时 cache 线性增长。",
+     "en": "so training is quadratic and the decode cache grows linearly."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第一步：把 exp(q⋅k) 换成特征映射的内积 φ(q)⋅φ(k)",
+   "chunks": [
+    {
+     "zh": "第一步：",
+     "say": "第一步，",
+     "en": "Step one:"
+    },
+    {
+     "zh": "把 exp(q⋅k) 换成特征映射的内积 φ(q)⋅φ(k)",
+     "say": "把 q 点乘 k 的指数，换成特征映射的内积，斐 q 点乘斐 k。",
+     "en": "replace exp(q·k) with a feature-map inner product φ(q)·φ(k)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "把 φ 并进 q、k，再去掉分母；现代变体改用 L2 归一化稳住尺度",
+   "chunks": [
+    {
+     "zh": "把 φ 并进 q、k，再去掉分母；",
+     "say": "把斐并进 q 和 k，再去掉分母；",
+     "en": "Fold φ into q and k, then drop the denominator;"
+    },
+    {
+     "zh": "现代变体改用 L2 归一化稳住尺度",
+     "say": "现代变体改用 L2 归一化来稳住尺度。",
+     "en": "modern variants use L2 normalization to keep the scale stable."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "qₜ⋅kᵢ 是标量，挪到 vᵢ 右边，再把求和提出来",
+   "chunks": [
+    {
+     "zh": "qₜ⋅kᵢ 是标量，挪到 vᵢ 右边，再把求和提出来",
+     "say": "q t 点乘 k i 是个标量，可以挪到 v i 右边，再把求和提出来。",
+     "en": "qₜ·kᵢ is a scalar: move it right of vᵢ, then pull out the sum."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "括号里记作 Sₜ，和 qₜ 无关，还能递推：每步加一个外积",
+   "chunks": [
+    {
+     "zh": "括号里记作 Sₜ，和 qₜ 无关，还能递推：",
+     "say": "括号里的部分记作 S t，它和 q t 无关，还能递推：",
+     "en": "Call the bracketed term Sₜ: independent of qₜ, and recursive:"
+    },
+    {
+     "zh": "每步加一个外积",
+     "say": "每一步加上一个外积。",
+     "en": "each step adds one outer product."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "矩阵视角：先算 QKᵀ 是 T×T、O(T²d)；先算 KᵀV 只有 d×d、O(Td²)",
+   "chunks": [
+    {
+     "zh": "矩阵视角：先算 QKᵀ 是 T×T、O(T²d)；",
+     "say": "从矩阵视角看：先算 Q 乘 K 的转置，是 T 乘 T，复杂度 T 的平方乘 d；",
+     "en": "Matrix view: computing QKᵀ first gives T×T, O(T²d);"
+    },
+    {
+     "zh": "先算 KᵀV 只有 d×d、O(Td²)",
+     "say": "先算 K 的转置乘 V，只有 d 乘 d，复杂度 T 乘 d 的平方。",
+     "en": "computing KᵀV first is only d×d, O(Td²)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "T = 4096、d = 128：21.5 亿对 6711 万，差 T/d = 32 倍",
+   "chunks": [
+    {
+     "zh": "T = 4096、d = 128：21.5 亿对 6711 万，",
+     "say": "T 等于 4096、d 等于 128 时，二十一点五亿对比 6711 万，",
+     "en": "At T = 4096, d = 128: 2.15 billion vs. 67.11 million,"
+    },
+    {
+     "zh": "差 T/d = 32 倍",
+     "say": "相差 T 除以 d，也就是 32 倍。",
+     "en": "a gap of T/d = 32×."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真实数字，d = 4：每来一个 token，S 就加上一个外积 kₜvₜᵀ",
+   "chunks": [
+    {
+     "zh": "真实数字，d = 4：每来一个 token，",
+     "say": "看真实数字，d 等于 4：每来一个 token，",
+     "en": "Real numbers with d = 4: for each incoming token,"
+    },
+    {
+     "zh": "S 就加上一个外积 kₜvₜᵀ",
+     "say": "S 就加上一个外积，k t 乘 v t 的转置。",
+     "en": "S adds one outer product kₜvₜᵀ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "读出 o = Sᵀq：先看 q 和三个 key 的内积",
+   "chunks": [
+    {
+     "zh": "读出 o = Sᵀq：先看 q 和三个 key 的内积",
+     "say": "读出 o 等于 S 的转置乘 q：先看 q 和三个 key 的内积。",
+     "en": "Readout o = Sᵀq: first, the inner products of q with the three keys."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "按这三个数给 v 加权求和，正好等于 Sᵀq，逐位相同",
+   "chunks": [
+    {
+     "zh": "按这三个数给 v 加权求和，正好等于 Sᵀq，逐位相同",
+     "say": "按这三个数给 v 加权求和，正好等于 S 的转置乘 q，逐位相同。",
+     "en": "Weighting the v's by these three numbers gives exactly Sᵀq, entry by entry."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：它不是 softmax 的近似；权重没归一化，比如这里的 −0.74",
+   "chunks": [
+    {
+     "zh": "常见误解：它不是 softmax 的近似；权重没归一化，",
+     "say": "常见误解：它不是 softmax 的近似；权重没有归一化，",
+     "en": "Misconception: it's not an approximation of softmax; weights aren't normalized,"
+    },
+    {
+     "zh": "比如这里的 −0.74",
+     "say": "比如这里的负零点七四。",
+     "en": "like the −0.74 here."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：线性注意力就是状态为 d×d 矩阵的 RNN，解码每步 O(d²)",
+   "chunks": [
+    {
+     "zh": "面试：线性注意力就是状态为 d×d 矩阵的 RNN，",
+     "say": "面试：线性注意力就是状态为 d 乘 d 矩阵的 RNN，",
+     "en": "Interview: linear attention is an RNN with a d×d matrix state,"
+    },
+    {
+     "zh": "解码每步 O(d²)",
+     "say": "解码每步的复杂度是 d 的平方。",
+     "en": "costing O(d²) per decode step."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "把 S 当成键→值的表：用 kⱼ 去查，读出 Sᵀkⱼ",
+   "chunks": [
+    {
+     "zh": "把 S 当成键→值的表：用 kⱼ 去查，读出 Sᵀkⱼ",
+     "say": "把 S 当成从键到值的表：用 k j 去查，读出 S 的转置乘 k j。",
+     "en": "Treat S as a key→value table: query with kⱼ, read out Sᵀkⱼ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "拆开：i = j 那项就是 vⱼ，其余按内积 kᵢ⋅kⱼ 串进来",
+   "chunks": [
+    {
+     "zh": "拆开：i = j 那项就是 vⱼ，",
+     "say": "拆开来看：i 等于 j 的那一项就是 v j，",
+     "en": "Expand it: the i = j term is just vⱼ,"
+    },
+    {
+     "zh": "其余按内积 kᵢ⋅kⱼ 串进来",
+     "say": "其余各项按内积 k i 点乘 k j 串进来。",
+     "en": "and the rest leak in, weighted by kᵢ·kⱼ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "key 两两正交就没有串扰，可 dₖ 维最多只有 dₖ 个正交方向",
+   "chunks": [
+    {
+     "zh": "key 两两正交就没有串扰，",
+     "say": "如果 key 两两正交，就没有串扰，",
+     "en": "Pairwise orthogonal keys mean no crosstalk,"
+    },
+    {
+     "zh": "可 dₖ 维最多只有 dₖ 个正交方向",
+     "say": "可是 d k 维空间最多只有 d k 个正交方向。",
+     "en": "but dₖ dimensions allow at most dₖ orthogonal directions."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "随机单位 key 的内积方差约 1/dₖ，叠 N−1 项，误差约 √((N−1)/dₖ)",
+   "chunks": [
+    {
+     "zh": "随机单位 key 的内积方差约 1/dₖ，叠 N−1 项，",
+     "say": "随机单位 key 的内积方差约为 d k 分之一，叠加 N 减 1 项，",
+     "en": "Random unit keys have dot-product variance ≈ 1/dₖ; summing N−1 terms,"
+    },
+    {
+     "zh": "误差约 √((N−1)/dₖ)",
+     "say": "误差约为根号下 N 减 1 除以 d k。",
+     "en": "the error is about √((N−1)/dₖ)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "dₖ = 64 实测：N = 16 误差 0.46，N = 64 就到 0.99",
+   "chunks": [
+    {
+     "zh": "dₖ = 64 实测：N = 16 误差 0.46，",
+     "say": "d k 等于 64 实测：N 等于 16 时误差零点四六，",
+     "en": "Measured at dₖ = 64: error 0.46 at N = 16,"
+    },
+    {
+     "zh": "N = 64 就到 0.99",
+     "say": "N 等于 64 就到了零点九九。",
+     "en": "and 0.99 at N = 64."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "更糟的是不能覆写：k 先写 v₁，k′ 写 v′，k 再写新值 v₂",
+   "chunks": [
+    {
+     "zh": "更糟的是不能覆写：k 先写 v₁，k′ 写 v′，",
+     "say": "更糟的是不能覆写：k 先写入 v 1，k 撇写入 v 撇，",
+     "en": "Worse, it can't overwrite: k writes v₁, then k′ writes v′,"
+    },
+    {
+     "zh": "k 再写新值 v₂",
+     "say": "然后 k 再写入新值 v 2。",
+     "en": "then k writes a new value v₂."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "用 k 去查，读出 [1, 1, 0, 0]，是 v₁ + v₂ 的混合",
+   "chunks": [
+    {
+     "zh": "用 k 去查，读出 [1, 1, 0, 0]，",
+     "say": "用 k 去查，读出的是 1、1、0、0，",
+     "en": "Querying with k returns [1, 1, 0, 0],"
+    },
+    {
+     "zh": "是 v₁ + v₂ 的混合",
+     "say": "是 v 1 加 v 2 的混合。",
+     "en": "a mix of v₁ + v₂."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：容量由 dₖ×dᵥ 决定；纯累加既串扰，又不能覆写",
+   "chunks": [
+    {
+     "zh": "面试：容量由 dₖ×dᵥ 决定；纯累加既串扰，",
+     "say": "面试：容量由 d k 乘 d v 决定；纯累加既有串扰，",
+     "en": "Interview: capacity is set by dₖ×dᵥ; pure accumulation has crosstalk"
+    },
+    {
+     "zh": "又不能覆写",
+     "say": "又不能覆写。",
+     "en": "and can't overwrite."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "DeltaNet 的改法：写之前先用 k 读出旧值，只把差额写进去",
+   "chunks": [
+    {
+     "zh": "DeltaNet 的改法：写之前先用 k 读出旧值，",
+     "say": "DeltaNet 的改法：写之前先用 k 读出旧值，",
+     "en": "DeltaNet's fix: before writing, read the old value with k,"
+    },
+    {
+     "zh": "只把差额写进去",
+     "say": "只把差额写进去。",
+     "en": "and write only the difference."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "同一个例子，写第三次之前：先用 k 读出旧值 v₁ = [1, 0, 0, 0]",
+   "chunks": [
+    {
+     "zh": "同一个例子，写第三次之前：",
+     "say": "还是同一个例子，写第三次之前，",
+     "en": "Same example, before the third write:"
+    },
+    {
+     "zh": "先用 k 读出旧值 v₁ = [1, 0, 0, 0]",
+     "say": "先用 k 读出旧值 v 1，等于 1、0、0、0。",
+     "en": "read the old value with k: v₁ = [1, 0, 0, 0]."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误差 e = v₂ − v_old = [−1, 1, 0, 0]，沿 k 写回：第 1 行被替换",
+   "chunks": [
+    {
+     "zh": "误差 e = v₂ − v_old = [−1, 1, 0, 0]，",
+     "say": "误差 e 等于 v 2 减 v old，也就是负 1、1、0、0，",
+     "en": "Error e = v₂ − v_old = [−1, 1, 0, 0];"
+    },
+    {
+     "zh": "沿 k 写回：第 1 行被替换",
+     "say": "沿着 k 写回去：第 1 行就被替换了。",
+     "en": "written back along k, row 1 gets replaced."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再用 k 查：只剩 v₂；用 k′ 查：v′ 原封不动",
+   "chunks": [
+    {
+     "zh": "再用 k 查：只剩 v₂；用 k′ 查：v′ 原封不动",
+     "say": "再用 k 查，只剩 v 2；用 k 撇查，v 撇原封不动。",
+     "en": "Query with k: only v₂ remains; query with k′: v′ is untouched."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么这样写？把 S 当线性回归的权重，损失 L = ½‖Sᵀk − v‖²",
+   "chunks": [
+    {
+     "zh": "为什么这样写？把 S 当线性回归的权重，",
+     "say": "为什么这样写？把 S 当成线性回归的权重，",
+     "en": "Why write it this way? Treat S as linear-regression weights,"
+    },
+    {
+     "zh": "损失 L = ½‖Sᵀk − v‖²",
+     "say": "损失 L 等于二分之一乘以 S 转置乘 k 减 v 的范数平方。",
+     "en": "with loss L = ½‖Sᵀk − v‖²."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "对 S 求梯度：∇L = k (Sᵀk − v)ᵀ，是一个外积",
+   "chunks": [
+    {
+     "zh": "对 S 求梯度：∇L = k (Sᵀk − v)ᵀ，是一个外积",
+     "say": "对 S 求梯度：L 的梯度等于 k 乘以括号里 S 转置乘 k 减 v 的转置，是一个外积。",
+     "en": "Gradient w.r.t. S: ∇L = k(Sᵀk − v)ᵀ, an outer product."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "走一步学习率 β 的 SGD，把负号翻进去，正好是 S + β⋅k⋅eᵀ",
+   "chunks": [
+    {
+     "zh": "走一步学习率 β 的 SGD，把负号翻进去，",
+     "say": "走一步学习率为贝塔的 SGD，把负号翻进去，",
+     "en": "Take one SGD step with learning rate β, flip the sign in,"
+    },
+    {
+     "zh": "正好是 S + β⋅k⋅eᵀ",
+     "say": "正好是 S 加贝塔乘 k 乘 e 的转置。",
+     "en": "and you get exactly S + β·k·eᵀ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再展开：(I − β⋅kkᵀ) 先擦掉 k 方向的旧值，再写入 β⋅kvᵀ",
+   "chunks": [
+    {
+     "zh": "再展开：(I − β⋅kkᵀ) 先擦掉 k 方向的旧值，",
+     "say": "再展开：I 减贝塔乘 k k 转置，先擦掉 k 方向上的旧值，",
+     "en": "Expanding: (I − β·kkᵀ) first erases the old value along k,"
+    },
+    {
+     "zh": "再写入 β⋅kvᵀ",
+     "say": "再写入贝塔乘 k v 转置。",
+     "en": "then β·kvᵀ is written in."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "对照：线性注意力的损失是 −⟨Sᵀk, v⟩，梯度不看 S，所以只会累加",
+   "chunks": [
+    {
+     "zh": "对照：线性注意力的损失是 −⟨Sᵀk, v⟩，",
+     "say": "对照一下：线性注意力的损失是负的 S 转置乘 k 与 v 的内积，",
+     "en": "Compare: linear attention's loss is −⟨Sᵀk, v⟩,"
+    },
+    {
+     "zh": "梯度不看 S，所以只会累加",
+     "say": "梯度里没有 S，所以只会累加。",
+     "en": "whose gradient ignores S, so it only accumulates."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么 k 要 L2 归一化：I − β⋅kkᵀ 的特征值是 1 和 1 − β‖k‖²",
+   "chunks": [
+    {
+     "zh": "为什么 k 要 L2 归一化：",
+     "say": "为什么 k 要做 L2 归一化？",
+     "en": "Why L2-normalize k?"
+    },
+    {
+     "zh": "I − β⋅kkᵀ 的特征值是 1 和 1 − β‖k‖²",
+     "say": "因为 I 减贝塔 k k 转置的特征值是 1 和 1 减贝塔乘 k 的范数平方。",
+     "en": "I − β·kkᵀ has eigenvalues 1 and 1 − β‖k‖²."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "‖k‖ = 1、β = 0.7 时是 0.3，稳定；‖k‖ = 2 时是 −1.8，递推会爆炸",
+   "chunks": [
+    {
+     "zh": "‖k‖ = 1、β = 0.7 时是 0.3，稳定；",
+     "say": "k 的范数等于 1、贝塔等于零点七时，是零点三，稳定；",
+     "en": "With ‖k‖ = 1 and β = 0.7 it's 0.3, stable;"
+    },
+    {
+     "zh": "‖k‖ = 2 时是 −1.8，递推会爆炸",
+     "say": "k 的范数等于 2 时是负一点八，递推就会爆炸。",
+     "en": "with ‖k‖ = 2 it's −1.8, and the recurrence blows up."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "delta 没加容量，但改了分配：N = 128 时最近 8 个误差 0.32，最早 8 个 1.33",
+   "chunks": [
+    {
+     "zh": "delta 没加容量，但改了分配：",
+     "say": "delta 没有增加容量，但改变了分配：",
+     "en": "Delta adds no capacity, but changes how it's allocated:"
+    },
+    {
+     "zh": "N = 128 时最近 8 个误差 0.32，最早 8 个 1.33",
+     "say": "N 等于 128 时，最近 8 个的误差是零点三二，最早 8 个是一点三三。",
+     "en": "at N = 128, the latest 8 have error 0.32, the earliest 8 have 1.33."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "回忆任务：线性注意力 48%，DeltaNet 100%，长度翻倍仍是 100%",
+   "chunks": [
+    {
+     "zh": "回忆任务：线性注意力 48%，DeltaNet 100%，",
+     "say": "回忆任务上：线性注意力百分之四十八，DeltaNet 百分之百，",
+     "en": "Recall task: linear attention 48%, DeltaNet 100%,"
+    },
+    {
+     "zh": "长度翻倍仍是 100%",
+     "say": "长度翻倍后仍是百分之百。",
+     "en": "still 100% at double the length."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：delta rule 就是一步在线 SGD，损失是 ½‖Sᵀk − v‖²",
+   "chunks": [
+    {
+     "zh": "面试：delta rule 就是一步在线 SGD，",
+     "say": "面试：delta rule 就是一步在线 SGD，",
+     "en": "Interview: the delta rule is one step of online SGD"
+    },
+    {
+     "zh": "损失是 ½‖Sᵀk − v‖²",
+     "say": "损失是二分之一乘 S 转置乘 k 减 v 的范数平方。",
+     "en": "on the loss ½‖Sᵀk − v‖²."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：delta rule 不是遗忘门，换话题后旧方向没人去擦",
+   "chunks": [
+    {
+     "zh": "常见误解：delta rule 不是遗忘门，",
+     "say": "常见误解：delta rule 不是遗忘门，",
+     "en": "Misconception: the delta rule is not a forget gate;"
+    },
+    {
+     "zh": "换话题后旧方向没人去擦",
+     "say": "换了话题以后，旧的方向没人去擦。",
+     "en": "after a topic switch, nothing erases the old directions."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Mamba2 式衰减：每步先把整张 S 乘一个标量 α",
+   "chunks": [
+    {
+     "zh": "Mamba2 式衰减：每步先把整张 S 乘一个标量 α",
+     "say": "Mamba2 式的衰减：每一步先把整张 S 乘上一个标量阿尔法。",
+     "en": "Mamba2-style decay: each step first scales all of S by a scalar α."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GDN 两个都要：先整体乘 α，再做 delta 改写；α → 0 清空，α → 1 就是 DeltaNet",
+   "chunks": [
+    {
+     "zh": "GDN 两个都要：先整体乘 α，再做 delta 改写；",
+     "say": "GDN 两个都要：先整体乘阿尔法，再做 delta 改写；",
+     "en": "GDN uses both: scale everything by α, then do the delta update;"
+    },
+    {
+     "zh": "α → 0 清空，α → 1 就是 DeltaNet",
+     "say": "阿尔法趋于 0 就是清空，趋于 1 就是 DeltaNet。",
+     "en": "α → 0 clears the state, α → 1 recovers DeltaNet."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "4 维例子：α = 0.6，16 个格子按同一个比例一起变淡",
+   "chunks": [
+    {
+     "zh": "4 维例子：α = 0.6，",
+     "say": "看一个 4 维的例子：阿尔法等于零点六，",
+     "en": "A 4-dim example: α = 0.6,"
+    },
+    {
+     "zh": "16 个格子按同一个比例一起变淡",
+     "say": "16 个格子按同一个比例一起变淡。",
+     "en": "all 16 cells fade by the same ratio."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "上下文切换实验：dₖ = 64，先写 A 的 32 对，再写 B 的 32 对",
+   "chunks": [
+    {
+     "zh": "上下文切换实验：dₖ = 64，先写 A 的 32 对，",
+     "say": "上下文切换实验：d k 等于 64，先写入 A 的 32 对，",
+     "en": "Context-switch experiment: dₖ = 64; write 32 pairs from A,"
+    },
+    {
+     "zh": "再写 B 的 32 对",
+     "say": "再写入 B 的 32 对。",
+     "en": "then 32 pairs from B."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "DeltaNet：用 A 的 key 读出，和 A 旧值的余弦还有 0.49，旧话题在泄漏",
+   "chunks": [
+    {
+     "zh": "DeltaNet：用 A 的 key 读出，",
+     "say": "DeltaNet 用 A 的 key 读出，",
+     "en": "DeltaNet: reading with A's keys,"
+    },
+    {
+     "zh": "和 A 旧值的余弦还有 0.49，旧话题在泄漏",
+     "say": "和 A 旧值的余弦还有零点四九，旧话题在泄漏。",
+     "en": "cosine with A's old values is still 0.49: the old topic leaks."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GDN 在边界放 α = 0：余弦降到 −0.02；B 自己的误差差不多",
+   "chunks": [
+    {
+     "zh": "GDN 在边界放 α = 0：余弦降到 −0.02；",
+     "say": "GDN 在边界处放一个阿尔法等于 0，余弦降到负零点零二；",
+     "en": "GDN sets α = 0 at the boundary: cosine drops to −0.02;"
+    },
+    {
+     "zh": "B 自己的误差差不多",
+     "say": "而 B 自己的误差差不多。",
+     "en": "B's own error stays about the same."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：门控负责快速清除，delta rule 负责精准改写，两者分工",
+   "chunks": [
+    {
+     "zh": "面试：门控负责快速清除，",
+     "say": "面试：门控负责快速清除，",
+     "en": "Interview: the gate handles fast clearing,"
+    },
+    {
+     "zh": "delta rule 负责精准改写，两者分工",
+     "say": "delta rule 负责精准改写，两者各有分工。",
+     "en": "the delta rule handles precise rewriting; they split the work."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GDN 的 α 每头只有一个：整张 S 只能一起变淡",
+   "chunks": [
+    {
+     "zh": "GDN 的 α 每头只有一个：整张 S 只能一起变淡",
+     "say": "GDN 的阿尔法每个头只有一个，整张 S 只能一起变淡。",
+     "en": "GDN has a single α per head: all of S must fade together."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "KDA 把 α 换成向量：Diag(α)⋅S，第 i 行乘 α[i]",
+   "chunks": [
+    {
+     "zh": "KDA 把 α 换成向量：Diag(α)⋅S，第 i 行乘 α[i]",
+     "say": "KDA 把阿尔法换成向量：以阿尔法为对角的矩阵乘 S，第 i 行乘阿尔法的第 i 个分量。",
+     "en": "KDA makes α a vector: Diag(α)·S, row i scaled by α[i]."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "α = [0.95, 0.40, 0.80, 0.15]：第 1 行几乎不动，第 4 行很快消失",
+   "chunks": [
+    {
+     "zh": "α = [0.95, 0.40, 0.80, 0.15]：",
+     "say": "阿尔法等于零点九五、零点四零、零点八零、零点一五，",
+     "en": "α = [0.95, 0.40, 0.80, 0.15]:"
+    },
+    {
+     "zh": "第 1 行几乎不动，第 4 行很快消失",
+     "say": "第 1 行几乎不动，第 4 行很快就消失了。",
+     "en": "row 1 barely changes, row 4 vanishes quickly."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "构造例子：0–3 通道存长期事实，4–7 存过时上下文，之后 40 步只衰减",
+   "chunks": [
+    {
+     "zh": "构造例子：0–3 通道存长期事实，",
+     "say": "构造一个例子：0 到 3 通道存长期事实，",
+     "en": "Constructed example: channels 0–3 hold long-term facts,"
+    },
+    {
+     "zh": "4–7 存过时上下文，之后 40 步只衰减",
+     "say": "4 到 7 通道存过时的上下文，之后 40 步只做衰减。",
+     "en": "4–7 hold stale context, followed by 40 decay-only steps."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GDN 取 α = 0.9：40 步后事实和旧上下文都只剩 0.015，只能二选一",
+   "chunks": [
+    {
+     "zh": "GDN 取 α = 0.9：",
+     "say": "GDN 取阿尔法等于零点九，",
+     "en": "GDN with α = 0.9:"
+    },
+    {
+     "zh": "40 步后事实和旧上下文都只剩 0.015，只能二选一",
+     "say": "40 步后，事实和旧上下文都只剩零点零一五，只能二选一。",
+     "en": "after 40 steps, facts and stale context both fall to 0.015: a forced trade-off."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "KDA：事实通道 α = 1，剩 1.000；旧通道 α = 0.85，剩 0.002",
+   "chunks": [
+    {
+     "zh": "KDA：事实通道 α = 1，剩 1.000；",
+     "say": "KDA 的事实通道阿尔法等于 1，剩下一点零零零；",
+     "en": "KDA: fact channels with α = 1 keep 1.000;"
+    },
+    {
+     "zh": "旧通道 α = 0.85，剩 0.002",
+     "say": "旧通道阿尔法等于零点八五，只剩零点零零二。",
+     "en": "stale channels with α = 0.85 fall to 0.002."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练出来也是这样：KDA 每头分出长记和即时两类通道，GDN 只能全记",
+   "chunks": [
+    {
+     "zh": "训练出来也是这样：",
+     "say": "实际训练出来也是这样：",
+     "en": "Trained models behave the same way:"
+    },
+    {
+     "zh": "KDA 每头分出长记和即时两类通道，GDN 只能全记",
+     "say": "KDA 每个头分出长记和即时两类通道，GDN 只能全都记着。",
+     "en": "KDA splits each head into long-memory and short-lived channels; GDN keeps it all."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "完整一步 KDA：衰减 → 读旧值 → 去旧写新 → 读出",
+   "chunks": [
+    {
+     "zh": "完整一步 KDA：衰减 → 读旧值 → 去旧写新 → 读出",
+     "say": "完整的一步 KDA：先衰减，再读旧值，然后去旧写新，最后读出。",
+     "en": "One full KDA step: decay → read old value → erase and write → readout."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "① 衰减：第 i 行乘 α[i]，α = [0.90, 0.50, 0.97, 0.30]",
+   "chunks": [
+    {
+     "zh": "① 衰减：第 i 行乘 α[i]，",
+     "say": "第一步，衰减：第 i 行乘阿尔法的第 i 个分量，",
+     "en": "① Decay: multiply row i by α[i],"
+    },
+    {
+     "zh": "α = [0.90, 0.50, 0.97, 0.30]",
+     "say": "阿尔法等于零点九零、零点五零、零点九七、零点三零。",
+     "en": "with α = [0.90, 0.50, 0.97, 0.30]."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "② 在衰减后的 S 上用 k 读旧值，算误差 e = v − v_old",
+   "chunks": [
+    {
+     "zh": "② 在衰减后的 S 上用 k 读旧值，",
+     "say": "第二步，在衰减后的 S 上用 k 读出旧值，",
+     "en": "② On the decayed S, read the old value with k,"
+    },
+    {
+     "zh": "算误差 e = v − v_old",
+     "say": "算出误差 e 等于 v 减 v old。",
+     "en": "and compute the error e = v − v_old."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "③ 写入 β⋅k⋅eᵀ，β = 0.7：再用 k 读，正好补上 70% 的误差",
+   "chunks": [
+    {
+     "zh": "③ 写入 β⋅k⋅eᵀ，β = 0.7：再用 k 读，",
+     "say": "第三步，写入贝塔乘 k 乘 e 的转置，贝塔等于零点七：再用 k 读，",
+     "en": "③ Write β·k·eᵀ with β = 0.7: reading with k again,"
+    },
+    {
+     "zh": "正好补上 70% 的误差",
+     "say": "正好补上百分之七十的误差。",
+     "en": "closes exactly 70% of the error."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "④ 用 q 读出：o = Sₜᵀq，这一步就走完了",
+   "chunks": [
+    {
+     "zh": "④ 用 q 读出：o = Sₜᵀq，这一步就走完了",
+     "say": "第四步，用 q 读出：o 等于 S t 的转置乘 q，这一步就走完了。",
+     "en": "④ Read out with q: o = Sₜᵀq, and the step is done."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：KDA 就是把 GDN 的标量门换成逐通道门，α 全相同就退回 GDN",
+   "chunks": [
+    {
+     "zh": "面试：KDA 就是把 GDN 的标量门换成逐通道门，",
+     "say": "面试：KDA 就是把 GDN 的标量门换成逐通道门，",
+     "en": "Interview: KDA replaces GDN's scalar gate with a per-channel gate;"
+    },
+    {
+     "zh": "α 全相同就退回 GDN",
+     "say": "阿尔法全都相同时，就退回 GDN。",
+     "en": "with all α equal, it reduces to GDN."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练卡在哪：逐 token 递推要 T 步串行，GPU 吃不饱；并行形式又回到 T×T",
+   "chunks": [
+    {
+     "zh": "训练卡在哪：逐 token 递推要 T 步串行，",
+     "say": "训练卡在哪里？逐 token 递推要串行走 T 步，",
+     "en": "The training bottleneck: token-by-token recurrence takes T serial steps,"
+    },
+    {
+     "zh": "GPU 吃不饱；并行形式又回到 T×T",
+     "say": "GPU 吃不饱；而并行形式又回到了 T 乘 T。",
+     "en": "starving the GPU; the parallel form brings back T×T."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "分块：切成长度 C 的块，块与块之间只传一个状态 S",
+   "chunks": [
+    {
+     "zh": "分块：切成长度 C 的块，块与块之间只传一个状态 S",
+     "say": "分块：切成长度为 C 的块，块与块之间只传递一个状态 S。",
+     "en": "Chunking: split into blocks of length C, passing only a state S between them."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "块内：块起点的 S 给出块间贡献，C×C 的矩阵乘算块内贡献",
+   "chunks": [
+    {
+     "zh": "块内：块起点的 S 给出块间贡献，",
+     "say": "块内计算时，块起点的 S 给出块间的贡献，",
+     "en": "Within a chunk: the S at its start gives the inter-chunk part,"
+    },
+    {
+     "zh": "C×C 的矩阵乘算块内贡献",
+     "say": "用 C 乘 C 的矩阵乘法算块内的贡献。",
+     "en": "and a C×C matmul computes the intra-chunk part."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "delta 让块内 token 互相依赖：解一个单位下三角方程，一次求出整块",
+   "chunks": [
+    {
+     "zh": "delta 让块内 token 互相依赖：",
+     "say": "delta 让块内的 token 互相依赖，",
+     "en": "Delta makes tokens within a chunk interdependent:"
+    },
+    {
+     "zh": "解一个单位下三角方程，一次求出整块",
+     "say": "所以要解一个单位下三角方程，一次求出整块。",
+     "en": "solve one unit lower-triangular system to get the whole chunk at once."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "T = 2048、C = 64、d = 128：串行只剩 32 步，计算约 0.5 亿，比 T²d 少约 11 倍",
+   "chunks": [
+    {
+     "zh": "T = 2048、C = 64、d = 128：串行只剩 32 步，",
+     "say": "T 等于 2048、C 等于 64、d 等于 128 时，串行只剩 32 步，",
+     "en": "With T = 2048, C = 64, d = 128: only 32 serial steps,"
+    },
+    {
+     "zh": "计算约 0.5 亿，比 T²d 少约 11 倍",
+     "say": "计算量约零点五亿，比 T 的平方乘 d 少约 11 倍。",
+     "en": "about 50M operations, roughly 11× fewer than T²d."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "KDA 的转移矩阵是对角 + 低秩，两个向量都绑在 k 上，比通用 DPLR 快约一倍",
+   "chunks": [
+    {
+     "zh": "KDA 的转移矩阵是对角 + 低秩，",
+     "say": "KDA 的转移矩阵是对角加低秩，",
+     "en": "KDA's transition matrix is diagonal plus low-rank,"
+    },
+    {
+     "zh": "两个向量都绑在 k 上，比通用 DPLR 快约一倍",
+     "say": "两个向量都绑在 k 上，比通用的 DPLR 快约一倍。",
+     "en": "with both vectors tied to k, about 2× faster than general DPLR."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：块内矩阵乘并行、块间传 S，串行步数 T/C，C 常取 64",
+   "chunks": [
+    {
+     "zh": "面试：块内矩阵乘并行、块间传 S，串行步数 T/C，",
+     "say": "面试：块内用矩阵乘并行，块间传递 S，串行步数是 T 除以 C，",
+     "en": "Interview: parallel matmuls within chunks, pass S between; T/C serial steps,"
+    },
+    {
+     "zh": "C 常取 64",
+     "say": "C 常取 64。",
+     "en": "with C typically 64."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "纯线性不够：固定大小的状态有容量上限，精确检索还得靠全注意力",
+   "chunks": [
+    {
+     "zh": "纯线性不够：固定大小的状态有容量上限，",
+     "say": "纯线性还不够：固定大小的状态有容量上限，",
+     "en": "Pure linear isn't enough: a fixed-size state has limited capacity,"
+    },
+    {
+     "zh": "精确检索还得靠全注意力",
+     "say": "精确检索还得靠全注意力。",
+     "en": "and exact retrieval still needs full attention."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Kimi Linear 27 层：第 4、8、…、24 和 27 层是 MLA，其余 20 层 KDA",
+   "chunks": [
+    {
+     "zh": "Kimi Linear 27 层：",
+     "say": "Kimi Linear 一共 27 层，",
+     "en": "Kimi Linear has 27 layers:"
+    },
+    {
+     "zh": "第 4、8、…、24 和 27 层是 MLA，其余 20 层 KDA",
+     "say": "第 4、8，一直到 24，以及第 27 层是 MLA，其余 20 层是 KDA。",
+     "en": "layers 4, 8, …, 24 and 27 are MLA; the other 20 are KDA."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "20 : 7 接近 3 : 1；MLA 层不用位置编码，先后顺序交给 KDA",
+   "chunks": [
+    {
+     "zh": "20 : 7 接近 3 : 1；MLA 层不用位置编码，",
+     "say": "20 比 7，接近 3 比 1；MLA 层不用位置编码，",
+     "en": "20:7 is close to 3:1; the MLA layers use no positional encoding,"
+    },
+    {
+     "zh": "先后顺序交给 KDA",
+     "say": "先后顺序交给 KDA 来处理。",
+     "en": "leaving token order to KDA."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "缓存账：MLA 每 token 每层存 576 个数；KDA 每层固定约 56 万，约合 974 个 token",
+   "chunks": [
+    {
+     "zh": "缓存账：MLA 每 token 每层存 576 个数；",
+     "say": "算一下缓存账：MLA 每个 token 每层存 576 个数；",
+     "en": "Cache math: MLA stores 576 numbers per token per layer;"
+    },
+    {
+     "zh": "KDA 每层固定约 56 万，约合 974 个 token",
+     "say": "KDA 每层固定约 56 万个数，大约相当于 974 个 token。",
+     "en": "KDA uses a fixed ~560K per layer, equal to about 974 tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "短上下文时固定状态不小：4K 只省 56%；到 1M，30.4 GiB 降到 7.9 GiB",
+   "chunks": [
+    {
+     "zh": "短上下文时固定状态不小：4K 只省 56%；到 1M，",
+     "say": "短上下文时，固定状态并不小：4K 只省百分之五十六；到了 1 M，",
+     "en": "At short context the fixed state isn't small: 4K saves only 56%; at 1M,"
+    },
+    {
+     "zh": "30.4 GiB 降到 7.9 GiB",
+     "say": "从三十点四 G i B 降到七点九 G i B。",
+     "en": "30.4 GiB drops to 7.9 GiB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "越长越接近 1 − 7/27 = 74.1%，这就是“缓存省约 75%”的来历",
+   "chunks": [
+    {
+     "zh": "越长越接近 1 − 7/27 = 74.1%，",
+     "say": "越长就越接近 1 减 27 分之 7，也就是百分之七十四点一，",
+     "en": "The longer it gets, the closer to 1 − 7/27 = 74.1%,"
+    },
+    {
+     "zh": "这就是“缓存省约 75%”的来历",
+     "say": "这就是“缓存省约百分之七十五”的来历。",
+     "en": "which is where the \"~75% cache savings\" figure comes from."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两个常见误解：还剩 7 层全注意力；KDA 层参数反而更多，省的是缓存",
+   "chunks": [
+    {
+     "zh": "两个常见误解：还剩 7 层全注意力；",
+     "say": "两个常见误解：其实还剩 7 层全注意力；",
+     "en": "Two misconceptions: 7 full-attention layers remain;"
+    },
+    {
+     "zh": "KDA 层参数反而更多，省的是缓存",
+     "say": "KDA 层的参数反而更多，省的是缓存。",
+     "en": "and KDA layers have more parameters; the savings are in cache."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "吞吐 6× 主要靠缓存变小、batch 开大；单条请求在 1M 上下文约快 2.3×",
+   "chunks": [
+    {
+     "zh": "吞吐 6× 主要靠缓存变小、batch 开大；",
+     "say": "吞吐提升 6 倍，主要靠缓存变小、batch 开大；",
+     "en": "The 6× throughput comes mostly from a smaller cache and bigger batches;"
+    },
+    {
+     "zh": "单条请求在 1M 上下文约快 2.3×",
+     "say": "单条请求在 1 M 上下文下约快二点三倍。",
+     "en": "a single request at 1M context is about 2.3× faster."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：约 3:1 逐层混合，KDA 管顺序和压缩记忆，MLA 管精确检索",
+   "chunks": [
+    {
+     "zh": "面试：约 3:1 逐层混合，KDA 管顺序和压缩记忆，",
+     "say": "面试：约 3 比 1 逐层混合，KDA 管顺序和压缩记忆，",
+     "en": "Interview: a ~3:1 layer-wise mix; KDA handles order and compressed memory,"
+    },
+    {
+     "zh": "MLA 管精确检索",
+     "say": "MLA 管精确检索。",
+     "en": "MLA handles exact retrieval."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点：",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "softmax 拆不开：训练 O(T²d)，cache 随长度涨",
+   "chunks": [
+    {
+     "zh": "softmax 拆不开：训练 O(T²d)，cache 随长度涨",
+     "say": "softmax 拆不开：训练是 T 的平方乘 d，cache 随长度增长。",
+     "en": "Softmax can't be factored: O(T²d) training, cache grows with length"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "换结合顺序：S = Σ kᵢvᵢᵀ，线性注意力就是 RNN",
+   "chunks": [
+    {
+     "zh": "换结合顺序：S = Σ kᵢvᵢᵀ，线性注意力就是 RNN",
+     "say": "换个结合顺序：S 等于对 k i 乘 v i 转置求和，线性注意力就是 RNN。",
+     "en": "Reassociate: S = Σ kᵢvᵢᵀ, so linear attention is an RNN"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "纯累加：会串扰，也不能覆写",
+   "chunks": [
+    {
+     "zh": "纯累加：会串扰，也不能覆写",
+     "say": "纯累加会串扰，也不能覆写。",
+     "en": "Pure accumulation: crosstalk and no overwriting"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "delta rule：读旧值、写误差，一步 SGD",
+   "chunks": [
+    {
+     "zh": "delta rule：读旧值、写误差，一步 SGD",
+     "say": "delta rule：读旧值、写误差，就是一步 SGD。",
+     "en": "Delta rule: read the old value, write the error, one SGD step"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "KDA：Diag(α) 逐通道遗忘",
+   "chunks": [
+    {
+     "zh": "KDA：Diag(α) 逐通道遗忘",
+     "say": "KDA 用对角的阿尔法矩阵逐通道遗忘。",
+     "en": "KDA: per-channel forgetting with Diag(α)"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "分块并行训练；约 3:1 混合 MLA",
+   "chunks": [
+    {
+     "zh": "分块并行训练；约 3:1 混合 MLA",
+     "say": "分块并行训练，并按约 3 比 1 混合 MLA。",
+     "en": "Chunked parallel training; ~3:1 hybrid with MLA"
+    }
+   ]
+  }
+ ]
+}

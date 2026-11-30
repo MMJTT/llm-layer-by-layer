@@ -1,0 +1,1209 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "DPO：从 RLHF 目标推到一行 loss｜闭式解、Z(x) 相消、梯度权重、β 和实践里的坑，一步一步算",
+   "chunks": [
+    {
+     "zh": "DPO：从 RLHF 目标推到一行 loss",
+     "say": "DPO：从 RLHF 目标推到一行 loss，",
+     "en": "DPO: from the RLHF objective to a one-line loss"
+    },
+    {
+     "zh": "闭式解、Z(x) 相消、梯度权重、β 和实践里的坑，",
+     "say": "闭式解、Z x 相消、梯度权重、贝塔，还有实践里的坑，",
+     "en": "Closed-form solution, Z(x) cancellation, gradient weights, β, practical pitfalls,"
+    },
+    {
+     "zh": "一步一步算",
+     "say": "一步一步来算。",
+     "en": "worked out step by step"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "RLHF 分三步：SFT、训练奖励模型、再用 PPO 做强化学习",
+   "chunks": [
+    {
+     "zh": "RLHF 分三步：",
+     "say": "RLHF 分三步：",
+     "en": "RLHF has three stages:"
+    },
+    {
+     "zh": "SFT、训练奖励模型、再用 PPO 做强化学习",
+     "say": "SFT、训练奖励模型，再用 PPO 做强化学习。",
+     "en": "SFT, reward model training, then RL with PPO"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二步：用人类标的偏好对，训一个给回答打分的奖励模型",
+   "chunks": [
+    {
+     "zh": "第二步：用人类标的偏好对，",
+     "say": "第二步：用人类标的偏好对，",
+     "en": "Stage 2: from human-labeled preference pairs,"
+    },
+    {
+     "zh": "训一个给回答打分的奖励模型",
+     "say": "训一个给回答打分的奖励模型。",
+     "en": "train a reward model that scores responses"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第三步 PPO：策略现场生成、奖励模型打分、估优势再更新，循环往复",
+   "chunks": [
+    {
+     "zh": "第三步 PPO：",
+     "say": "第三步是 PPO：",
+     "en": "Stage 3, PPO:"
+    },
+    {
+     "zh": "策略现场生成、奖励模型打分、估优势再更新，循环往复",
+     "say": "策略现场生成、奖励模型打分、估优势再更新，循环往复。",
+     "en": "the policy generates, the RM scores, advantages are estimated, update, repeat"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "PPO 训练时显存里同时有四个模型：两个训练，两个冻结",
+   "chunks": [
+    {
+     "zh": "PPO 训练时显存里同时有四个模型：两个训练，",
+     "say": "PPO 训练时，显存里同时有四个模型：两个训练，",
+     "en": "PPO keeps four models in GPU memory at once: two trained,"
+    },
+    {
+     "zh": "两个冻结",
+     "say": "两个冻结。",
+     "en": "two frozen"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "贵在四处：显存、逐 token 采样、难调的超参，奖励模型还会被钻空子",
+   "chunks": [
+    {
+     "zh": "贵在四处：显存、逐 token 采样、难调的超参，",
+     "say": "贵在四处：显存、逐 token 采样、难调的超参，",
+     "en": "It's costly in four ways: memory, token-by-token sampling, finicky hyperparameters,"
+    },
+    {
+     "zh": "奖励模型还会被钻空子",
+     "say": "奖励模型还会被钻空子。",
+     "en": "and the reward model gets hacked"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "DPO 想做的：同一个目标，不训奖励模型、不采样，直接训策略",
+   "chunks": [
+    {
+     "zh": "DPO 想做的：同一个目标，不训奖励模型、不采样，",
+     "say": "DPO 想做的是：同一个目标，不训奖励模型、不采样，",
+     "en": "DPO's goal: same objective, no reward model, no sampling,"
+    },
+    {
+     "zh": "直接训策略",
+     "say": "直接训策略。",
+     "en": "train the policy directly"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：DPO 和 RLHF 优化同一个目标，只是解法不同",
+   "chunks": [
+    {
+     "zh": "面试：DPO 和 RLHF 优化同一个目标，只是解法不同",
+     "say": "面试要点：DPO 和 RLHF 优化的是同一个目标，只是解法不同。",
+     "en": "Interview: DPO and RLHF optimize the same objective, solved differently"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "RLHF 的目标：奖励期望尽量高，减去 β 倍 KL，别离参考模型太远",
+   "chunks": [
+    {
+     "zh": "RLHF 的目标：奖励期望尽量高，减去 β 倍 KL，",
+     "say": "RLHF 的目标：奖励期望尽量高，减去贝塔倍的 KL，",
+     "en": "RLHF objective: maximize expected reward, minus β times KL,"
+    },
+    {
+     "zh": "别离参考模型太远",
+     "say": "别离参考模型太远。",
+     "en": "so it stays close to the reference model"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "对单个 prompt 看，省掉 x：期望和 KL 都是对 y 求和，合成一个 Σ",
+   "chunks": [
+    {
+     "zh": "对单个 prompt 看，省掉 x：",
+     "say": "对单个 prompt 来看，省掉 x：",
+     "en": "Look at a single prompt and drop x:"
+    },
+    {
+     "zh": "期望和 KL 都是对 y 求和，合成一个 Σ",
+     "say": "期望和 KL 都是对 y 求和，合成一个求和号。",
+     "en": "both expectation and KL sum over y, so merge them into one Σ"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "把 −β 提到外面：方括号里变成「对数比 − r/β」",
+   "chunks": [
+    {
+     "zh": "把 −β 提到外面：方括号里变成「对数比 − r/β」",
+     "say": "把负贝塔提到外面，方括号里就变成：对数比减去 r 除以贝塔。",
+     "en": "Pull −β outside: the bracket becomes \"log ratio − r/β\""
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "r/β 写成 log exp(r/β)，合成一个 log。注意分母加起来不等于 1",
+   "chunks": [
+    {
+     "zh": "r/β 写成 log exp(r/β)，合成一个 log。",
+     "say": "r 除以贝塔写成 log exp r 除以贝塔，合成一个 log。",
+     "en": "Write r/β as log exp(r/β) and merge into one log."
+    },
+    {
+     "zh": "注意分母加起来不等于 1",
+     "say": "注意，分母加起来不等于 1。",
+     "en": "Note: the denominator doesn't sum to 1"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "除以它的总和 Z，归一化成真正的分布，记作 π*",
+   "chunks": [
+    {
+     "zh": "除以它的总和 Z，归一化成真正的分布，记作 π*",
+     "say": "除以它的总和 Z，归一化成真正的分布，记作派星。",
+     "en": "Divide by its total Z to normalize into a true distribution, called π*"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "分母换成 Z·π*，log 拆开：得到 −β KL(π‖π*) 加常数 β log Z",
+   "chunks": [
+    {
+     "zh": "分母换成 Z·π*，log 拆开：",
+     "say": "分母换成 Z 乘派星，把 log 拆开：",
+     "en": "Replace the denominator with Z·π* and split the log:"
+    },
+    {
+     "zh": "得到 −β KL(π‖π*) 加常数 β log Z",
+     "say": "得到负贝塔倍的派对派星的 KL，再加常数贝塔 log Z。",
+     "en": "we get −β KL(π‖π*) plus the constant β log Z"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Z 与 π 无关，KL ≥ 0 且仅在 π = π* 时为 0：π* 就是最优解",
+   "chunks": [
+    {
+     "zh": "Z 与 π 无关，KL ≥ 0 且仅在 π = π* 时为 0：",
+     "say": "Z 与派无关，KL 大于等于 0，而且只在派等于派星时为 0：",
+     "en": "Z doesn't depend on π; KL ≥ 0, and is 0 only when π = π*:"
+    },
+    {
+     "zh": "π* 就是最优解",
+     "say": "所以派星就是最优解。",
+     "en": "so π* is the optimal solution"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这正是玻尔兹曼分布：能量是 −r，温度是 β，参考模型是先验",
+   "chunks": [
+    {
+     "zh": "这正是玻尔兹曼分布：能量是 −r，温度是 β，",
+     "say": "这正是玻尔兹曼分布：能量是负 r，温度是贝塔，",
+     "en": "This is exactly a Boltzmann distribution: energy −r, temperature β,"
+    },
+    {
+     "zh": "参考模型是先验",
+     "say": "参考模型是先验。",
+     "en": "with the reference model as the prior"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "换个写法：π* 就是参考模型的 logit 加上 r/β 再做 softmax",
+   "chunks": [
+    {
+     "zh": "换个写法：",
+     "say": "换个写法：",
+     "en": "Put another way:"
+    },
+    {
+     "zh": "π* 就是参考模型的 logit 加上 r/β 再做 softmax",
+     "say": "派星就是参考模型的 logit 加上 r 除以贝塔，再做 softmax。",
+     "en": "π* is the softmax of the reference logits plus r/β"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "4 个候选回答，β = 1：每个有奖励和参考概率",
+   "chunks": [
+    {
+     "zh": "4 个候选回答，β = 1：每个有奖励和参考概率",
+     "say": "4 个候选回答，贝塔等于 1：每个都有奖励和参考概率。",
+     "en": "4 candidate responses, β = 1: each has a reward and a reference probability"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "各乘 exp(r/β)：奖励 +1 放大 2.718 倍，−1 缩成 0.368 倍",
+   "chunks": [
+    {
+     "zh": "各乘 exp(r/β)：奖励 +1 放大 2.718 倍，",
+     "say": "各乘 exp r 除以贝塔：奖励是 1 的放大二点七一八倍，",
+     "en": "Multiply each by exp(r/β): reward +1 scales up 2.718×,"
+    },
+    {
+     "zh": "−1 缩成 0.368 倍",
+     "say": "负 1 的缩成零点三六八倍。",
+     "en": "reward −1 shrinks to 0.368×"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "乘积相加 Z = 1.582，各除以 Z 得到 π*，总和正好是 1",
+   "chunks": [
+    {
+     "zh": "乘积相加 Z = 1.582，各除以 Z 得到 π*，",
+     "say": "乘积相加，Z 等于一点五八二，各除以 Z 得到派星，",
+     "en": "The products sum to Z = 1.582; dividing each by Z gives π*,"
+    },
+    {
+     "zh": "总和正好是 1",
+     "say": "总和正好是 1。",
+     "en": "which sums to exactly 1"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "B 从 0.30 涨到 0.52，D 从 0.10 降到 0.02，但没有归零",
+   "chunks": [
+    {
+     "zh": "B 从 0.30 涨到 0.52，D 从 0.10 降到 0.02，",
+     "say": "B 从零点三涨到零点五二，D 从零点一降到零点零二，",
+     "en": "B rises from 0.30 to 0.52, D drops from 0.10 to 0.02,"
+    },
+    {
+     "zh": "但没有归零",
+     "say": "但没有归零。",
+     "en": "but doesn't hit zero"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "验算目标：保持参考 0.30，全押 B −0.20，π* 最高 0.46",
+   "chunks": [
+    {
+     "zh": "验算目标：保持参考 0.30，全押 B −0.20，",
+     "say": "验算目标值：保持参考是零点三，全押 B 是负零点二，",
+     "en": "Check the objective: staying at the reference 0.30, all-in on B −0.20,"
+    },
+    {
+     "zh": "π* 最高 0.46",
+     "say": "派星最高，是零点四六。",
+     "en": "π* is highest at 0.46"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "反过来，闭式解两边取 log，把 r 单独留出来",
+   "chunks": [
+    {
+     "zh": "反过来，闭式解两边取 log，把 r 单独留出来",
+     "say": "反过来，闭式解两边取 log，把 r 单独留出来。",
+     "en": "Conversely, take the log of both sides of the closed form and isolate r"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "移项再乘 β：奖励等于 β 倍对数比，再加上 β log Z",
+   "chunks": [
+    {
+     "zh": "移项再乘 β：奖励等于 β 倍对数比，",
+     "say": "移项再乘贝塔：奖励等于贝塔倍的对数比，",
+     "en": "Rearrange and multiply by β: reward = β × log ratio,"
+    },
+    {
+     "zh": "再加上 β log Z",
+     "say": "再加上贝塔 log Z。",
+     "en": "plus β log Z"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代回 B 验算（β = 1）：0.54 + 0.46，正好是 B 的奖励 1",
+   "chunks": [
+    {
+     "zh": "代回 B 验算（β = 1）：0.54 + 0.46，",
+     "say": "代回 B 验算，贝塔等于 1：零点五四加零点四六，",
+     "en": "Plug B back in (β = 1): 0.54 + 0.46,"
+    },
+    {
+     "zh": "正好是 B 的奖励 1",
+     "say": "正好是 B 的奖励 1。",
+     "en": "exactly B's reward of 1"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Z(x) 要对所有回答求和：4 个回答一下就加完",
+   "chunks": [
+    {
+     "zh": "Z(x) 要对所有回答求和：4 个回答一下就加完",
+     "say": "Z x 要对所有回答求和：4 个回答一下就加完了。",
+     "en": "Z(x) sums over all responses: with 4 responses that's instant"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真实回答是 token 序列，有 10 的 76 次方种：Z 根本算不出",
+   "chunks": [
+    {
+     "zh": "真实回答是 token 序列，有 10 的 76 次方种：",
+     "say": "真实回答是 token 序列，有 10 的 76 次方种：",
+     "en": "Real responses are token sequences, about 10^76 of them:"
+    },
+    {
+     "zh": "Z 根本算不出",
+     "say": "Z 根本算不出来。",
+     "en": "Z is simply intractable"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Bradley–Terry 偏好模型：奖励高的回答更可能赢",
+   "chunks": [
+    {
+     "zh": "Bradley–Terry 偏好模型：奖励高的回答更可能赢",
+     "say": "Bradley Terry 偏好模型：奖励高的回答更可能赢。",
+     "en": "Bradley–Terry preference model: the higher-reward response is more likely to win"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "分子分母同除以赢家的 exp(r)，变成 σ(奖励差)：只看差值",
+   "chunks": [
+    {
+     "zh": "分子分母同除以赢家的 exp(r)，变成 σ(奖励差)：",
+     "say": "分子分母同除以赢家的 exp r，变成西格玛括号奖励差：",
+     "en": "Divide top and bottom by the winner's exp(r) to get σ(reward gap):"
+    },
+    {
+     "zh": "只看差值",
+     "say": "只看差值。",
+     "en": "only the difference matters"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "例：奖励 1 对 0，胜率 0.73；都加 5 变成 6 对 5，还是 0.73",
+   "chunks": [
+    {
+     "zh": "例：奖励 1 对 0，胜率 0.73；都加 5 变成 6 对 5，",
+     "say": "例如奖励 1 对 0，胜率零点七三；都加 5，变成 6 对 5，",
+     "en": "E.g. rewards 1 vs 0 give a win rate of 0.73; add 5 to both, 6 vs 5,"
+    },
+    {
+     "zh": "还是 0.73",
+     "say": "还是零点七三。",
+     "en": "still 0.73"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "把反解的奖励代进去：两个回答各写一行，相减",
+   "chunks": [
+    {
+     "zh": "把反解的奖励代进去：两个回答各写一行，相减",
+     "say": "把反解出的奖励代进去：两个回答各写一行，相减。",
+     "en": "Substitute the inverted reward: one line per response, then subtract"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "同一个 prompt，两行的 β log Z(x) 一模一样，相减抵消",
+   "chunks": [
+    {
+     "zh": "同一个 prompt，两行的 β log Z(x) 一模一样，",
+     "say": "同一个 prompt，两行的贝塔 log Z x 一模一样，",
+     "en": "Same prompt, so both lines have the identical β log Z(x),"
+    },
+    {
+     "zh": "相减抵消",
+     "say": "相减就抵消了。",
+     "en": "and it cancels out"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "验证：B 对 A 的对数比差 = 1.00，正是奖励差，没用到 Z",
+   "chunks": [
+    {
+     "zh": "验证：B 对 A 的对数比差 = 1.00，正是奖励差，",
+     "say": "验证一下：B 对 A 的对数比差等于一点零零，正是奖励差，",
+     "en": "Check: the B vs. A log-ratio gap = 1.00, exactly the reward gap,"
+    },
+    {
+     "zh": "没用到 Z",
+     "say": "完全没用到 Z。",
+     "en": "without using Z at all"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "π* 换成要训练的策略，做最大似然再取负 log：这就是 DPO loss",
+   "chunks": [
+    {
+     "zh": "π* 换成要训练的策略，做最大似然再取负 log：",
+     "say": "把派星换成要训练的策略，做最大似然，再取负 log：",
+     "en": "Replace π* with the policy being trained, do maximum likelihood, take −log:"
+    },
+    {
+     "zh": "这就是 DPO loss",
+     "say": "这就是 DPO loss。",
+     "en": "that's the DPO loss"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试一句话：用策略对数比表示奖励，代入 BT，Z 相消",
+   "chunks": [
+    {
+     "zh": "面试一句话：用策略对数比表示奖励，代入 BT，Z 相消",
+     "say": "面试一句话：用策略的对数比表示奖励，代入 BT，Z 就相消了。",
+     "en": "Interview one-liner: write reward as policy log ratios, plug into BT, Z cancels"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代码写法：方括号里是 pi_logratios 减 ref_logratios",
+   "chunks": [
+    {
+     "zh": "代码写法：",
+     "say": "代码写法：",
+     "en": "In code:"
+    },
+    {
+     "zh": "方括号里是 pi_logratios 减 ref_logratios",
+     "say": "方括号里是 pi logratios 减 ref logratios。",
+     "en": "the bracket is pi_logratios minus ref_logratios"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "按回答分组：差的是两个隐式奖励，即 log 概率变化量乘 β",
+   "chunks": [
+    {
+     "zh": "按回答分组：差的是两个隐式奖励，",
+     "say": "按回答分组来看：差的是两个隐式奖励，",
+     "en": "Grouped by response: it's the gap between two implicit rewards,"
+    },
+    {
+     "zh": "即 log 概率变化量乘 β",
+     "say": "也就是 log 概率的变化量乘以贝塔。",
+     "en": "i.e. β times the change in log-probability"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "log π(y|x)：回答每个 token 的 log 概率相加，问题部分 mask 掉",
+   "chunks": [
+    {
+     "zh": "log π(y|x)：回答每个 token 的 log 概率相加，",
+     "say": "log 派 y 给定 x：就是回答里每个 token 的 log 概率相加，",
+     "en": "log π(y|x): sum the log-probs of every response token,"
+    },
+    {
+     "zh": "问题部分 mask 掉",
+     "say": "问题部分要 mask 掉。",
+     "en": "masking out the prompt"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "是求和不是平均：回答越长 log 概率越低，会带来长度偏置",
+   "chunks": [
+    {
+     "zh": "是求和不是平均：回答越长 log 概率越低，",
+     "say": "是求和，不是平均：回答越长，log 概率越低，",
+     "en": "It's a sum, not a mean: longer responses get lower log-probs,"
+    },
+    {
+     "zh": "会带来长度偏置",
+     "say": "会带来长度偏置。",
+     "en": "which introduces length bias"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "chosen、rejected 拼成一个 batch 前向；参考模型冻结，也可离线预算",
+   "chunks": [
+    {
+     "zh": "chosen、rejected 拼成一个 batch 前向；",
+     "say": "chosen 和 rejected 拼成一个 batch 做前向；",
+     "en": "Concatenate chosen and rejected into one batch for the forward pass;"
+    },
+    {
+     "zh": "参考模型冻结，也可离线预算",
+     "say": "参考模型是冻结的，也可以离线预先算好。",
+     "en": "the reference is frozen and can be precomputed offline"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "起点策略 = 参考模型：方括号为 0，loss = log 2 = 0.693",
+   "chunks": [
+    {
+     "zh": "起点策略 = 参考模型：方括号为 0，",
+     "say": "起点时策略等于参考模型：方括号为 0，",
+     "en": "At the start, policy = reference: the bracket is 0,"
+    },
+    {
+     "zh": "loss = log 2 = 0.693",
+     "say": "loss 等于 log 2，也就是零点六九三。",
+     "en": "loss = log 2 = 0.693"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代码用 F.logsigmoid：log(sigmoid(−120)) 会下溢成 −inf",
+   "chunks": [
+    {
+     "zh": "代码用 F.logsigmoid：",
+     "say": "代码里用 F 点 logsigmoid：",
+     "en": "The code uses F.logsigmoid:"
+    },
+    {
+     "zh": "log(sigmoid(−120)) 会下溢成 −inf",
+     "say": "因为 log sigmoid 负 120 会下溢成负无穷。",
+     "en": "log(sigmoid(−120)) underflows to −inf"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：DPO 没有奖励模型。其实奖励就是策略对参考的对数比",
+   "chunks": [
+    {
+     "zh": "常见误解：DPO 没有奖励模型。",
+     "say": "常见误解：DPO 没有奖励模型。",
+     "en": "Misconception: DPO has no reward model."
+    },
+    {
+     "zh": "其实奖励就是策略对参考的对数比",
+     "say": "其实奖励就是策略对参考的对数比。",
+     "en": "In fact the reward is the policy-to-reference log ratio"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "例子：3+4 等于几，chosen 答 7，rejected 答 8，β = 0.15",
+   "chunks": [
+    {
+     "zh": "例子：3+4 等于几，chosen 答 7，rejected 答 8，",
+     "say": "举个例子：3 加 4 等于几，chosen 答 7，rejected 答 8，",
+     "en": "Example: what is 3+4? chosen answers 7, rejected answers 8,"
+    },
+    {
+     "zh": "β = 0.15",
+     "say": "贝塔等于零点一五。",
+     "en": "β = 0.15"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两条回答只差结果那个 token：参考模型给 −0.51 和 −1.39",
+   "chunks": [
+    {
+     "zh": "两条回答只差结果那个 token：",
+     "say": "两条回答只差结果那个 token：",
+     "en": "The two responses differ only in the answer token:"
+    },
+    {
+     "zh": "参考模型给 −0.51 和 −1.39",
+     "say": "参考模型给出负零点五一和负一点三九。",
+     "en": "the reference gives −0.51 and −1.39"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "求和得 −0.71 和 −1.59，差 0.88 全来自这一格",
+   "chunks": [
+    {
+     "zh": "求和得 −0.71 和 −1.59，差 0.88 全来自这一格",
+     "say": "求和得到负零点七一和负一点五九，差的零点八八全来自这一格。",
+     "en": "Summed: −0.71 and −1.59; the 0.88 gap comes entirely from that token"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练一段后，策略给出 −0.26 和 −11.09",
+   "chunks": [
+    {
+     "zh": "训练一段后，策略给出 −0.26 和 −11.09",
+     "say": "训练一段时间后，策略给出负零点二六和负十一点零九。",
+     "en": "After some training, the policy gives −0.26 and −11.09"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "隐式奖励是 0.15 乘以策略减参考：+0.0675 和 −1.4250",
+   "chunks": [
+    {
+     "zh": "隐式奖励是 0.15 乘以策略减参考：",
+     "say": "隐式奖励是零点一五乘以策略减参考：",
+     "en": "Implicit reward = 0.15 × (policy − reference):"
+    },
+    {
+     "zh": "+0.0675 和 −1.4250",
+     "say": "分别是正零点零六七五和负一点四二五零。",
+     "en": "+0.0675 and −1.4250"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "margin = 1.4925，loss = 0.203，起点是 0.693",
+   "chunks": [
+    {
+     "zh": "margin = 1.4925，loss = 0.203，起点是 0.693",
+     "say": "margin 等于一点四九二五，loss 是零点二零三，起点是零点六九三。",
+     "en": "margin = 1.4925, loss = 0.203, down from 0.693 at the start"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "求导：−log σ(m) 对 m 的导数是 −σ(−m)，链式法则再乘出 β",
+   "chunks": [
+    {
+     "zh": "求导：−log σ(m) 对 m 的导数是 −σ(−m)，",
+     "say": "求导：负 log 西格玛 m 对 m 的导数是负西格玛负 m，",
+     "en": "Differentiate: the derivative of −log σ(m) w.r.t. m is −σ(−m),"
+    },
+    {
+     "zh": "链式法则再乘出 β",
+     "say": "链式法则再乘出一个贝塔。",
+     "en": "and the chain rule brings out β"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "方向：推高 chosen、压低 rejected；力度是 σ(−margin)",
+   "chunks": [
+    {
+     "zh": "方向：推高 chosen、压低 rejected；",
+     "say": "方向是推高 chosen、压低 rejected；",
+     "en": "Direction: push chosen up, push rejected down;"
+    },
+    {
+     "zh": "力度是 σ(−margin)",
+     "say": "力度是西格玛负 margin。",
+     "en": "strength is σ(−margin)"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一对权重 0.184，起点 0.5，排反了是 0.816：排错的推得最重",
+   "chunks": [
+    {
+     "zh": "这一对权重 0.184，起点 0.5，排反了是 0.816：",
+     "say": "这一对的权重是零点一八四，起点是零点五，排反了是零点八一六：",
+     "en": "This pair's weight is 0.184, 0.5 at the start, 0.816 if ranked wrong:"
+    },
+    {
+     "zh": "排错的推得最重",
+     "say": "排错的推得最重。",
+     "en": "misranked pairs get pushed hardest"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：权重 σ(−margin) 让 DPO 自带难例挖掘",
+   "chunks": [
+    {
+     "zh": "面试：权重 σ(−margin) 让 DPO 自带难例挖掘",
+     "say": "面试要点：权重西格玛负 margin，让 DPO 自带难例挖掘。",
+     "en": "Interview: the σ(−margin) weight gives DPO built-in hard example mining"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "β 两个身份：RLHF 里的 KL 系数，loss 里 sigmoid 的温度",
+   "chunks": [
+    {
+     "zh": "β 两个身份：RLHF 里的 KL 系数，",
+     "say": "贝塔有两个身份：RLHF 里的 KL 系数，",
+     "en": "β plays two roles: the KL coefficient in RLHF,"
+    },
+    {
+     "zh": "loss 里 sigmoid 的温度",
+     "say": "也是 loss 里 sigmoid 的温度。",
+     "en": "and the sigmoid temperature in the loss"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "同一组奖励：β = 0.25 几乎全押 B，β = 4 几乎就是参考分布",
+   "chunks": [
+    {
+     "zh": "同一组奖励：β = 0.25 几乎全押 B，",
+     "say": "同一组奖励：贝塔等于零点二五时几乎全押 B，",
+     "en": "Same rewards: at β = 0.25 almost all mass goes to B,"
+    },
+    {
+     "zh": "β = 4 几乎就是参考分布",
+     "say": "贝塔等于 4 时几乎就是参考分布。",
+     "en": "at β = 4 it's nearly the reference distribution"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "β 趋于 0 只剩最高奖励的回答；β 趋于无穷等于没训练",
+   "chunks": [
+    {
+     "zh": "β 趋于 0 只剩最高奖励的回答；",
+     "say": "贝塔趋于 0，只剩最高奖励的回答；",
+     "en": "As β → 0, only the top-reward response remains;"
+    },
+    {
+     "zh": "β 趋于无穷等于没训练",
+     "say": "贝塔趋于无穷，就等于没训练。",
+     "en": "as β → ∞, it's as if nothing was trained"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "看 loss：β 越小曲线越平，对数比要拉得更开才饱和",
+   "chunks": [
+    {
+     "zh": "看 loss：β 越小曲线越平，对数比要拉得更开才饱和",
+     "say": "看 loss：贝塔越小曲线越平，对数比要拉得更开才饱和。",
+     "en": "In the loss: smaller β gives a flatter curve; log ratios must spread more to saturate"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "同样 h = 10：β = 0.05 时 loss 0.474，0.15 时 0.201，0.5 时 0.007",
+   "chunks": [
+    {
+     "zh": "同样 h = 10：β = 0.05 时 loss 0.474，",
+     "say": "同样 h 等于 10：贝塔是零点零五时 loss 为零点四七四，",
+     "en": "Same h = 10: at β = 0.05 the loss is 0.474,"
+    },
+    {
+     "zh": "0.15 时 0.201，0.5 时 0.007",
+     "say": "零点一五时是零点二零一，零点五时是零点零零七。",
+     "en": "0.201 at 0.15, 0.007 at 0.5"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：β 是学习率。β 定最优解离参考多远，学习率只定步子大小",
+   "chunks": [
+    {
+     "zh": "常见误解：β 是学习率。β 定最优解离参考多远，",
+     "say": "常见误解：贝塔是学习率。其实贝塔决定最优解离参考多远，",
+     "en": "Myth: β is a learning rate. β sets how far the optimum is from the reference;"
+    },
+    {
+     "zh": "学习率只定步子大小",
+     "say": "学习率只决定步子大小。",
+     "en": "the learning rate only sets the step size"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：β 大更保守、β 小更激进，常用 0.1～0.5",
+   "chunks": [
+    {
+     "zh": "面试：β 大更保守、β 小更激进，常用 0.1～0.5",
+     "say": "面试要点：贝塔大更保守，贝塔小更激进，常用零点一到零点五。",
+     "en": "Interview: large β is conservative, small β aggressive; typically 0.1–0.5"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "SFT 模型做加法 66%；离线偏好对的 rejected 只把结果改错 1～2",
+   "chunks": [
+    {
+     "zh": "SFT 模型做加法 66%；",
+     "say": "SFT 模型做加法的正确率是百分之66；",
+     "en": "The SFT model gets 66% on addition;"
+    },
+    {
+     "zh": "离线偏好对的 rejected 只把结果改错 1～2",
+     "say": "离线偏好对的 rejected，只是把结果改错 1 到 2。",
+     "en": "in offline pairs, rejected just shifts the result by 1–2"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可模型真实的错多是抄错题：34 道错题里 18 道等号左边就错",
+   "chunks": [
+    {
+     "zh": "可模型真实的错多是抄错题：",
+     "say": "可模型真实的错，多是抄错题：",
+     "en": "But the model's real errors are mostly miscopied problems:"
+    },
+    {
+     "zh": "34 道错题里 18 道等号左边就错",
+     "say": "34 道错题里，有 18 道等号左边就错了。",
+     "en": "in 18 of 34 wrong answers, the left side of the equals sign is already wrong"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "离线 DPO 只从 66% 到 68%；拿模型自己的错当 rejected，到 84%",
+   "chunks": [
+    {
+     "zh": "离线 DPO 只从 66% 到 68%；",
+     "say": "离线 DPO 只从百分之66 提到百分之68；",
+     "en": "Offline DPO only goes from 66% to 68%;"
+    },
+    {
+     "zh": "拿模型自己的错当 rejected，到 84%",
+     "say": "拿模型自己的错当 rejected，能到百分之84。",
+     "en": "using the model's own errors as rejected reaches 84%"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "学习率一大就崩：离线 1e-5 降到 52%，on-policy 3e-6 33%、1e-5 仅 2%",
+   "chunks": [
+    {
+     "zh": "学习率一大就崩：离线 1e-5 降到 52%，",
+     "say": "学习率一大就崩：离线用十的负五次方，降到百分之52；",
+     "en": "A larger learning rate collapses it: offline at 1e-5 drops to 52%,"
+    },
+    {
+     "zh": "on-policy 3e-6 33%、1e-5 仅 2%",
+     "say": "on policy 用三乘十的负六次方只剩百分之33，十的负五次方仅剩百分之2。",
+     "en": "on-policy: 33% at 3e-6, just 2% at 1e-5"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "加 chosen 的 SFT 项，1e-5 仍有 79%；直接继续 SFT 有 88%",
+   "chunks": [
+    {
+     "zh": "加 chosen 的 SFT 项，1e-5 仍有 79%；",
+     "say": "加上 chosen 的 SFT 项，十的负五次方仍有百分之79；",
+     "en": "Adding an SFT term on chosen keeps 79% at 1e-5;"
+    },
+    {
+     "zh": "直接继续 SFT 有 88%",
+     "say": "直接继续 SFT，有百分之88。",
+     "en": "plain continued SFT reaches 88%"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "加法有标准答案，SFT 最直接；DPO 的主场是只有好坏判断的任务",
+   "chunks": [
+    {
+     "zh": "加法有标准答案，SFT 最直接；",
+     "say": "加法有标准答案，SFT 最直接；",
+     "en": "Addition has ground-truth answers, so SFT is most direct;"
+    },
+    {
+     "zh": "DPO 的主场是只有好坏判断的任务",
+     "say": "DPO 的主场，是只有好坏判断的任务。",
+     "en": "DPO shines on tasks with only better-or-worse judgments"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "学崩的模型：问 3+4 答 4+4=7，问 0+1 答 1+1=2",
+   "chunks": [
+    {
+     "zh": "学崩的模型：问 3+4 答 4+4=7，问 0+1 答 1+1=2",
+     "say": "学崩的模型：问 3 加 4，答 4 加 4 等于 7；问 0 加 1，答 1 加 1 等于 2。",
+     "en": "Collapsed model: asked 3+4, says 4+4=7; asked 0+1, says 1+1=2"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "原因：loss 只看差值，两个 log 概率一起掉，rejected 掉得多就行",
+   "chunks": [
+    {
+     "zh": "原因：loss 只看差值，两个 log 概率一起掉，",
+     "say": "原因是 loss 只看差值，两个 log 概率可以一起掉，",
+     "en": "Why: the loss only sees the gap, so both log-probs can fall,"
+    },
+    {
+     "zh": "rejected 掉得多就行",
+     "say": "只要 rejected 掉得更多就行。",
+     "en": "as long as rejected falls further"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两边差值都约 10、loss 都约 0.20，可右边 chosen 被压掉了",
+   "chunks": [
+    {
+     "zh": "两边差值都约 10、loss 都约 0.20，",
+     "say": "两边差值都约等于 10，loss 都约等于零点二，",
+     "en": "Both sides have a gap of about 10 and a loss of about 0.20,"
+    },
+    {
+     "zh": "可右边 chosen 被压掉了",
+     "say": "可右边的 chosen 被压掉了。",
+     "en": "but on the right, chosen has been crushed"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "要盯：chosen 的 log 概率、rejected 别无底线下压、定期评测、多存 checkpoint",
+   "chunks": [
+    {
+     "zh": "要盯：",
+     "say": "要盯住：",
+     "en": "Monitor:"
+    },
+    {
+     "zh": "chosen 的 log 概率、rejected",
+     "say": "chosen 的 log 概率，rejected",
+     "en": "chosen's log-prob, keep rejected"
+    },
+    {
+     "zh": "别无底线下压、定期评测、多存 checkpoint",
+     "say": "别无底线地下压，定期评测，多存 checkpoint。",
+     "en": "from dropping without bound, evaluate regularly, save many checkpoints"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "对策：学习率要小（官方 4e-8）、加 SFT 项、偏好对用模型自己的回答",
+   "chunks": [
+    {
+     "zh": "对策：",
+     "say": "对策：",
+     "en": "Fixes:"
+    },
+    {
+     "zh": "学习率要小（官方 4e-8）、加",
+     "say": "学习率要小，官方用四乘十的负八次方，加",
+     "en": "a small learning rate (official: 4e-8), add"
+    },
+    {
+     "zh": "SFT 项、偏好对用模型自己的回答",
+     "say": "SFT 项，偏好对用模型自己的回答。",
+     "en": "an SFT term, and build pairs from the model's own outputs"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：loss 降了输出就变好。大学习率 loss 降更快，正确率却崩了",
+   "chunks": [
+    {
+     "zh": "常见误解：loss 降了输出就变好。",
+     "say": "常见误解：loss 降了，输出就变好。",
+     "en": "Misconception: lower loss means better outputs."
+    },
+    {
+     "zh": "大学习率 loss 降更快，正确率却崩了",
+     "say": "大学习率下 loss 降得更快，正确率却崩了。",
+     "en": "A high learning rate drops the loss faster, yet accuracy collapses"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：DPO 省掉奖励模型和采样，但受数据分布限制，易把 chosen 压坏",
+   "chunks": [
+    {
+     "zh": "面试：DPO 省掉奖励模型和采样，但受数据分布限制，",
+     "say": "面试要点：DPO 省掉了奖励模型和采样，但受数据分布限制，",
+     "en": "Interview: DPO drops the RM and sampling but is limited by its data distribution,"
+    },
+    {
+     "zh": "易把 chosen 压坏",
+     "say": "容易把 chosen 压坏。",
+     "en": "and can easily crush chosen"
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "KL 约束目标的最优解：π* = 参考模型 × exp(r/β) / Z",
+   "chunks": [
+    {
+     "zh": "KL 约束目标的最优解：",
+     "say": "KL 约束目标的最优解：",
+     "en": "Optimum of the KL-constrained objective:"
+    },
+    {
+     "zh": "π* = 参考模型 × exp(r/β) / Z",
+     "say": "派星等于参考模型乘以 exp r 除以贝塔，再除以 Z。",
+     "en": "π* = π_ref × exp(r/β) / Z"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "反解出 r = β log(π*/参考) + β log Z，Z(x) 只和 prompt 有关",
+   "chunks": [
+    {
+     "zh": "反解出 r = β log(π*/参考) + β log Z，",
+     "say": "反解出 r 等于贝塔 log 派星比参考，加贝塔 log Z，",
+     "en": "Inverting: r = β log(π*/π_ref) + β log Z,"
+    },
+    {
+     "zh": "Z(x) 只和 prompt 有关",
+     "say": "Z x 只和 prompt 有关。",
+     "en": "where Z(x) depends only on the prompt"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "Bradley–Terry 只看奖励差，两个 β log Z(x) 相减抵消",
+   "chunks": [
+    {
+     "zh": "Bradley–Terry 只看奖励差，",
+     "say": "Bradley Terry 只看奖励差，",
+     "en": "Bradley–Terry only sees reward gaps,"
+    },
+    {
+     "zh": "两个 β log Z(x) 相减抵消",
+     "say": "两个贝塔 log Z x 相减抵消。",
+     "en": "so the two β log Z(x) terms cancel"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "梯度权重 σ(−margin)：排错的样本推得重，排对的推得轻",
+   "chunks": [
+    {
+     "zh": "梯度权重 σ(−margin)：排错的样本推得重，",
+     "say": "梯度权重西格玛负 margin：排错的样本推得重，",
+     "en": "Gradient weight σ(−margin): misranked pairs get pushed hard,"
+    },
+    {
+     "zh": "排对的推得轻",
+     "say": "排对的推得轻。",
+     "en": "correctly ranked ones lightly"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "β 是 KL 系数，不是学习率：β 大更贴近参考模型",
+   "chunks": [
+    {
+     "zh": "β 是 KL 系数，不是学习率：β 大更贴近参考模型",
+     "say": "贝塔是 KL 系数，不是学习率：贝塔越大越贴近参考模型。",
+     "en": "β is the KL coefficient, not a learning rate: larger β stays closer to the reference"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "偏好对尽量 on-policy，学习率要小，效果看生成不看 loss",
+   "chunks": [
+    {
+     "zh": "偏好对尽量 on-policy，学习率要小，",
+     "say": "偏好对尽量 on policy，学习率要小，",
+     "en": "Keep preference pairs on-policy, use a small learning rate,"
+    },
+    {
+     "zh": "效果看生成不看 loss",
+     "say": "效果看生成，不看 loss。",
+     "en": "and judge by generations, not loss"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,1296 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "MTP：一次多预测几个 token｜从 next-token 到 V3 的顺序模块：形状、对齐、loss、推理",
+   "chunks": [
+    {
+     "zh": "MTP：一次多预测几个 token",
+     "say": "MTP：一次多预测几个 token，",
+     "en": "MTP: predicting several tokens at once"
+    },
+    {
+     "zh": "从 next-token 到 V3 的顺序模块：",
+     "say": "从 next token 到 V3 的顺序模块：",
+     "en": "From next-token prediction to V3's sequential modules:"
+    },
+    {
+     "zh": "形状、对齐、loss、推理",
+     "say": "形状、对齐、loss 和推理。",
+     "en": "shapes, alignment, loss, inference"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "位置 i 只预测下一个 tᵢ₊₁：8 个 token，7 个目标。",
+   "chunks": [
+    {
+     "zh": "位置 i 只预测下一个 tᵢ₊₁：8 个 token，",
+     "say": "位置 i 只预测下一个 token，t i 加 1：8 个 token，",
+     "en": "Position i predicts only the next token tᵢ₊₁: 8 tokens,"
+    },
+    {
+     "zh": "7 个目标。",
+     "say": "7 个目标。",
+     "en": "7 targets."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "很多目标靠局部搭配就能猜对，比如「苹」后面是「果」。",
+   "chunks": [
+    {
+     "zh": "很多目标靠局部搭配就能猜对，",
+     "say": "很多目标靠局部搭配就能猜对，",
+     "en": "Many targets can be guessed from local collocations alone,"
+    },
+    {
+     "zh": "比如「苹」后面是「果」。",
+     "say": "比如「苹」后面是「果」。",
+     "en": "e.g. \"guo\" always follows \"ping\" (ping-guo = apple)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可 loss 从不问位置 3：两步之后是什么？",
+   "chunks": [
+    {
+     "zh": "可 loss 从不问位置 3：两步之后是什么？",
+     "say": "可 loss 从不问位置 3：两步之后是什么？",
+     "en": "But the loss never asks position 3: what comes two steps ahead?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MTP 让每个位置再多猜一步 tᵢ₊₂：多出 6 个目标。",
+   "chunks": [
+    {
+     "zh": "MTP 让每个位置再多猜一步 tᵢ₊₂：多出 6 个目标。",
+     "say": "MTP 让每个位置再多猜一步，t i 加 2：多出 6 个目标。",
+     "en": "MTP makes every position also guess tᵢ₊₂: 6 extra targets."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "D = 1 共 13 个，D = 2 共 18 个；每多一个深度，序列短一格。",
+   "chunks": [
+    {
+     "zh": "D = 1 共 13 个，D = 2 共 18 个；每多一个深度，",
+     "say": "D 等于 1 时共 13 个，D 等于 2 时共 18 个；每多一个深度，",
+     "en": "D = 1 gives 13 in total, D = 2 gives 18; each extra depth"
+    },
+    {
+     "zh": "序列短一格。",
+     "say": "序列就短一格。",
+     "en": "shortens the sequence by one."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "V3 的说法：信号更密，可能让表示提前规划；是动机，不是定理。",
+   "chunks": [
+    {
+     "zh": "V3 的说法：信号更密，可能让表示提前规划；是动机，",
+     "say": "V3 的说法：信号更密，可能让表示提前规划；这是动机，",
+     "en": "V3's argument: denser signal, may let representations plan ahead; a motivation,"
+    },
+    {
+     "zh": "不是定理。",
+     "say": "不是定理。",
+     "en": "not a theorem."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试一句话：MTP 首先是训练目标，推理加速是附带用法。",
+   "chunks": [
+    {
+     "zh": "面试一句话：MTP 首先是训练目标，",
+     "say": "面试一句话：MTP 首先是训练目标，",
+     "en": "Interview one-liner: MTP is first of all a training objective;"
+    },
+    {
+     "zh": "推理加速是附带用法。",
+     "say": "推理加速是附带用法。",
+     "en": "inference speedup is a side use."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Gloeckle 等人：共享主干算出 zₜ，上面并排挂 n 个独立的头。",
+   "chunks": [
+    {
+     "zh": "Gloeckle 等人：共享主干算出 zₜ，",
+     "say": "Gloeckle 等人的做法：共享主干算出 z t，",
+     "en": "Gloeckle et al.: a shared trunk computes zₜ,"
+    },
+    {
+     "zh": "上面并排挂 n 个独立的头。",
+     "say": "上面并排挂 n 个独立的头。",
+     "en": "with n independent heads side by side on top."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "头 i 预测 tₜ₊ᵢ；各头只看 zₜ，互不依赖，能并行。",
+   "chunks": [
+    {
+     "zh": "头 i 预测 tₜ₊ᵢ；各头只看 zₜ，互不依赖，",
+     "say": "头 i 预测 t t 加 i；各头只看 z t，互不依赖，",
+     "en": "Head i predicts tₜ₊ᵢ; each head sees only zₜ, independent of the others,"
+    },
+    {
+     "zh": "能并行。",
+     "say": "所以能并行。",
+     "en": "so they can run in parallel."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "问题在头 2：它不知道 tₜ₊₁ 是什么。",
+   "chunks": [
+    {
+     "zh": "问题在头 2：它不知道 tₜ₊₁ 是什么。",
+     "say": "问题出在头 2：它不知道 t t 加 1 是什么。",
+     "en": "The problem is head 2: it doesn't know what tₜ₊₁ is."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "比如「我爱吃」后：60%「苹」、40%「梨」，各自的下一个是确定的。",
+   "chunks": [
+    {
+     "zh": "比如「我爱吃」后：60%「苹」、40%「梨」，",
+     "say": "比如「我爱吃」后面：百分之60是「苹」，百分之40是「梨」，",
+     "en": "E.g. after \"I love eating\": 60% \"ping\" (apple), 40% \"li\" (pear),"
+    },
+    {
+     "zh": "各自的下一个是确定的。",
+     "say": "各自的下一个是确定的。",
+     "en": "and the token after each is fixed."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "头 2 只能学成平均：果 0.6、句号 0.4，交叉熵至少 0.67。",
+   "chunks": [
+    {
+     "zh": "头 2 只能学成平均：果 0.6、句号 0.4，",
+     "say": "头 2 只能学成平均：果零点六、句号零点四，",
+     "en": "Head 2 can only learn the average: \"guo\" 0.6, period 0.4,"
+    },
+    {
+     "zh": "交叉熵至少 0.67。",
+     "say": "交叉熵至少零点六七。",
+     "en": "so cross-entropy is at least 0.67."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "论文：n = 4 推理快到 3 倍，13B 代码题更好；但小模型上更差。",
+   "chunks": [
+    {
+     "zh": "论文：n = 4 推理快到 3 倍，13B 代码题更好；",
+     "say": "论文里：n 等于 4 时推理快到 3 倍，13B 模型代码题更好；",
+     "en": "Paper: n = 4 gives up to 3× faster inference, better coding at 13B;"
+    },
+    {
+     "zh": "但小模型上更差。",
+     "say": "但小模型上更差。",
+     "en": "but worse on small models."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：并行头看不到中间 token，只能学平均。",
+   "chunks": [
+    {
+     "zh": "面试：并行头看不到中间 token，只能学平均。",
+     "say": "面试：并行头看不到中间 token，只能学平均。",
+     "en": "Interview: parallel heads can't see intermediate tokens, so they learn an average."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "V3 换成顺序模块。第 k 个模块吃两样：hᵏ⁻¹ᵢ 和 Emb(tᵢ₊ₖ)。",
+   "chunks": [
+    {
+     "zh": "V3 换成顺序模块。第 k 个模块吃两样：",
+     "say": "V3 换成顺序模块。第 k 个模块吃两样：",
+     "en": "V3 switches to sequential modules. Module k takes two inputs:"
+    },
+    {
+     "zh": "hᵏ⁻¹ᵢ 和 Emb(tᵢ₊ₖ)。",
+     "say": "h 上标 k 减 1、下标 i，以及 t i 加 k 的 Emb。",
+     "en": "hᵏ⁻¹ᵢ and Emb(tᵢ₊ₖ)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "tᵢ₊ₖ 是真实的未来 token；Emb 表和主模型共享。",
+   "chunks": [
+    {
+     "zh": "tᵢ₊ₖ 是真实的未来 token；Emb 表和主模型共享。",
+     "say": "t i 加 k 是真实的未来 token；Emb 表和主模型共享。",
+     "en": "tᵢ₊ₖ is the real future token; the Emb table is shared with the main model."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两路各过 RMSNorm：深层残差流和查表向量的尺度差很多。",
+   "chunks": [
+    {
+     "zh": "两路各过 RMSNorm：",
+     "say": "两路各过一次 RMSNorm：",
+     "en": "Each path goes through its own RMSNorm:"
+    },
+    {
+     "zh": "深层残差流和查表向量的尺度差很多。",
+     "say": "深层残差流和查表向量的尺度差很多。",
+     "en": "the deep residual stream and looked-up embeddings differ greatly in scale."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "拼成 2d，再乘 Mₖ 投回 d；直接相加只是 Mₖ = [I, I] 的特例。",
+   "chunks": [
+    {
+     "zh": "拼成 2d，再乘 Mₖ 投回 d；",
+     "say": "拼成 2d，再乘 M k 投回 d；",
+     "en": "Concatenate to 2d, then multiply by Mₖ to project back to d;"
+    },
+    {
+     "zh": "直接相加只是 Mₖ = [I, I] 的特例。",
+     "say": "直接相加只是 M k 等于两个单位阵并排时的特例。",
+     "en": "plain addition is just the special case Mₖ = [I, I]."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再过一个 Transformer 块，和主模型的层同结构：MLA 加 MoE。",
+   "chunks": [
+    {
+     "zh": "再过一个 Transformer 块，和主模型的层同结构：",
+     "say": "再过一个 Transformer 块，和主模型的层同结构：",
+     "en": "Then one Transformer block, same structure as the main model's layers:"
+    },
+    {
+     "zh": "MLA 加 MoE。",
+     "say": "MLA 加 MoE。",
+     "en": "MLA plus MoE."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "hᵏ 一路交给下一深度，一路过 norm 和共享输出头，预测 tᵢ₊ₖ₊₁。",
+   "chunks": [
+    {
+     "zh": "hᵏ 一路交给下一深度，一路过 norm 和共享输出头，",
+     "say": "h k 一路交给下一个深度，一路过 norm 和共享输出头，",
+     "en": "hᵏ goes on to the next depth, and through a norm and the shared output head"
+    },
+    {
+     "zh": "预测 tᵢ₊ₖ₊₁。",
+     "say": "预测 t i 加 k 加 1。",
+     "en": "to predict tᵢ₊ₖ₊₁."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代价：每个深度多一份 logits，每条序列约 5.29 亿个数。",
+   "chunks": [
+    {
+     "zh": "代价：每个深度多一份 logits，",
+     "say": "代价是：每个深度多一份 logits，",
+     "en": "Cost: one extra set of logits per depth,"
+    },
+    {
+     "zh": "每条序列约 5.29 亿个数。",
+     "say": "每条序列约五点二九亿个数。",
+     "en": "about 529 million numbers per sequence."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "绿色与主模型共享；橙色是每个深度自有的参数。",
+   "chunks": [
+    {
+     "zh": "绿色与主模型共享；橙色是每个深度自有的参数。",
+     "say": "绿色与主模型共享；橙色是每个深度自有的参数。",
+     "en": "Green is shared with the main model; orange is each depth's own parameters."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：两路 RMSNorm、拼接、Mₖ 投影、一个块、共享输出头。",
+   "chunks": [
+    {
+     "zh": "面试：",
+     "say": "面试：",
+     "en": "Interview:"
+    },
+    {
+     "zh": "两路 RMSNorm、拼接、M",
+     "say": "两路 RMSNorm、拼接、M k",
+     "en": "two RMSNorms, concat, Mₖ"
+    },
+    {
+     "zh": "ₖ 投影、一个块、共享输出头。",
+     "say": "投影、一个块、共享输出头。",
+     "en": "projection, one block, shared output head."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "对齐表：t₁…t₆，T = 5。主模型 5 个位置都有标签 tᵢ₊₁。",
+   "chunks": [
+    {
+     "zh": "对齐表：t₁…t₆，T = 5。",
+     "say": "看对齐表：t 1 到 t 6，T 等于 5。",
+     "en": "Alignment table: t₁…t₆, T = 5."
+    },
+    {
+     "zh": "主模型 5 个位置都有标签 tᵢ₊₁。",
+     "say": "主模型 5 个位置都有标签 t i 加 1。",
+     "en": "All 5 main-model positions have label tᵢ₊₁."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "深度 1：加上 Emb(tᵢ₊₁)，标签错到 tᵢ₊₂；位置 5 的 t₇ 不存在，只剩 4 个。",
+   "chunks": [
+    {
+     "zh": "深度 1：加上 Emb(tᵢ₊₁)，标签错到 tᵢ₊₂；",
+     "say": "深度 1：加上 t i 加 1 的 Emb，标签错到 t i 加 2；",
+     "en": "Depth 1: add Emb(tᵢ₊₁), labels shift to tᵢ₊₂;"
+    },
+    {
+     "zh": "位置 5 的 t₇ 不存在，只剩 4 个。",
+     "say": "位置 5 的 t 7 不存在，只剩 4 个。",
+     "en": "t₇ for position 5 doesn't exist, so only 4 remain."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "深度 2 再错一位，剩 3 个：深度 k 有 T − k 个位置。",
+   "chunks": [
+    {
+     "zh": "深度 2 再错一位，剩 3 个：",
+     "say": "深度 2 再错一位，剩 3 个：",
+     "en": "Depth 2 shifts once more, leaving 3:"
+    },
+    {
+     "zh": "深度 k 有 T − k 个位置。",
+     "say": "深度 k 有 T 减 k 个位置。",
+     "en": "depth k has T − k positions."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "深度 1 第 1 列：h⁰₁ 读过「我」，加 Emb(爱)，预测「吃」。",
+   "chunks": [
+    {
+     "zh": "深度 1 第 1 列：h⁰₁ 读过「我」，加 Emb(爱)，",
+     "say": "深度 1 第 1 列：h 0 1 读过「我」，加上「爱」的 Emb，",
+     "en": "Depth 1, column 1: h⁰₁ has read \"I\", adds Emb(\"love\"),"
+    },
+    {
+     "zh": "预测「吃」。",
+     "say": "预测「吃」。",
+     "en": "and predicts \"eating\"."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "见过 t₁、t₂，和主模型在位置 2 一样多：这就是完整因果链。",
+   "chunks": [
+    {
+     "zh": "见过 t₁、t₂，和主模型在位置 2 一样多：",
+     "say": "它见过 t 1、t 2，和主模型在位置 2 一样多：",
+     "en": "It has seen t₁ and t₂, as much as the main model at position 2:"
+    },
+    {
+     "zh": "这就是完整因果链。",
+     "say": "这就是完整因果链。",
+     "en": "that's the full causal chain."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代码就是三个切片；T = 10 时，深度 1 长 9，深度 2 长 8。",
+   "chunks": [
+    {
+     "zh": "代码就是三个切片；T = 10 时，深度 1 长 9，",
+     "say": "代码就是三个切片；T 等于 10 时，深度 1 长 9，",
+     "en": "The code is just three slices; with T = 10, depth 1 has length 9,"
+    },
+    {
+     "zh": "深度 2 长 8。",
+     "say": "深度 2 长 8。",
+     "en": "depth 2 has length 8."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "因果性检查：把 t₇ 换掉，看每个位置的输出变了多少。",
+   "chunks": [
+    {
+     "zh": "因果性检查：把 t₇ 换掉，",
+     "say": "因果性检查：把 t 7 换掉，",
+     "en": "Causality check: replace t₇"
+    },
+    {
+     "zh": "看每个位置的输出变了多少。",
+     "say": "看每个位置的输出变了多少。",
+     "en": "and see how much each position's output changes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "主模型从位置 7 变，深度 1 早一格，深度 2 再早一格，其余精确为 0。",
+   "chunks": [
+    {
+     "zh": "主模型从位置 7 变，深度 1 早一格，",
+     "say": "主模型从位置 7 开始变，深度 1 早一格，",
+     "en": "The main model changes from position 7, depth 1 one step earlier,"
+    },
+    {
+     "zh": "深度 2 再早一格，其余精确为 0。",
+     "say": "深度 2 再早一格，其余精确为 0。",
+     "en": "depth 2 one step earlier still; everything else is exactly 0."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：深度 k 有 T − k 个位置，输入 tᵢ₊ₖ，预测 tᵢ₊ₖ₊₁。",
+   "chunks": [
+    {
+     "zh": "面试：深度 k 有 T − k 个位置，输入 tᵢ₊ₖ，",
+     "say": "面试：深度 k 有 T 减 k 个位置，输入 t i 加 k，",
+     "en": "Interview: depth k has T − k positions, takes tᵢ₊ₖ as input,"
+    },
+    {
+     "zh": "预测 tᵢ₊ₖ₊₁。",
+     "say": "预测 t i 加 k 加 1。",
+     "en": "and predicts tᵢ₊ₖ₊₁."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代入 d = 4 的真实数字：两路均方根 1.31 和 0.64，RMSNorm 后都是 1。",
+   "chunks": [
+    {
+     "zh": "代入 d = 4 的真实数字：两路均方根 1.31 和 0.64，",
+     "say": "代入 d 等于 4 的真实数字：两路均方根是一点三一和零点六四，",
+     "en": "Plug in real numbers with d = 4: the two RMS values are 1.31 and 0.64,"
+    },
+    {
+     "zh": "RMSNorm 后都是 1。",
+     "say": "RMSNorm 之后都是 1。",
+     "en": "both 1 after RMSNorm."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "上下拼成 8 维，乘 4×8 的 M₁ 回到 4 维得到 h′¹₁，再过 TRM₁ 得到 h¹₁。",
+   "chunks": [
+    {
+     "zh": "上下拼成 8 维，",
+     "say": "上下拼成 8 维，",
+     "en": "Stack them into 8 dims,"
+    },
+    {
+     "zh": "乘 4×8 的 M₁ 回到 4 维得到 h′¹₁，",
+     "say": "乘 4 乘 8 的 M 1 回到 4 维，得到 h 撇 1 1，",
+     "en": "multiply by the 4×8 M₁ back to 4 dims to get h′¹₁,"
+    },
+    {
+     "zh": "再过 TRM₁ 得到 h¹₁。",
+     "say": "再过 TRM 1 得到 h 1 1。",
+     "en": "then TRM₁ gives h¹₁."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "过共享输出头：位置 1 对 t₃ 的分布，答案「吃」只有 0.175。",
+   "chunks": [
+    {
+     "zh": "过共享输出头：位置 1 对 t₃ 的分布，",
+     "say": "过共享输出头：位置 1 对 t 3 的分布，",
+     "en": "Through the shared output head: position 1's distribution over t₃;"
+    },
+    {
+     "zh": "答案「吃」只有 0.175。",
+     "say": "答案「吃」只有零点一七五。",
+     "en": "the answer \"eating\" gets only 0.175."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一格交叉熵 1.74；权重随机，训练就是把它推高。",
+   "chunks": [
+    {
+     "zh": "这一格交叉熵 1.74；权重随机，训练就是把它推高。",
+     "say": "这一格交叉熵一点七四；权重是随机的，训练就是把它推高。",
+     "en": "Cross-entropy here is 1.74; weights are random, and training pushes that up."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "主模型 5 格，和 13.275，除以 5：L_main = 2.655。",
+   "chunks": [
+    {
+     "zh": "主模型 5 格，和 13.275，除以 5：",
+     "say": "主模型 5 格，加起来十三点二七五，除以 5：",
+     "en": "Main model: 5 cells summing to 13.275, divided by 5:"
+    },
+    {
+     "zh": "L_main = 2.655。",
+     "say": "L main 等于二点六五五。",
+     "en": "L_main = 2.655."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "深度 1 只有 4 格，和 8.584，也除以 T = 5，不是 4：L¹ = 1.717。",
+   "chunks": [
+    {
+     "zh": "深度 1 只有 4 格，和 8.584，也除以 T = 5，",
+     "say": "深度 1 只有 4 格，加起来八点五八四，也除以 T 等于 5，",
+     "en": "Depth 1 has only 4 cells summing to 8.584, also divided by T = 5,"
+    },
+    {
+     "zh": "不是 4：L¹ = 1.717。",
+     "say": "不是除以 4：L 1 等于一点七一七。",
+     "en": "not 4: L¹ = 1.717."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "总 loss：2.655 + 0.3 × 1.717 = 3.170。",
+   "chunks": [
+    {
+     "zh": "总 loss：2.655 + 0.3 × 1.717 = 3.170。",
+     "say": "总 loss 等于二点六五五，加零点三乘以一点七一七，等于三点一七零。",
+     "en": "Total loss: 2.655 + 0.3 × 1.717 = 3.170."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "随机初始化时，L¹、L² 竟比瞎猜的 ln 32 还低？",
+   "chunks": [
+    {
+     "zh": "随机初始化时，L¹、L² 竟比瞎猜的 ln 32 还低？",
+     "say": "随机初始化时，L 1、L 2 竟然比瞎猜的 ln 32 还低？",
+     "en": "At random init, L¹ and L² are lower than random guessing, ln 32?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "因为 9 格、8 格都除以 10；还原成每格平均，就在 ln 32 附近。",
+   "chunks": [
+    {
+     "zh": "因为 9 格、8 格都除以 10；还原成每格平均，",
+     "say": "因为 9 格、8 格都除以 10；还原成每格平均，",
+     "en": "Because 9 and 8 cells are both divided by 10; as a per-cell average,"
+    },
+    {
+     "zh": "就在 ln 32 附近。",
+     "say": "就在 ln 32 附近。",
+     "en": "they sit right around ln 32."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "和逐位置朴素实现比，误差只有 1e-7 量级：切片对齐是对的。",
+   "chunks": [
+    {
+     "zh": "和逐位置朴素实现比，误差只有 1e-7 量级：",
+     "say": "和逐位置的朴素实现比，误差只有十的负七次方量级：",
+     "en": "Versus a naive per-position implementation, the error is only ~1e-7:"
+    },
+    {
+     "zh": "切片对齐是对的。",
+     "say": "切片对齐是对的。",
+     "en": "the slice alignment is correct."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "V3：D = 1，λ 前 10T token 取 0.3，后 4.8T 取 0.1。",
+   "chunks": [
+    {
+     "zh": "V3：D = 1，λ 前 10T token 取 0.3，",
+     "say": "V3 里：D 等于 1，兰姆达在前 10 万亿个 token 取零点三，",
+     "en": "V3: D = 1, λ = 0.3 for the first 10T tokens,"
+    },
+    {
+     "zh": "后 4.8T 取 0.1。",
+     "say": "后四点八万亿个取零点一。",
+     "en": "and 0.1 for the remaining 4.8T."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：Lₖ 除以 T 而不是 T − k，再乘 λ/D 加到主 loss 上。",
+   "chunks": [
+    {
+     "zh": "面试：Lₖ 除以 T 而不是 T − k，",
+     "say": "面试：L k 除以 T，而不是 T 减 k，",
+     "en": "Interview: Lₖ is divided by T, not T − k,"
+    },
+    {
+     "zh": "再乘 λ/D 加到主 loss 上。",
+     "say": "再乘以 D 分之兰姆达，加到主 loss 上。",
+     "en": "then scaled by λ/D and added to the main loss."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具任务：随机片段，接「|」，再原样抄一遍，以「;」结束。",
+   "chunks": [
+    {
+     "zh": "玩具任务：随机片段，接「|」，再原样抄一遍，",
+     "say": "玩具任务：一段随机片段，接一个竖线，再原样抄一遍，",
+     "en": "Toy task: a random segment, then \"|\", then an exact copy of it,"
+    },
+    {
+     "zh": "以「;」结束。",
+     "say": "以分号结束。",
+     "en": "ending with \";\"."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "抄写部分由前文唯一确定：打勾的是确定位置。",
+   "chunks": [
+    {
+     "zh": "抄写部分由前文唯一确定：打勾的是确定位置。",
+     "say": "抄写部分由前文唯一确定：打勾的是确定位置。",
+     "en": "The copy is fully determined by the prefix: ticked cells are determined positions."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两组各跑 3 个种子，只比主头在确定位置的准确率。",
+   "chunks": [
+    {
+     "zh": "两组各跑 3 个种子，只比主头在确定位置的准确率。",
+     "say": "两组各跑 3 个种子，只比主头在确定位置的准确率。",
+     "en": "Each setup runs 3 seeds; we compare main-head accuracy on determined positions only."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "加 MTP 后主头 3 个种子都更差：0.879 → 0.831，L_main 也升了。",
+   "chunks": [
+    {
+     "zh": "加 MTP 后主头 3 个种子都更差：0.879 → 0.831，",
+     "say": "加上 MTP 后，主头 3 个种子都更差：从零点八七九降到零点八三一，",
+     "en": "With MTP, the main head is worse on all 3 seeds: 0.879 → 0.831,"
+    },
+    {
+     "zh": "L_main 也升了。",
+     "say": "L main 也升了。",
+     "en": "and L_main rises too."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可种子之间差 0.12～0.16，比两组之差还大。",
+   "chunks": [
+    {
+     "zh": "可种子之间差 0.12～0.16，比两组之差还大。",
+     "say": "可种子之间相差零点一二到零点一六，比两组之差还大。",
+     "en": "But seeds differ by 0.12–0.16, more than the gap between the two setups."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "诚实的结论：这个规模没看到好处，不能说 MTP 有害。",
+   "chunks": [
+    {
+     "zh": "诚实的结论：这个规模没看到好处，不能说 MTP 有害。",
+     "say": "诚实的结论：这个规模没看到好处，不能说 MTP 有害。",
+     "en": "Honest conclusion: no benefit at this scale, but we can't say MTP hurts."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可能的原因：抄写已被 next-token 直接监督；小主干还要分容量给两个头。",
+   "chunks": [
+    {
+     "zh": "可能的原因：抄写已被 next-token 直接监督；",
+     "say": "可能的原因：抄写已经被 next token 直接监督；",
+     "en": "Possible reasons: copying is already directly supervised by next-token loss;"
+    },
+    {
+     "zh": "小主干还要分容量给两个头。",
+     "say": "小主干还要分容量给两个头。",
+     "en": "and a small trunk must split its capacity between two heads."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "而且规模差太远；Gloeckle 也发现小模型上不如 baseline，大了才反超。",
+   "chunks": [
+    {
+     "zh": "而且规模差太远；",
+     "say": "而且规模差太远；",
+     "en": "Also, the scale gap is huge;"
+    },
+    {
+     "zh": "Gloeckle 也发现小模型上不如 baseline，",
+     "say": "Gloeckle 也发现小模型上不如 baseline，",
+     "en": "Gloeckle also found it trails the baseline on small models"
+    },
+    {
+     "zh": "大了才反超。",
+     "say": "大了才反超。",
+     "en": "and only pulls ahead at larger scale."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MTP 头自己预测 t+2 却有 0.94～0.98：是个好草稿。",
+   "chunks": [
+    {
+     "zh": "MTP 头自己预测 t+2 却有 0.94～0.98：是个好草稿。",
+     "say": "MTP 头自己预测 t 加 2，却有零点九四到零点九八：是个好草稿。",
+     "en": "Yet the MTP head itself predicts t+2 at 0.94–0.98: a good draft."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：MTP 一定让主模型变强。V3 上 MMLU 就降了。",
+   "chunks": [
+    {
+     "zh": "常见误解：MTP 一定让主模型变强。",
+     "say": "常见误解：MTP 一定让主模型变强。",
+     "en": "Common misconception: MTP always makes the main model stronger."
+    },
+    {
+     "zh": "V3 上 MMLU 就降了。",
+     "say": "V3 上 MMLU 就降了。",
+     "en": "On V3, MMLU actually dropped."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "方案一：直接丢掉 MTP 模块，推理成本和普通模型一样。",
+   "chunks": [
+    {
+     "zh": "方案一：直接丢掉 MTP 模块，",
+     "say": "方案一：直接丢掉 MTP 模块，",
+     "en": "Option 1: simply drop the MTP modules,"
+    },
+    {
+     "zh": "推理成本和普通模型一样。",
+     "say": "推理成本和普通模型一样。",
+     "en": "so inference costs the same as a regular model."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "只加载主模型权重，生成逐 token 不变；V3 消融就是这么比的。",
+   "chunks": [
+    {
+     "zh": "只加载主模型权重，生成逐 token 不变；",
+     "say": "只加载主模型权重，生成逐 token 不变；",
+     "en": "Load only the main-model weights; generation is identical token by token;"
+    },
+    {
+     "zh": "V3 消融就是这么比的。",
+     "say": "V3 消融就是这么比的。",
+     "en": "that's how V3's ablation compares them."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "方案二，自投机解码：主模型对「我爱吃」给出「苹」。",
+   "chunks": [
+    {
+     "zh": "方案二，自投机解码：主模型对「我爱吃」给出「苹」。",
+     "say": "方案二，自投机解码：主模型对「我爱吃」给出「苹」。",
+     "en": "Option 2, self-speculative decoding: after \"I love eating\", the model gives \"ping\"."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MTP 拿 h⁰₃ 和 Emb(苹) 过一个块，草拟下一个：「果」。",
+   "chunks": [
+    {
+     "zh": "MTP 拿 h⁰₃ 和 Emb(苹) 过一个块，草拟下一个：",
+     "say": "MTP 拿 h 0 3 和「苹」的 Emb 过一个块，草拟下一个：",
+     "en": "MTP passes h⁰₃ and Emb(\"ping\") through one block and drafts the next:"
+    },
+    {
+     "zh": "「果」。",
+     "say": "「果」。",
+     "en": "\"guo\"."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "下一次前向把「我爱吃苹」加草稿「果」一起喂进去。",
+   "chunks": [
+    {
+     "zh": "下一次前向把「我爱吃苹」加草稿「果」一起喂进去。",
+     "say": "下一次前向把「我爱吃苹」加上草稿「果」一起喂进去。",
+     "en": "The next forward pass feeds \"I love eating ping\" plus the draft \"guo\"."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "「苹」位置要的正是「果」：接受，「果」位置再白送「。」，出 2 个。",
+   "chunks": [
+    {
+     "zh": "「苹」位置要的正是「果」：接受，",
+     "say": "「苹」位置要的正是「果」：接受，",
+     "en": "The \"ping\" position wants exactly \"guo\": accept,"
+    },
+    {
+     "zh": "「果」位置再白送「。」，出 2 个。",
+     "say": "「果」位置再白送一个句号，出 2 个。",
+     "en": "and the \"guo\" position yields a free period: 2 tokens out."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "若草稿是「。」：主模型要「果」，拒绝，只出 1 个。",
+   "chunks": [
+    {
+     "zh": "若草稿是「。」：主模型要「果」，拒绝，只出 1 个。",
+     "say": "要是草稿是句号：主模型要的是「果」，拒绝，只出 1 个。",
+     "en": "If the draft were a period: the model wants \"guo\", so reject, only 1 out."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "留下的都是主模型的 argmax：贪心输出逐 token 不变。",
+   "chunks": [
+    {
+     "zh": "留下的都是主模型的 argmax：",
+     "say": "留下的都是主模型的 argmax：",
+     "en": "Everything kept is the main model's argmax:"
+    },
+    {
+     "zh": "贪心输出逐 token 不变。",
+     "say": "贪心输出逐 token 不变。",
+     "en": "greedy output is unchanged token by token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "概率 p 出 2 个，1 − p 出 1 个：平均 E = 1 + p。",
+   "chunks": [
+    {
+     "zh": "概率 p 出 2 个，1 − p 出 1 个：",
+     "say": "概率 p 出 2 个，1 减 p 出 1 个：",
+     "en": "With probability p you get 2, with 1 − p you get 1:"
+    },
+    {
+     "zh": "平均 E = 1 + p。",
+     "say": "平均 E 等于 1 加 p。",
+     "en": "on average E = 1 + p."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具模型 p 约 0.5，前向次数从 1040 降到约 700。",
+   "chunks": [
+    {
+     "zh": "玩具模型 p 约 0.5，前向次数从 1040 降到约 700。",
+     "say": "玩具模型 p 约零点五，前向次数从 1040 降到约 700。",
+     "en": "In the toy model p ≈ 0.5; forward passes drop from 1040 to about 700."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "略低于 1 + p：第一次前向只出 1 个；草稿头不训练，p 只有 0.021。",
+   "chunks": [
+    {
+     "zh": "略低于 1 + p：第一次前向只出 1 个；草稿头不训练，",
+     "say": "略低于 1 加 p：第一次前向只出 1 个；草稿头不训练的话，",
+     "en": "Slightly below 1 + p: the first pass yields only 1; with an untrained draft head"
+    },
+    {
+     "zh": "p 只有 0.021。",
+     "say": "p 只有零点零二一。",
+     "en": "p is only 0.021."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "p 低于 MTP 头准确率：接受要对上主模型的 argmax，不是正确答案。",
+   "chunks": [
+    {
+     "zh": "p 低于 MTP 头准确率：接受要对上主模型的 argmax，",
+     "say": "p 低于 MTP 头准确率：接受要对上主模型的 argmax，",
+     "en": "p is below the MTP head's accuracy: acceptance must match the main model's argmax,"
+    },
+    {
+     "zh": "不是正确答案。",
+     "say": "而不是正确答案。",
+     "en": "not the correct answer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "V3 实测接受率 85%～90%，按 1 + p 算，上限 1.85～1.9。",
+   "chunks": [
+    {
+     "zh": "V3 实测接受率 85%～90%，按 1 + p 算，",
+     "say": "V3 实测接受率百分之85到90，按 1 加 p 算，",
+     "en": "V3's measured acceptance rate is 85%–90%; by 1 + p,"
+    },
+    {
+     "zh": "上限 1.85～1.9。",
+     "say": "上限是一点八五到一点九。",
+     "en": "the upper bound is 1.85–1.9."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "实测 TPS 提升 1.8 倍：草拟、验证和调度都要花时间。",
+   "chunks": [
+    {
+     "zh": "实测 TPS 提升 1.8 倍：",
+     "say": "实测 TPS 提升一点八倍：",
+     "en": "Measured TPS improves 1.8×:"
+    },
+    {
+     "zh": "草拟、验证和调度都要花时间。",
+     "say": "草拟、验证和调度都要花时间。",
+     "en": "drafting, verification and scheduling all take time."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：MTP 默认一次出好几个 token。其实默认丢掉。",
+   "chunks": [
+    {
+     "zh": "常见误解：MTP 默认一次出好几个 token。",
+     "say": "常见误解：MTP 默认一次出好几个 token。",
+     "en": "Misconception: MTP emits several tokens at once by default."
+    },
+    {
+     "zh": "其实默认丢掉。",
+     "say": "其实默认是丢掉的。",
+     "en": "Actually it's dropped by default."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：每次前向平均 1 + p 个，贪心不变；采样要换接受规则。",
+   "chunks": [
+    {
+     "zh": "面试：每次前向平均 1 + p 个，贪心不变；",
+     "say": "面试：每次前向平均出 1 加 p 个，贪心输出不变；",
+     "en": "Interview: 1 + p tokens per forward pass on average, greedy output unchanged;"
+    },
+    {
+     "zh": "采样要换接受规则。",
+     "say": "采样要换接受规则。",
+     "en": "sampling needs a different acceptance rule."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "V3 的一个 MTP 模块：MoE 的 257 个专家占了绝大部分。",
+   "chunks": [
+    {
+     "zh": "V3 的一个 MTP 模块：",
+     "say": "V3 的一个 MTP 模块：",
+     "en": "One MTP module in V3:"
+    },
+    {
+     "zh": "MoE 的 257 个专家占了绝大部分。",
+     "say": "MoE 的 257 个专家占了绝大部分。",
+     "en": "the MoE's 257 experts account for the vast majority."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "独有约 11.61B，和官方的 11.5B 只差约 1%。",
+   "chunks": [
+    {
+     "zh": "独有约 11.61B，和官方的 11.5B 只差约 1%。",
+     "say": "独有参数约十一点六一 B，和官方的十一点五 B 只差约百分之1。",
+     "en": "About 11.61B unique params, only ~1% off the official 11.5B."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Emb 和输出头与主模型共享；发布的 685B = 671B + 14B。",
+   "chunks": [
+    {
+     "zh": "Emb 和输出头与主模型共享；",
+     "say": "Emb 和输出头与主模型共享；",
+     "en": "Emb and the output head are shared with the main model;"
+    },
+    {
+     "zh": "发布的 685B = 671B + 14B。",
+     "say": "发布的 685B 等于 671B 加 14B。",
+     "en": "the released 685B = 671B + 14B."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "但每 token 只激活约 0.69B，KV cache 只多 1.6%。",
+   "chunks": [
+    {
+     "zh": "但每 token 只激活约 0.69B，KV cache 只多 1.6%。",
+     "say": "但每个 token 只激活约零点六九 B，KV cache 只多百分之一点六。",
+     "en": "But only ~0.69B activated per token, and the KV cache grows just 1.6%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最后一个常见误解：并行头和 V3 模块差不多。其实 V3 是顺序的，吃真实 token。",
+   "chunks": [
+    {
+     "zh": "最后一个常见误解：并行头和 V3 模块差不多。",
+     "say": "最后一个常见误解：并行头和 V3 模块差不多。",
+     "en": "Last misconception: parallel heads are about the same as V3's modules."
+    },
+    {
+     "zh": "其实 V3 是顺序的，吃真实 token。",
+     "say": "其实 V3 是顺序的，吃真实 token。",
+     "en": "In fact V3's are sequential and consume real tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试问一：MTP 和投机解码什么关系？MTP 是训练目标，模块顺便当草稿头。",
+   "chunks": [
+    {
+     "zh": "面试问一：MTP 和投机解码什么关系？",
+     "say": "面试问一：MTP 和投机解码什么关系？",
+     "en": "Interview Q1: how does MTP relate to speculative decoding?"
+    },
+    {
+     "zh": "MTP 是训练目标，模块顺便当草稿头。",
+     "say": "MTP 是训练目标，模块顺便当草稿头。",
+     "en": "MTP is a training objective; its module doubles as a draft head."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "问二：顺序模块好在哪？每个深度条件完整；代价是要顺序算。",
+   "chunks": [
+    {
+     "zh": "问二：顺序模块好在哪？每个深度条件完整；",
+     "say": "问二：顺序模块好在哪？每个深度条件完整；",
+     "en": "Q2: why sequential modules? Each depth is fully conditioned;"
+    },
+    {
+     "zh": "代价是要顺序算。",
+     "say": "代价是要顺序算。",
+     "en": "the cost is computing them in sequence."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "问三：为什么共享 Emb 和输出头？各 0.93B 不必重复存，输出空间也一致。",
+   "chunks": [
+    {
+     "zh": "问三：为什么共享 Emb 和输出头？",
+     "say": "问三：为什么共享 Emb 和输出头？",
+     "en": "Q3: why share Emb and the output head?"
+    },
+    {
+     "zh": "各 0.93B 不必重复存，输出空间也一致。",
+     "say": "各零点九三 B 不必重复存，输出空间也一致。",
+     "en": "No need to store 0.93B each twice, and the output space stays consistent."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "问四：接受率 85% 为何不到 1.85×？1 + p 只是上限，还要扣各种开销。",
+   "chunks": [
+    {
+     "zh": "问四：接受率 85% 为何不到 1.85×？",
+     "say": "问四：接受率百分之85，为什么不到一点八五倍？",
+     "en": "Q4: why does 85% acceptance give less than 1.85×?"
+    },
+    {
+     "zh": "1 + p 只是上限，还要扣各种开销。",
+     "say": "1 加 p 只是上限，还要扣掉各种开销。",
+     "en": "1 + p is only an upper bound, minus various overheads."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "next-token 每个位置 1 个目标；MTP 再多预测 tᵢ₊₂…",
+   "chunks": [
+    {
+     "zh": "next-token 每个位置 1 个目标；",
+     "say": "next token 每个位置 1 个目标；",
+     "en": "Next-token: 1 target per position;"
+    },
+    {
+     "zh": "MTP 再多预测 tᵢ₊₂…",
+     "say": "MTP 再多预测 t i 加 2 等等。",
+     "en": "MTP also predicts tᵢ₊₂…"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "并行头不知道中间 token；V3 顺序模块吃真实 tᵢ₊ₖ",
+   "chunks": [
+    {
+     "zh": "并行头不知道中间 token；",
+     "say": "并行头不知道中间 token；",
+     "en": "Parallel heads don't know the intermediate token;"
+    },
+    {
+     "zh": "V3 顺序模块吃真实 tᵢ₊ₖ",
+     "say": "V3 顺序模块吃真实的 t i 加 k。",
+     "en": "V3's sequential modules take the real tᵢ₊ₖ"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "两路 RMSNorm → 拼接 → Mₖ → TRMₖ，共享 Emb 与输出头",
+   "chunks": [
+    {
+     "zh": "两路 RMSNorm → 拼接 → Mₖ → TRMₖ，",
+     "say": "两路 RMSNorm，然后拼接，再过 M k 和 TRM k，",
+     "en": "Two RMSNorms → concat → Mₖ → TRMₖ,"
+    },
+    {
+     "zh": "共享 Emb 与输出头",
+     "say": "共享 Emb 和输出头。",
+     "en": "with shared Emb and output head"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "深度 k 只有 T − k 个位置；Lₖ 除以 T，再乘 λ/D",
+   "chunks": [
+    {
+     "zh": "深度 k 只有 T − k 个位置；Lₖ 除以 T，再乘 λ/D",
+     "say": "深度 k 只有 T 减 k 个位置；L k 除以 T，再乘以 D 分之兰姆达。",
+     "en": "Depth k has only T − k positions; Lₖ is divided by T, then scaled by λ/D"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "小模型上不一定有用：多跑种子，看规模",
+   "chunks": [
+    {
+     "zh": "小模型上不一定有用：多跑种子，看规模",
+     "say": "小模型上不一定有用：要多跑种子，看规模。",
+     "en": "Not always helpful on small models: run more seeds, mind the scale"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "推理：丢掉，或当草稿头，E = 1 + p，V3 实测 1.8×",
+   "chunks": [
+    {
+     "zh": "推理：丢掉，或当草稿头，E = 1 + p，V3 实测 1.8×",
+     "say": "推理时：要么丢掉，要么当草稿头，E 等于 1 加 p，V3 实测一点八倍。",
+     "en": "Inference: drop it, or use it as a draft head; E = 1 + p; V3 measured 1.8×"
+    }
+   ]
+  }
+ ]
+}

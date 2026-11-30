@@ -1,0 +1,1086 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "VLM：一张图怎么变成一句话｜预处理 · Patch Embedding · ViT · 连接器 · 拼接 · 训练 · 切图",
+   "chunks": [
+    {
+     "zh": "VLM：一张图怎么变成一句话｜预处理",
+     "say": "V L M：一张图怎么变成一句话。预处理，",
+     "en": "VLM: how one image becomes a sentence | Preprocessing"
+    },
+    {
+     "zh": "Patch Embedding · ViT · 连接器 · 拼接",
+     "say": "Patch Embedding，ViT，连接器，拼接，",
+     "en": "Patch Embedding · ViT · Connector · Concatenation"
+    },
+    {
+     "zh": "训练 · 切图",
+     "say": "训练，以及切图。",
+     "en": "Training · Image tiling"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "起点：一张 5712×4284 的照片，每个像素 3 个 0~255 的整数。",
+   "chunks": [
+    {
+     "zh": "起点：一张 5712×4284 的照片，",
+     "say": "起点是一张 5712 乘 4284 的照片，",
+     "en": "Start: a 5712×4284 photo,"
+    },
+    {
+     "zh": "每个像素 3 个 0~255 的整数。",
+     "say": "每个像素是 3 个 0 到 255 的整数。",
+     "en": "each pixel is 3 integers from 0 to 255."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "比如左上角这个像素是 (51, 18, 1)。",
+   "chunks": [
+    {
+     "zh": "比如左上角这个像素是 (51, 18, 1)。",
+     "say": "比如左上角这个像素，是 51、18、1。",
+     "en": "For example, the top-left pixel is (51, 18, 1)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第一步：直接拉伸到 512×512，不保长宽比，图被压扁。",
+   "chunks": [
+    {
+     "zh": "第一步：直接拉伸到 512×512，不保长宽比，",
+     "say": "第一步：直接拉伸到 512 乘 512，不保持长宽比，",
+     "en": "Step 1: stretch directly to 512×512, ignoring aspect ratio,"
+    },
+    {
+     "zh": "图被压扁。",
+     "say": "所以图被压扁了。",
+     "en": "so the image gets squashed."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二步 rescale：除以 255，0~255 变成 0~1。",
+   "chunks": [
+    {
+     "zh": "第二步 rescale：除以 255，0~255 变成 0~1。",
+     "say": "第二步 rescale：除以 255，0 到 255 变成 0 到 1。",
+     "en": "Step 2, rescale: divide by 255, mapping 0–255 to 0–1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第三步 normalize：(x − 0.5)/0.5，51 变成 −0.600。",
+   "chunks": [
+    {
+     "zh": "第三步 normalize：(x − 0.5)/0.5，",
+     "say": "第三步 normalize：x 减零点五，再除以零点五，",
+     "en": "Step 3, normalize: (x − 0.5)/0.5,"
+    },
+    {
+     "zh": "51 变成 −0.600。",
+     "say": "51 就变成了负零点六。",
+     "en": "so 51 becomes −0.600."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "得到 3 张 512×512 的数字矩阵，共 786,432 个数。",
+   "chunks": [
+    {
+     "zh": "得到 3 张 512×512 的数字矩阵，共 786,432 个数。",
+     "say": "得到 3 张 512 乘 512 的数字矩阵，一共 786432 个数。",
+     "en": "We get three 512×512 matrices, 786,432 numbers in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试先把预处理说全。",
+   "chunks": [
+    {
+     "zh": "面试先把预处理说全。",
+     "say": "面试时，先把预处理说全。",
+     "en": "In an interview, first describe preprocessing completely."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "按 16×16 切块：每边 32 块，共 1024 个 patch。",
+   "chunks": [
+    {
+     "zh": "按 16×16 切块：每边 32 块，共 1024 个 patch。",
+     "say": "按 16 乘 16 切块：每边 32 块，一共 1024 个 patch。",
+     "en": "Split into 16×16 patches: 32 per side, 1024 patches in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "蛋上这块在第 16 行第 16 列，按行展平排第 528 个。",
+   "chunks": [
+    {
+     "zh": "蛋上这块在第 16 行第 16 列，",
+     "say": "蛋上这块在第 16 行、第 16 列，",
+     "en": "The patch on the egg is at row 16, column 16;"
+    },
+    {
+     "zh": "按行展平排第 528 个。",
+     "say": "按行展平，排在第 528 个。",
+     "en": "flattened row by row, it is patch number 528."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每块 16×16×3 = 768 个数，拉平成一个 768 维向量。",
+   "chunks": [
+    {
+     "zh": "每块 16×16×3 = 768 个数，",
+     "say": "每块是 16 乘 16 乘 3，等于 768 个数，",
+     "en": "Each patch has 16×16×3 = 768 numbers,"
+    },
+    {
+     "zh": "拉平成一个 768 维向量。",
+     "say": "拉平成一个 768 维的向量。",
+     "en": "flattened into a 768-dim vector."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Patch Embedding 是卷积：768 个核，每个和 patch 一样大。",
+   "chunks": [
+    {
+     "zh": "Patch Embedding 是卷积：768 个核，",
+     "say": "Patch Embedding 其实是卷积：有 768 个核，",
+     "en": "Patch Embedding is a convolution: 768 kernels,"
+    },
+    {
+     "zh": "每个和 patch 一样大。",
+     "say": "每个核和 patch 一样大。",
+     "en": "each the same size as a patch."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "核和 patch 逐项相乘再相加：亮度模板得 1.65。",
+   "chunks": [
+    {
+     "zh": "核和 patch 逐项相乘再相加：亮度模板得 1.65。",
+     "say": "核和 patch 逐项相乘再相加：亮度模板得到一点六五。",
+     "en": "Multiply kernel and patch elementwise, then sum: the brightness template gives 1.65."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "竖边模板得 −0.10。768 个核，就给出 768 个数。",
+   "chunks": [
+    {
+     "zh": "竖边模板得 −0.10。768 个核，就给出 768 个数。",
+     "say": "竖边模板得到负零点一。768 个核，就给出 768 个数。",
+     "en": "The vertical-edge template gives −0.10. 768 kernels yield 768 numbers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "块不重叠，卷积就是拉平后乘同一个矩阵：一个 59 万参数的线性层。",
+   "chunks": [
+    {
+     "zh": "块不重叠，卷积就是拉平后乘同一个矩阵：",
+     "say": "块和块不重叠，所以卷积就是拉平后乘同一个矩阵：",
+     "en": "Patches don't overlap, so the conv is just flatten-then-multiply by one matrix:"
+    },
+    {
+     "zh": "一个 59 万参数的线性层。",
+     "say": "也就是一个 59 万参数的线性层。",
+     "en": "a linear layer with 590K parameters."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "但注意力不管顺序：patch 打乱，输出也只是跟着打乱。",
+   "chunks": [
+    {
+     "zh": "但注意力不管顺序：patch 打乱，",
+     "say": "但注意力不管顺序：把 patch 打乱，",
+     "en": "But attention ignores order: shuffle the patches,"
+    },
+    {
+     "zh": "输出也只是跟着打乱。",
+     "say": "输出也只是跟着打乱。",
+     "en": "and the output is just shuffled the same way."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以每个位置配一个可学习的 768 维向量，蛋那块加第 528 行。",
+   "chunks": [
+    {
+     "zh": "所以每个位置配一个可学习的 768 维向量，",
+     "say": "所以每个位置配一个可学习的 768 维向量，",
+     "en": "So each position gets a learnable 768-dim vector;"
+    },
+    {
+     "zh": "蛋那块加第 528 行。",
+     "say": "蛋那块加的是第 528 行。",
+     "en": "the egg patch adds row 528."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "学到的编码呈十字形：同行同列最像，模型自己学会了二维。",
+   "chunks": [
+    {
+     "zh": "学到的编码呈十字形：同行同列最像，",
+     "say": "学到的编码呈十字形：同行同列的最像，",
+     "en": "The learned embeddings form a cross: same row or column are most similar;"
+    },
+    {
+     "zh": "模型自己学会了二维。",
+     "say": "模型自己学会了二维结构。",
+     "en": "the model learned 2D structure on its own."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答 Patch Embedding。",
+   "chunks": [
+    {
+     "zh": "面试这样答 Patch Embedding。",
+     "say": "面试时，这样回答 Patch Embedding。",
+     "en": "Here's how to answer Patch Embedding in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每层：自注意力 + MLP，各配 LayerNorm 和残差，叠 12 层。",
+   "chunks": [
+    {
+     "zh": "每层：自注意力 + MLP，各配 LayerNorm 和残差，",
+     "say": "每一层是自注意力加 MLP，各配 LayerNorm 和残差，",
+     "en": "Each layer: self-attention + MLP, each with LayerNorm and a residual,"
+    },
+    {
+     "zh": "叠 12 层。",
+     "say": "一共叠 12 层。",
+     "en": "stacked 12 layers deep."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每层约 709 万参数，12 层加嵌入共 8640 万。",
+   "chunks": [
+    {
+     "zh": "每层约 709 万参数，12 层加嵌入共 8640 万。",
+     "say": "每层大约 709 万参数，12 层加上嵌入，一共 8640 万。",
+     "en": "About 7.09M params per layer; 12 layers plus embeddings total 86.4M."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "注意力是双向的：每块都看全图 1024 块，没有因果掩码。",
+   "chunks": [
+    {
+     "zh": "注意力是双向的：每块都看全图 1024 块，",
+     "say": "注意力是双向的：每一块都看全图 1024 块，",
+     "en": "Attention is bidirectional: every patch sees all 1024 patches,"
+    },
+    {
+     "zh": "没有因果掩码。",
+     "say": "没有因果掩码。",
+     "en": "with no causal mask."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每头每层 1024×1024 个分数，12 层 12 头共约 1.51 亿。",
+   "chunks": [
+    {
+     "zh": "每头每层 1024×1024 个分数，",
+     "say": "每个头每一层，有 1024 乘 1024 个分数，",
+     "en": "Each head in each layer has 1024×1024 scores;"
+    },
+    {
+     "zh": "12 层 12 头共约 1.51 亿。",
+     "say": "12 层 12 个头，一共大约 1 点 51 亿。",
+     "en": "12 layers × 12 heads total about 151M."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "用 PCA 给每层特征染色：进 ViT 前，颜色只跟像素走。",
+   "chunks": [
+    {
+     "zh": "用 PCA 给每层特征染色：进 ViT 前，",
+     "say": "用 PCA 给每层特征染色：进 ViT 之前，",
+     "en": "Color each layer's features with PCA: before entering the ViT,"
+    },
+    {
+     "zh": "颜色只跟像素走。",
+     "say": "颜色只跟着像素走。",
+     "en": "colors simply follow the pixels."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 3 层还像原图；到第 7 层，碗、蛋、桌面各成一色。",
+   "chunks": [
+    {
+     "zh": "第 3 层还像原图；到第 7 层，",
+     "say": "第 3 层还像原图；到了第 7 层，",
+     "en": "Layer 3 still looks like the photo; by layer 7,"
+    },
+    {
+     "zh": "碗、蛋、桌面各成一色。",
+     "say": "碗、蛋、桌面各成一种颜色。",
+     "en": "the bowl, egg, and table each get their own color."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "末层又变花：SigLIP 为全局图文匹配训练，偏全局语义。",
+   "chunks": [
+    {
+     "zh": "末层又变花：SigLIP 为全局图文匹配训练，",
+     "say": "末层又变花了：SigLIP 是为全局图文匹配训练的，",
+     "en": "The last layer turns noisy again: SigLIP is trained for global image-text matching,"
+    },
+    {
+     "zh": "偏全局语义。",
+     "say": "所以偏向全局语义。",
+     "en": "so it leans toward global semantics."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "SigLIP 没有 [CLS]：1024 个 patch 输出全部交给连接器。",
+   "chunks": [
+    {
+     "zh": "SigLIP 没有 [CLS]：",
+     "say": "SigLIP 没有 C L S token：",
+     "en": "SigLIP has no [CLS] token:"
+    },
+    {
+     "zh": "1024 个 patch 输出全部交给连接器。",
+     "say": "1024 个 patch 的输出全部交给连接器。",
+     "en": "all 1024 patch outputs go to the connector."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "CLIP 多一个 [CLS]，共 577 个；LLaVA 扔掉它，只用 576 个 patch。",
+   "chunks": [
+    {
+     "zh": "CLIP 多一个 [CLS]，共 577 个；LLaVA 扔掉它，",
+     "say": "CLIP 多一个 C L S，一共 577 个；LLaVA 把它扔掉，",
+     "en": "CLIP adds a [CLS], 577 in total; LLaVA drops it"
+    },
+    {
+     "zh": "只用 576 个 patch。",
+     "say": "只用 576 个 patch。",
+     "en": "and uses only the 576 patches."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答视觉编码器。",
+   "chunks": [
+    {
+     "zh": "面试这样答视觉编码器。",
+     "say": "面试时，这样回答视觉编码器。",
+     "en": "Here's how to answer the vision encoder in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ViT 输出 768 维，LLM 词向量 576 维：对不上。",
+   "chunks": [
+    {
+     "zh": "ViT 输出 768 维，LLM 词向量 576 维：对不上。",
+     "say": "ViT 输出 768 维，LLM 的词向量是 576 维：对不上。",
+     "en": "The ViT outputs 768 dims, but LLM embeddings are 576 dims: a mismatch."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "空间也不同：和最近的词向量，余弦平均只有 0.168。",
+   "chunks": [
+    {
+     "zh": "空间也不同：和最近的词向量，余弦平均只有 0.168。",
+     "say": "空间也不一样：和最近的词向量比，余弦平均只有零点一六八。",
+     "en": "Different spaces too: mean cosine to the nearest word embedding is only 0.168."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "1024 个直接进 LLM：序列 1039，注意力分数多约 173 倍。",
+   "chunks": [
+    {
+     "zh": "1024 个直接进 LLM：序列 1039，",
+     "say": "如果 1024 个直接进 LLM：序列长 1039，",
+     "en": "Feeding all 1024 into the LLM: sequence length 1039,"
+    },
+    {
+     "zh": "注意力分数多约 173 倍。",
+     "say": "注意力分数多大约 173 倍。",
+     "en": "about 173× more attention scores."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Pixel Shuffle：每 4×4 个相邻 patch 拼成一个，1024 变 64。",
+   "chunks": [
+    {
+     "zh": "Pixel Shuffle：每 4×4 个相邻 patch 拼成一个，",
+     "say": "Pixel Shuffle：每 4 乘 4 个相邻的 patch 拼成一个，",
+     "en": "Pixel Shuffle: every 4×4 neighboring patches merge into one,"
+    },
+    {
+     "zh": "1024 变 64。",
+     "say": "1024 变成 64。",
+     "en": "turning 1024 into 64."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "token 0 由 patch 0~3、32~35、64~67、96~99 拼成。",
+   "chunks": [
+    {
+     "zh": "token 0 由 patch 0~3、",
+     "say": "token 0 由 patch 0 到 3、",
+     "en": "Token 0 is built from patches 0–3,"
+    },
+    {
+     "zh": "32~35、64~67、96~99 拼成。",
+     "say": "32 到 35、64 到 67、96 到 99 拼成。",
+     "en": "32–35, 64–67, and 96–99."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "蛋那块 patch 528，落在 token 36 的第 0~767 维。",
+   "chunks": [
+    {
+     "zh": "蛋那块 patch 528，落在 token 36 的第 0~767 维。",
+     "say": "蛋那块 patch 528，落在 token 36 的第 0 到 767 维。",
+     "en": "The egg patch 528 lands in dims 0–767 of token 36."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这只是 reshape：16 × 768 = 12288 维，token 少 16 倍，数一个不丢。",
+   "chunks": [
+    {
+     "zh": "这只是 reshape：16 × 768 = 12288 维，",
+     "say": "这只是 reshape：16 乘 768 等于 12288 维，",
+     "en": "It's just a reshape: 16 × 768 = 12288 dims,"
+    },
+    {
+     "zh": "token 少 16 倍，数一个不丢。",
+     "say": "token 少了 16 倍，数一个不丢。",
+     "en": "16× fewer tokens, not a single number lost."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再学一个线性层 12288 → 576：708 万参数，投进词向量空间。",
+   "chunks": [
+    {
+     "zh": "再学一个线性层 12288 → 576：708 万参数，",
+     "say": "再学一个从 12288 到 576 的线性层：708 万参数，",
+     "en": "Then learn a 12288 → 576 linear layer: 7.08M params,"
+    },
+    {
+     "zh": "投进词向量空间。",
+     "say": "投进词向量空间。",
+     "en": "projecting into the word embedding space."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MLP 类：LLaVA 用两层 MLP，576 个 token 一个不减。",
+   "chunks": [
+    {
+     "zh": "MLP 类：LLaVA 用两层 MLP，",
+     "say": "MLP 类：LLaVA 用两层 MLP，",
+     "en": "MLP type: LLaVA uses a two-layer MLP,"
+    },
+    {
+     "zh": "576 个 token 一个不减。",
+     "say": "576 个 token 一个不减。",
+     "en": "keeping all 576 tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Q-Former、Resampler：用固定 32 或 64 个 query 去读图。",
+   "chunks": [
+    {
+     "zh": "Q-Former、Resampler：",
+     "say": "Q Former、Resampler 这一类：",
+     "en": "Q-Former and Resampler:"
+    },
+    {
+     "zh": "用固定 32 或 64 个 query 去读图。",
+     "say": "用固定的 32 或 64 个 query 去读图。",
+     "en": "use a fixed 32 or 64 queries to read the image."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "合并类：SmolVLM 合 16 个，Qwen2-VL 合 4 个，再投影。",
+   "chunks": [
+    {
+     "zh": "合并类：SmolVLM 合 16 个，Qwen2-VL 合 4 个，",
+     "say": "合并类：SmolVLM 合并 16 个，Qwen2 VL 合并 4 个，",
+     "en": "Merging type: SmolVLM merges 16, Qwen2-VL merges 4,"
+    },
+    {
+     "zh": "再投影。",
+     "say": "然后再投影。",
+     "en": "then projects."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：连接器只是改个形状。",
+   "chunks": [
+    {
+     "zh": "常见误解：连接器只是改个形状。",
+     "say": "常见误解：连接器只是改个形状。",
+     "en": "Common misconception: the connector just reshapes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答连接器。",
+   "chunks": [
+    {
+     "zh": "面试这样答连接器。",
+     "say": "面试时，这样回答连接器。",
+     "en": "Here's how to answer the connector in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "提示词里有 64 个 <image> 占位符，加 15 个其他 token，共 79 个。",
+   "chunks": [
+    {
+     "zh": "提示词里有 64 个 <image> 占位符，",
+     "say": "提示词里有 64 个 image 占位符，",
+     "en": "The prompt has 64 <image> placeholders,"
+    },
+    {
+     "zh": "加 15 个其他 token，共 79 个。",
+     "say": "加上 15 个其他 token，一共 79 个。",
+     "en": "plus 15 other tokens, 79 in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先查词表得到 [79, 576]，再把 64 个占位位置换成图片 token。",
+   "chunks": [
+    {
+     "zh": "先查词表得到 [79, 576]，",
+     "say": "先查词表，得到 79 乘 576 的矩阵，",
+     "en": "First look up the vocab to get a [79, 576] matrix,"
+    },
+    {
+     "zh": "再把 64 个占位位置换成图片 token。",
+     "say": "再把 64 个占位位置换成图片 token。",
+     "en": "then replace the 64 placeholder positions with image tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代码就一行：按布尔掩码覆盖，占位符的词向量用不上。",
+   "chunks": [
+    {
+     "zh": "代码就一行：按布尔掩码覆盖，占位符的词向量用不上。",
+     "say": "代码就一行：按布尔掩码覆盖，占位符的词向量根本用不上。",
+     "en": "One line of code: overwrite by a boolean mask; placeholder embeddings go unused."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "位置 id 照常 0 到 78 连续编号，图片和文字一视同仁。",
+   "chunks": [
+    {
+     "zh": "位置 id 照常 0 到 78 连续编号，",
+     "say": "位置 id 照常从 0 到 78 连续编号，",
+     "en": "Position ids run 0 to 78 as usual,"
+    },
+    {
+     "zh": "图片和文字一视同仁。",
+     "say": "图片和文字一视同仁。",
+     "en": "treating image and text tokens alike."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "mask 是 79 个 1；LLM 是因果的，图片 token 也只能往前看。",
+   "chunks": [
+    {
+     "zh": "mask 是 79 个 1；LLM 是因果的，",
+     "say": "mask 是 79 个 1；LLM 是因果的，",
+     "en": "The mask is 79 ones; the LLM is causal,"
+    },
+    {
+     "zh": "图片 token 也只能往前看。",
+     "say": "所以图片 token 也只能往前看。",
+     "en": "so image tokens can only attend to earlier positions."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen2-VL 改用三维位置 (t, h, w)，叫 M-RoPE。",
+   "chunks": [
+    {
+     "zh": "Qwen2-VL 改用三维位置 (t, h, w)，叫 M-RoPE。",
+     "say": "Qwen2 VL 改用三维位置 t、h、w，叫做 M RoPE。",
+     "en": "Qwen2-VL uses 3D positions (t, h, w), called M-RoPE."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "30 层读完；最后一个位置经 lm_head 出 49280 个分数。",
+   "chunks": [
+    {
+     "zh": "30 层读完；",
+     "say": "30 层读完之后；",
+     "en": "After all 30 layers,"
+    },
+    {
+     "zh": "最后一个位置经 lm_head 出 49280 个分数。",
+     "say": "最后一个位置经过 L M head，输出 49280 个分数。",
+     "en": "the last position goes through lm_head to produce 49280 logits."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最高的是 An，概率 0.58；其次 In 0.14、A 0.12。",
+   "chunks": [
+    {
+     "zh": "最高的是 An，概率 0.58；其次 In 0.14、A 0.12。",
+     "say": "最高的是 An，概率零点五八；其次是 In 零点一四、A 零点一二。",
+     "en": "Top is \"An\" at 0.58; next \"In\" 0.14 and \"A\" 0.12."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "贪心选出 An，接到末尾再算下一个词；图片的 KV 一直留在缓存里。",
+   "chunks": [
+    {
+     "zh": "贪心选出 An，接到末尾再算下一个词；",
+     "say": "贪心选出 An，接到末尾再算下一个词；",
+     "en": "Greedy picks \"An\", appends it, and computes the next token;"
+    },
+    {
+     "zh": "图片的 KV 一直留在缓存里。",
+     "say": "图片的 KV 一直留在缓存里。",
+     "en": "the image KV stays in the cache throughout."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：LLM 在看图片。",
+   "chunks": [
+    {
+     "zh": "常见误解：LLM 在看图片。",
+     "say": "常见误解：LLM 在看图片。",
+     "en": "Common misconception: the LLM is looking at the image."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答拼接。",
+   "chunks": [
+    {
+     "zh": "面试这样答拼接。",
+     "say": "面试时，这样回答拼接。",
+     "en": "Here's how to answer concatenation in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "三部件：ViT 8640 万、连接器 708 万、LLM 1.35 亿参数。",
+   "chunks": [
+    {
+     "zh": "三部件：",
+     "say": "三个部件：",
+     "en": "Three components:"
+    },
+    {
+     "zh": "ViT 8640 万、连接器 708 万、LLM 1.35 亿参数。",
+     "say": "ViT 8640 万、连接器 708 万、LLM 1 点 35 亿参数。",
+     "en": "ViT 86.4M, connector 7.08M, LLM 135M parameters."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "阶段一 预对齐：冻结 ViT 和 LLM，只训连接器，只占 3.1%。",
+   "chunks": [
+    {
+     "zh": "阶段一 预对齐：冻结 ViT 和 LLM，只训连接器，",
+     "say": "阶段一，预对齐：冻结 ViT 和 LLM，只训练连接器，",
+     "en": "Stage 1, pre-alignment: freeze the ViT and LLM, train only the connector,"
+    },
+    {
+     "zh": "只占 3.1%。",
+     "say": "只占百分之三点一。",
+     "en": "just 3.1% of params."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么？连接器起初是随机的，这时放开 LLM 会被噪声带坏。",
+   "chunks": [
+    {
+     "zh": "为什么？连接器起初是随机的，",
+     "say": "为什么？因为连接器起初是随机的，",
+     "en": "Why? The connector starts out random,"
+    },
+    {
+     "zh": "这时放开 LLM 会被噪声带坏。",
+     "say": "这时放开 LLM，会被噪声带坏。",
+     "en": "and unfreezing the LLM now would let the noise corrupt it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "阶段二 指令微调：放开 LLM 和连接器，可训约 62%，ViT 常冻结。",
+   "chunks": [
+    {
+     "zh": "阶段二 指令微调：放开 LLM 和连接器，可训约 62%，",
+     "say": "阶段二，指令微调：放开 LLM 和连接器，可训练的大约百分之六十二，",
+     "en": "Stage 2, instruction tuning: unfreeze LLM and connector, ~62% trainable,"
+    },
+    {
+     "zh": "ViT 常冻结。",
+     "say": "ViT 通常冻结。",
+     "en": "with the ViT usually frozen."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "loss 只算回答 token：提示的 79 个位置，标签都是 −100。",
+   "chunks": [
+    {
+     "zh": "loss 只算回答 token：提示的 79 个位置，",
+     "say": "loss 只算回答的 token：提示的 79 个位置，",
+     "en": "Loss covers only answer tokens: for the 79 prompt positions,"
+    },
+    {
+     "zh": "标签都是 −100。",
+     "say": "标签都是负 100。",
+     "en": "labels are all −100."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最后一个提示位置预测 An：loss = −ln 0.58 = 0.54。",
+   "chunks": [
+    {
+     "zh": "最后一个提示位置预测 An：",
+     "say": "最后一个提示位置预测 An：",
+     "en": "The last prompt position predicts \"An\":"
+    },
+    {
+     "zh": "loss = −ln 0.58 = 0.54。",
+     "say": "loss 等于负 ln 零点五八，等于零点五四。",
+     "en": "loss = −ln 0.58 = 0.54."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "图片 token 是连续向量，没有词表 id，本来就没法预测。",
+   "chunks": [
+    {
+     "zh": "图片 token 是连续向量，没有词表 id，",
+     "say": "图片 token 是连续向量，没有词表 id，",
+     "en": "Image tokens are continuous vectors with no vocab id,"
+    },
+    {
+     "zh": "本来就没法预测。",
+     "say": "本来就没法预测。",
+     "en": "so they can't be predicted anyway."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：VLM 也在生成图片 token。",
+   "chunks": [
+    {
+     "zh": "常见误解：VLM 也在生成图片 token。",
+     "say": "常见误解：VLM 也在生成图片 token。",
+     "en": "Common misconception: VLMs also generate image tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答训练流程。",
+   "chunks": [
+    {
+     "zh": "面试这样答训练流程。",
+     "say": "面试时，这样回答训练流程。",
+     "en": "Here's how to answer the training pipeline in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "固定 512 会丢细节。切图：先等比缩到长边 2048，即 2048×1536。",
+   "chunks": [
+    {
+     "zh": "固定 512 会丢细节。切图：先等比缩到长边 2048，",
+     "say": "固定 512 会丢细节。切图：先等比缩放到长边 2048，",
+     "en": "A fixed 512 loses detail. Tiling: first resize so the long side is 2048,"
+    },
+    {
+     "zh": "即 2048×1536。",
+     "say": "也就是 2048 乘 1536。",
+     "en": "i.e. 2048×1536."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "4 列 × 3 行，切成 12 块 512×512。",
+   "chunks": [
+    {
+     "zh": "4 列 × 3 行，切成 12 块 512×512。",
+     "say": "4 列乘 3 行，切成 12 块 512 乘 512。",
+     "en": "4 columns × 3 rows, cut into 12 tiles of 512×512."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再加一张全局缩略图：13 × 64 = 832 个视觉 token，序列 874。",
+   "chunks": [
+    {
+     "zh": "再加一张全局缩略图：",
+     "say": "再加一张全局缩略图：",
+     "en": "Add one global thumbnail:"
+    },
+    {
+     "zh": "13 × 64 = 832 个视觉 token，序列 874。",
+     "say": "13 乘 64 等于 832 个视觉 token，序列长 874。",
+     "en": "13 × 64 = 832 visual tokens, sequence length 874."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "序列从 79 涨到 874，约 11 倍；注意力分数随长度平方，涨约 122 倍。",
+   "chunks": [
+    {
+     "zh": "序列从 79 涨到 874，约 11 倍；",
+     "say": "序列从 79 涨到 874，大约 11 倍；",
+     "en": "The sequence grows from 79 to 874, about 11×;"
+    },
+    {
+     "zh": "注意力分数随长度平方，涨约 122 倍。",
+     "say": "注意力分数随长度平方增长，涨了大约 122 倍。",
+     "en": "attention scores scale with length squared, about 122× more."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ViT 要跑 13 遍；每个 token 缓存 11520 个数，KV cache 也涨 11 倍。",
+   "chunks": [
+    {
+     "zh": "ViT 要跑 13 遍；每个 token 缓存 11520 个数，",
+     "say": "ViT 要跑 13 遍；每个 token 缓存 11520 个数，",
+     "en": "The ViT runs 13 times; each token caches 11520 numbers,"
+    },
+    {
+     "zh": "KV cache 也涨 11 倍。",
+     "say": "KV cache 也涨了 11 倍。",
+     "en": "so the KV cache also grows 11×."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen2-VL 不切块：每 28×28 像素一个 token，分辨率直接换成 token 数。",
+   "chunks": [
+    {
+     "zh": "Qwen2-VL 不切块：每 28×28 像素一个 token，",
+     "say": "Qwen2 VL 不切块：每 28 乘 28 像素对应一个 token，",
+     "en": "Qwen2-VL doesn't tile: one token per 28×28 pixels,"
+    },
+    {
+     "zh": "分辨率直接换成 token 数。",
+     "say": "分辨率直接换算成 token 数。",
+     "en": "so resolution maps directly to token count."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：视觉 token 多多益善。",
+   "chunks": [
+    {
+     "zh": "常见误解：视觉 token 多多益善。",
+     "say": "常见误解：视觉 token 多多益善。",
+     "en": "Common misconception: more visual tokens is always better."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答高分辨率。",
+   "chunks": [
+    {
+     "zh": "面试这样答高分辨率。",
+     "say": "面试时，这样回答高分辨率。",
+     "en": "Here's how to answer high resolution in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "512×512 → 1024 个 16×16 patch，每块 768 个数",
+   "chunks": [
+    {
+     "zh": "512×512 → 1024 个 16×16 patch，每块 768 个数",
+     "say": "512 乘 512 变成 1024 个 16 乘 16 的 patch，每块 768 个数。",
+     "en": "512×512 → 1024 patches of 16×16, 768 numbers each"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "Patch Embedding 就是一个线性层，位置编码可学习",
+   "chunks": [
+    {
+     "zh": "Patch Embedding 就是一个线性层，位置编码可学习",
+     "say": "Patch Embedding 就是一个线性层，位置编码是可学习的。",
+     "en": "Patch Embedding is just a linear layer; position embeddings are learned"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "Pixel Shuffle 合 16 块，再学一个 12288 → 576 投影",
+   "chunks": [
+    {
+     "zh": "Pixel Shuffle 合 16 块，",
+     "say": "Pixel Shuffle 合并 16 块，",
+     "en": "Pixel Shuffle merges 16 patches,"
+    },
+    {
+     "zh": "再学一个 12288 → 576 投影",
+     "say": "再学一个从 12288 到 576 的投影。",
+     "en": "then learns a 12288 → 576 projection"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "64 个图片 token 覆盖占位符，按普通 token 读",
+   "chunks": [
+    {
+     "zh": "64 个图片 token 覆盖占位符，按普通 token 读",
+     "say": "64 个图片 token 覆盖占位符，按普通 token 来读。",
+     "en": "64 image tokens overwrite placeholders and are read like normal tokens"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "先只训连接器对齐，再放开 LLM；loss 只算回答",
+   "chunks": [
+    {
+     "zh": "先只训连接器对齐，再放开 LLM；loss 只算回答",
+     "say": "先只训练连接器做对齐，再放开 LLM；loss 只算回答。",
+     "en": "Train only the connector to align, then unfreeze the LLM; loss on answers only"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "切图 832 个视觉 token：序列 ×11，注意力 ×122",
+   "chunks": [
+    {
+     "zh": "切图 832 个视觉 token：序列 ×11，注意力 ×122",
+     "say": "切图得到 832 个视觉 token：序列涨 11 倍，注意力涨 122 倍。",
+     "en": "Tiling gives 832 visual tokens: sequence ×11, attention ×122"
+    }
+   ]
+  }
+ ]
+}

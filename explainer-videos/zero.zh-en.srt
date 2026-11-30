@@ -1,0 +1,675 @@
+1
+00:00:00,050 --> 00:00:05,169
+ZeRO 与 FSDP：把每张卡的一整份切成 1/N
+ZeRO and FSDP: cut each GPU's full copy down to 1/N
+
+2
+00:00:05,189 --> 00:00:09,096
+16 字节从哪来、三级切分各省
+Where the 16 bytes come from, how much each of the three stages
+
+3
+00:00:09,116 --> 00:00:13,165
+多少、通信为什么 2Ψ 和 3Ψ
+saves, and why communication is 2Ψ vs 3Ψ
+
+4
+00:00:14,017 --> 00:00:17,205
+混合精度：前向反向都用 16 位，
+Mixed precision: forward and backward both run in 16 bits,
+
+5
+00:00:17,225 --> 00:00:20,897
+参数 2 字节、梯度 2 字节。
+params take 2 bytes, gradients 2 bytes.
+
+6
+00:00:20,917 --> 00:00:23,833
+但更新不能在 bf16 里做：
+But the update can't be done in bf16:
+
+7
+00:00:23,853 --> 00:00:27,663
+1.0 附近相邻两个数差 0.0078。
+near 1.0, adjacent representable values differ by 0.0078.
+
+8
+00:00:27,683 --> 00:00:32,535
+一步更新常只有 0.0001，不到半个间隔，
+One update step is often just 0.0001, less than half a gap,
+
+9
+00:00:32,555 --> 00:00:34,962
+加上去还是 1.0。
+so adding it still gives 1.0.
+
+10
+00:00:35,817 --> 00:00:42,331
+连加 100 次 bf16 还是 1.0，fp32 到了 1.0100：
+After 100 additions, bf16 is still 1.0 while fp32 reaches 1.0100:
+
+11
+00:00:42,351 --> 00:00:46,315
+所以要 4 字节的 fp32 主权重。
+so we need 4-byte fp32 master weights.
+
+12
+00:00:47,350 --> 00:00:51,728
+Adam 的 m、v 也是 fp32，各 4 字节：
+Adam's m and v are also fp32, 4 bytes each:
+
+13
+00:00:51,748 --> 00:00:54,830
+优化器状态共 12 字节。
+optimizer states total 12 bytes.
+
+14
+00:00:54,850 --> 00:00:59,321
+每参数 16 字节；Ψ 记参数个数，
+16 bytes per parameter; let Ψ be the parameter count,
+
+15
+00:00:59,341 --> 00:01:02,430
+模型状态就是 16Ψ。
+then model states take 16Ψ.
+
+16
+00:01:02,450 --> 00:01:09,777
+7B：14 + 14 + 84 = 112 GB，80 GB 的卡放不下，
+7B: 14 + 14 + 84 = 112 GB, too big for an 80 GB GPU,
+
+17
+00:01:09,797 --> 00:01:12,472
+还没算激活。
+and that's before activations.
+
+18
+00:01:13,217 --> 00:01:14,500
+面试：
+Interview tip:
+
+19
+00:01:14,520 --> 00:01:22,095
+16Ψ 就是参数 2Ψ、梯度 2Ψ、优化器状态 12Ψ。
+16Ψ = 2Ψ params + 2Ψ grads + 12Ψ optimizer states.
+
+20
+00:01:23,050 --> 00:01:28,824
+DDP：8 张卡各存一整份 112 GB，超过 80 GB；
+DDP: each of 8 GPUs stores a full 112 GB copy, over 80 GB;
+
+21
+00:01:28,844 --> 00:01:32,709
+8 份一样的优化器状态全是冗余。
+8 identical copies of optimizer states are pure redundancy.
+
+22
+00:01:33,650 --> 00:01:35,899
+Adam 逐元素更新：
+Adam updates element-wise:
+
+23
+00:01:35,919 --> 00:01:40,263
+第 i 个参数只用第 i 个 g、m、v。
+parameter i only uses the i-th g, m and v.
+
+24
+00:01:40,283 --> 00:01:43,296
+切成 8 段，GPU i 只负责第 i 段，
+Split into 8 shards; GPU i only handles shard i,
+
+25
+00:01:43,316 --> 00:01:46,597
+其余 7 段的状态不必存。
+so it needn't store states for the other 7.
+
+26
+00:01:46,617 --> 00:01:53,397
+ZeRO-1：84 ÷ 8 = 10.5 GB，每卡降到 38.5 GB。
+ZeRO-1: 84 ÷ 8 = 10.5 GB, so each GPU drops to 38.5 GB.
+
+27
+00:01:53,417 --> 00:01:58,187
+梯度也只需自己那段的平均值：ZeRO-2，
+Gradients too: each GPU only needs its own shard's average: ZeRO-2,
+
+28
+00:01:58,207 --> 00:02:04,391
+14 ÷ 8 = 1.75，每卡 26.25 GB。
+14 ÷ 8 = 1.75, so 26.25 GB per GPU.
+
+29
+00:02:05,550 --> 00:02:12,291
+参数平时也只存 1/8，用到哪层再拼：ZeRO-3，
+Params also keep only 1/8, gathered layer by layer when needed: ZeRO-3,
+
+30
+00:02:12,311 --> 00:02:16,737
+每卡 14 GB，正好 1/8。
+14 GB per GPU, exactly 1/8.
+
+31
+00:02:18,383 --> 00:02:23,105
+加到 64 卡：ZeRO-3 降到 1.75 GB，
+At 64 GPUs: ZeRO-3 drops to 1.75 GB,
+
+32
+00:02:23,125 --> 00:02:26,597
+ZeRO-1 只降到 29.3 GB。
+while ZeRO-1 only drops to 29.3 GB.
+
+33
+00:02:26,617 --> 00:02:29,186
+误解：卡越多越省？
+Misconception: more GPUs always saves more?
+
+34
+00:02:29,206 --> 00:02:35,563
+ZeRO-1/2 没切的 16 位参数每卡仍是整份。
+In ZeRO-1/2 the unsharded 16-bit params are still a full copy per GPU.
+
+35
+00:02:35,583 --> 00:02:39,704
+面试：这三条每卡公式要能脱口而出。
+Interview tip: know these three per-GPU formulas by heart.
+
+36
+00:02:40,650 --> 00:02:45,736
+DDP 反向后 all-reduce：4 张卡各 4 个梯度，
+After backward, DDP runs all-reduce: 4 GPUs, 4 gradients each,
+
+37
+00:02:45,756 --> 00:02:48,497
+人人要拿到总和。
+and everyone needs the sum.
+
+38
+00:02:48,517 --> 00:02:50,369
+第一步 reduce-scatter：
+Step 1, reduce-scatter:
+
+39
+00:02:50,389 --> 00:02:53,662
+rank i 只把第 i 段加起来。
+rank i sums only shard i.
+
+40
+00:02:55,250 --> 00:02:59,333
+第二步 all-gather 把加好的段发给所有人：
+Step 2, all-gather sends the summed shards to everyone:
+
+41
+00:02:59,353 --> 00:03:02,448
+两步合起来就是 all-reduce。
+together the two steps are an all-reduce.
+
+42
+00:03:04,317 --> 00:03:10,913
+ring：卡连成环，每步每卡只传 1/N 段给邻居。
+Ring: GPUs form a ring; each step every GPU passes 1/N to its neighbor.
+
+43
+00:03:11,750 --> 00:03:17,122
+两半各走 N − 1 步：每卡共发 2(N−1)/N
+Each half takes N − 1 steps: each GPU sends 2(N−1)/N
+
+44
+00:03:17,142 --> 00:03:22,243
+Ψ ≈ 2Ψ，和卡数几乎无关。
+· Ψ ≈ 2Ψ in total, nearly independent of GPU count.
+
+45
+00:03:23,783 --> 00:03:31,347
+7B、8 卡、16 位梯度：每步每卡发 24.5 GB。
+7B, 8 GPUs, 16-bit grads: each GPU sends 24.5 GB per step.
+
+46
+00:03:31,583 --> 00:03:37,830
+ZeRO-1/2 在两半中间插一步：只更新自己那 1/N。
+ZeRO-1/2 insert a step between the halves: update only your own 1/N.
+
+47
+00:03:38,483 --> 00:03:45,363
+RS 一个 Ψ，AG 一个 Ψ：显存省了，通信没多。
+RS costs Ψ, AG costs Ψ: memory saved, no extra communication.
+
+48
+00:03:45,383 --> 00:03:50,358
+手写版实测：DDP、ZeRO-2 都是 2.00Ψ；
+Measured on our hand-written version: DDP and ZeRO-2 are both 2.00Ψ;
+
+49
+00:03:50,378 --> 00:03:55,490
+ZeRO-1 若用 all-reduce，3.00Ψ。
+ZeRO-1 with all-reduce costs 3.00Ψ.
+
+50
+00:03:55,950 --> 00:03:59,503
+面试：ZeRO-1/2 是拆开的 all-reduce，
+Interview tip: ZeRO-1/2 is just an all-reduce split in two,
+
+51
+00:03:59,523 --> 00:04:03,075
+两者只差梯度缓冲留不留。
+and they differ only in whether the gradient buffer is kept.
+
+52
+00:04:04,217 --> 00:04:10,597
+ZeRO-3：一层的 W 切成 4 片，GPU i 平时只存 Wi。
+ZeRO-3: a layer's W is split into 4 shards; GPU i normally keeps only Wi.
+
+53
+00:04:10,617 --> 00:04:16,530
+前向到这层，先 all-gather，每张卡拼出完整 W。
+When forward reaches this layer, all-gather first; each GPU rebuilds the full W.
+
+54
+00:04:16,550 --> 00:04:22,745
+用完整 W 算 y = x·Wᵀ，各卡算自己那批数据；
+Compute y = x·Wᵀ with the full W, each GPU on its own batch;
+
+55
+00:04:22,765 --> 00:04:26,145
+算完立刻释放别人的 3 片。
+then immediately free the other 3 shards.
+
+56
+00:04:26,883 --> 00:04:31,748
+反向算 dx = g·W 还要完整 W：
+Backward dx = g·W also needs the full W:
+
+57
+00:04:31,768 --> 00:04:34,297
+再 all-gather 一次。
+so all-gather once more.
+
+58
+00:04:34,317 --> 00:04:38,711
+算出整层梯度 dW，再 reduce-scatter：
+Compute the full layer gradient dW, then reduce-scatter:
+
+59
+00:04:38,731 --> 00:04:43,515
+GPU i 只留第 i 片，其余全扔。
+GPU i keeps only shard i and discards the rest.
+
+60
+00:04:45,050 --> 00:04:52,868
+画成时间线：① 前向 AG，② 反向 AG，③ 梯度 RS；
+As a timeline: ① forward AG, ② backward AG, ③ gradient RS;
+
+61
+00:04:52,888 --> 00:04:55,770
+平时只有 1/N。
+the rest of the time only 1/N stays resident.
+
+62
+00:04:58,517 --> 00:05:04,578
+三段各约 Ψ，共 3Ψ，是 DDP 的 1.5 倍：
+Each of the three costs about Ψ, 3Ψ total, 1.5× DDP:
+
+63
+00:05:04,598 --> 00:05:08,363
+7B 每卡 36.75 GB。
+36.75 GB per GPU for 7B.
+
+64
+00:05:08,383 --> 00:05:14,630
+为什么不留着完整 W？那就退回 ZeRO-2 的显存。
+Why not keep the full W? Then you're back to ZeRO-2's memory.
+
+65
+00:05:14,650 --> 00:05:20,753
+面试：前向 AG + 反向 AG + 梯度 RS；
+Interview tip: forward AG + backward AG + gradient RS;
+
+66
+00:05:20,773 --> 00:05:23,801
+step 后不用再 AG。
+no extra AG is needed after the optimizer step.
+
+67
+00:05:24,950 --> 00:05:32,863
+四种方案摆一起：每格是这项在每卡存整份还是 1/N。
+All four schemes side by side: each cell shows a full copy or 1/N per GPU.
+
+68
+00:05:32,883 --> 00:05:36,929
+ZeRO-2 反向中按桶边算边 RS，
+ZeRO-2 reduce-scatters bucket by bucket during backward,
+
+69
+00:05:36,949 --> 00:05:40,530
+完整梯度从不同时存在。
+so the full gradient never exists all at once.
+
+70
+00:05:40,550 --> 00:05:43,717
+ZeRO-3 峰值只多最大一层：
+ZeRO-3's peak adds only the largest layer:
+
+71
+00:05:43,737 --> 00:05:47,497
+玩具 MLP 实测多 514 KB。
+on a toy MLP we measured an extra 514 KB.
+
+72
+00:05:47,517 --> 00:05:52,792
+小参数反复 gather 不划算：RMSNorm 常驻，
+Repeatedly gathering tiny params isn't worth it: RMSNorm stays resident,
+
+73
+00:05:52,812 --> 00:05:56,010
+q_proj 平时不在。
+while q_proj is normally absent.
+
+74
+00:05:56,250 --> 00:06:00,105
+表里没有激活：ZeRO 只切模型状态，
+Activations aren't in the table: ZeRO shards only model states,
+
+75
+00:06:00,125 --> 00:06:02,997
+激活每卡各算各的。
+and each GPU computes its own activations.
+
+76
+00:06:03,017 --> 00:06:07,450
+粗估每层激活 34·s·b·h 字节：
+Rough estimate: activations per layer are 34·s·b·h bytes:
+
+77
+00:06:07,470 --> 00:06:12,197
+b = 4 时一层 2.28 GB。
+with b = 4, one layer takes 2.28 GB.
+
+78
+00:06:12,217 --> 00:06:17,487
+32 层 73 GB：加上 ZeRO-3 的 14 GB，
+32 layers make 73 GB: plus ZeRO-3's 14 GB,
+
+79
+00:06:17,507 --> 00:06:20,197
+87 GB 照样超。
+87 GB still doesn't fit.
+
+80
+00:06:20,217 --> 00:06:27,271
+省激活靠检查点：每层只存输入，共约 6.6 GB。
+Saving activations takes checkpointing: store only layer inputs, ~6.6 GB total.
+
+81
+00:06:27,517 --> 00:06:32,945
+误解：ZeRO-3 也把激活切成 1/N？不会。
+Misconception: does ZeRO-3 also shard activations to 1/N? No.
+
+82
+00:06:34,083 --> 00:06:39,314
+面试：ZeRO 切的是模型状态，激活另算。
+Interview tip: ZeRO shards model states; activations are separate.
+
+83
+00:06:40,250 --> 00:06:43,354
+FSDP 是 PyTorch 原生的全切分：
+FSDP is PyTorch's native full sharding:
+
+84
+00:06:43,374 --> 00:06:45,697
+FULL_SHARD 就是 ZeRO-3。
+FULL_SHARD is ZeRO-3.
+
+85
+00:06:45,717 --> 00:06:51,269
+SHARD_GRAD_OP 前向后不释放参数，相当于 ZeRO-2。
+SHARD_GRAD_OP keeps params after forward, equivalent to ZeRO-2.
+
+86
+00:06:51,517 --> 00:06:56,597
+每个 block 调一次 fully_shard，根模块再调一次。
+Call fully_shard once per block, then once on the root module.
+
+87
+00:06:56,617 --> 00:07:02,822
+一个单元一起拼、一起扔；实测每个参数切成 1/4。
+Each unit is gathered and freed together; measured, every param is cut to 1/4.
+
+88
+00:07:03,083 --> 00:07:06,858
+实测一步：前向每个 block 算之前先 AG，
+One measured step: in forward, each block all-gathers before computing,
+
+89
+00:07:06,878 --> 00:07:11,461
+反向再 AG、算完就 RS。
+in backward it all-gathers again, then reduce-scatters when done.
+
+90
+00:07:13,017 --> 00:07:20,536
+一步 AG 10 次共 2.00 倍参数字节，RS 1.00 倍；
+Per step, 10 AGs total 2.00× the param bytes, RS 1.00×;
+
+91
+00:07:20,556 --> 00:07:24,276
+关掉 reshard 是 2.00。
+with reshard off, it's 2.00.
+
+92
+00:07:24,517 --> 00:07:30,163
+不预取：每层等 AG 完才算，4 层要 6.4。
+No prefetch: each layer waits for its AG before computing; 4 layers take 6.4.
+
+93
+00:07:30,183 --> 00:07:36,263
+预取：算第 i 层时就 AG 第 i+1 层，只要 4.6。
+Prefetch: while computing layer i, all-gather layer i+1; only 4.6.
+
+94
+00:07:36,283 --> 00:07:39,796
+代价：同时存两个单元的完整参数；
+The cost: full params of two units live at once;
+
+95
+00:07:39,816 --> 00:07:43,363
+包太粗就是全模型一起拼。
+wrap too coarsely and the whole model is gathered together.
+
+96
+00:07:43,383 --> 00:07:46,016
+面试：一个 block 一个单元，
+Interview tip: one block per unit,
+
+97
+00:07:46,036 --> 00:07:49,744
+预取把 AG 藏在计算后面。
+and prefetching hides AG behind compute.
+
+98
+00:07:50,883 --> 00:07:55,931
+卡少显存不够：把优化器状态挪到 CPU，
+Few GPUs and not enough memory: move optimizer states to the CPU,
+
+99
+00:07:55,951 --> 00:07:58,297
+这是 ZeRO-Offload。
+that's ZeRO-Offload.
+
+100
+00:07:58,317 --> 00:08:04,338
+CPU 存 fp32 主权重和 m、v，7B 共 84 GB，
+The CPU holds fp32 master weights plus m and v, 84 GB for 7B,
+
+101
+00:08:04,358 --> 00:08:07,097
+Adam 在 CPU 算。
+and Adam runs on the CPU.
+
+102
+00:08:07,117 --> 00:08:13,830
+GPU 只留 16 位参数做前向反向：单卡 7B 约 14 GB。
+The GPU keeps only 16-bit params for forward/backward: ~14 GB for 7B on one GPU.
+
+103
+00:08:13,850 --> 00:08:15,969
+代价在 PCIe：
+The cost is on PCIe:
+
+104
+00:08:15,989 --> 00:08:21,746
+每步梯度 14 GB 下去、新参数 14 GB 回来，
+each step 14 GB of gradients go down and 14 GB of new params come back,
+
+105
+00:08:21,766 --> 00:08:24,530
+CPU 算 Adam 也慢。
+and Adam on the CPU is slow too.
+
+106
+00:08:24,550 --> 00:08:31,872
+换来容量：单张 32 GB V100 训到 130 亿参数。
+In exchange, capacity: a single 32 GB V100 trains up to 13B params.
+
+107
+00:08:32,117 --> 00:08:36,818
+ZeRO-3 还能 offload 参数，甚至放 NVMe：
+ZeRO-3 can also offload params, even to NVMe:
+
+108
+00:08:36,838 --> 00:08:40,378
+GPU 只剩当前层。
+the GPU holds only the current layer.
+
+109
+00:08:41,017 --> 00:08:45,024
+面试：offload 拿 PCIe 和 CPU 换显存，
+Interview tip: offload trades PCIe and CPU time for GPU memory,
+
+110
+00:08:45,044 --> 00:08:47,299
+卡够就别用。
+so skip it if you have enough GPUs.
+
+111
+00:08:48,250 --> 00:08:54,530
+最常见的混淆：ZeRO-3 也切了 W，它算张量并行吗？
+Most common confusion: ZeRO-3 also shards W, so is it tensor parallelism?
+
+112
+00:08:54,550 --> 00:09:00,263
+ZeRO-3：拼回完整 W，每卡用自己的数据算整层。
+ZeRO-3: gather the full W back; each GPU computes the whole layer on its own data.
+
+113
+00:09:00,283 --> 00:09:05,004
+张量并行：W 按列永久切开，同一份数据，
+Tensor parallelism: W is permanently split by columns; same data,
+
+114
+00:09:05,024 --> 00:09:07,330
+各算一部分输出。
+each GPU computes part of the output.
+
+115
+00:09:07,350 --> 00:09:14,703
+ZeRO-3 传参数，TP 传激活：ZeRO-3 还是数据并行。
+ZeRO-3 moves parameters, TP moves activations: ZeRO-3 is still data parallel.
+
+116
+00:09:14,950 --> 00:09:19,203
+ZeRO-3 不是张量并行；它也不改数学，
+ZeRO-3 is not tensor parallelism; nor does it change the math,
+
+117
+00:09:19,223 --> 00:09:22,068
+loss 完全重合。
+the loss curves overlap exactly.
+
+118
+00:09:24,217 --> 00:09:31,330
+选型：7B 全参、8 张 80 GB 卡，各剩多少给激活？
+Choosing: full fine-tuning 7B on 8 × 80 GB GPUs, how much is left for activations?
+
+119
+00:09:31,350 --> 00:09:37,653
+ZeRO-2 占 26.25 GB、通信不变，剩 53.75 GB：
+ZeRO-2 uses 26.25 GB with unchanged communication, leaving 53.75 GB:
+
+120
+00:09:37,673 --> 00:09:39,630
+一般首选。
+usually the first choice.
+
+121
+00:09:39,650 --> 00:09:45,063
+激活放不下再上 ZeRO-3，多付 50% 通信。
+If activations don't fit, go ZeRO-3 and pay 50% more communication.
+
+122
+00:09:45,083 --> 00:09:49,681
+面试：先算 16Ψ 和激活，ZeRO-2 优先，
+Interview tip: first compute 16Ψ and activations, prefer ZeRO-2,
+
+123
+00:09:49,701 --> 00:09:52,187
+不够再 ZeRO-3。
+and move to ZeRO-3 only if it doesn't fit.
+
+124
+00:09:53,150 --> 00:09:54,997
+记住这几点
+Key takeaways
+
+125
+00:09:55,017 --> 00:09:58,459
+每参数 2 + 2 + 12 = 16 字节：
+Per parameter, 2 + 2 + 12 = 16 bytes:
+
+126
+00:09:58,479 --> 00:10:02,163
+7B 光模型状态就是 112 GB
+7B model states alone take 112 GB
+
+127
+00:10:02,183 --> 00:10:06,426
+ZeRO-1 切优化器状态，ZeRO-2 再切梯度，
+ZeRO-1 shards optimizer states, ZeRO-2 adds gradients,
+
+128
+00:10:06,446 --> 00:10:08,830
+ZeRO-3 再切参数
+ZeRO-3 adds parameters
+
+129
+00:10:08,850 --> 00:10:15,510
+ZeRO-1/2 = RS + AG，通信 2Ψ 和 DDP 一样；
+ZeRO-1/2 = RS + AG, 2Ψ communication like DDP;
+
+130
+00:10:15,530 --> 00:10:20,330
+ZeRO-3 反向再 AG，3Ψ
+ZeRO-3 adds another AG in backward, 3Ψ
+
+131
+00:10:20,350 --> 00:10:26,330
+ZeRO 只切模型状态：激活不切，没切的部分加卡也不降
+ZeRO shards model states only, not activations; more GPUs never shrink unsharded parts
+
+132
+00:10:26,350 --> 00:10:31,507
+FSDP = PyTorch 原生 ZeRO-3：按 block 包单元，
+FSDP = PyTorch-native ZeRO-3: wrap units per block,
+
+133
+00:10:31,527 --> 00:10:34,163
+预取把 AG 藏起来
+and prefetching hides the AG
+
+134
+00:10:34,183 --> 00:10:38,792
+offload 用 PCIe 和 CPU 换显存：卡少才用，
+Offload trades PCIe and CPU for memory: use it only when GPUs are few,
+
+135
+00:10:38,812 --> 00:10:40,458
+卡够就加卡
+otherwise add GPUs
+

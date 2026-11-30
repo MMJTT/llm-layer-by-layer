@@ -1,0 +1,1055 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "KV cache 与 PagedAttention｜为什么只存 K、V · 显存账 · prefill 与 decode · 分页 · 连续批处理",
+   "chunks": [
+    {
+     "zh": "KV cache 与 PagedAttention｜为什么只存 K、V",
+     "say": "KV cache 与 PagedAttention：为什么只存 K、V，",
+     "en": "KV Cache & PagedAttention | Why cache only K and V"
+    },
+    {
+     "zh": "显存账 · prefill 与 decode · 分页",
+     "say": "显存账、prefill 与 decode、分页，",
+     "en": "Memory math · prefill vs. decode · paging"
+    },
+    {
+     "zh": "连续批处理",
+     "say": "还有连续批处理。",
+     "en": "Continuous batching"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "不用 cache：每生成一个 token，都把整段从头再算一遍。",
+   "chunks": [
+    {
+     "zh": "不用 cache：每生成一个 token，",
+     "say": "不用 cache 的话，每生成一个 token，",
+     "en": "Without a cache, for every token generated,"
+    },
+    {
+     "zh": "都把整段从头再算一遍。",
+     "say": "都要把整段从头再算一遍。",
+     "en": "the whole sequence is recomputed from scratch."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "6 步算了 27 行 K、V，真正新的只有 7 行。",
+   "chunks": [
+    {
+     "zh": "6 步算了 27 行 K、V，真正新的只有 7 行。",
+     "say": "6 步一共算了 27 行 K、V，真正新的只有 7 行。",
+     "en": "6 steps compute 27 rows of K/V; only 7 are actually new."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MiniMind 实测：总量差 160 多倍，第 300 步单步差 300 多倍。",
+   "chunks": [
+    {
+     "zh": "MiniMind 实测：总量差 160 多倍，",
+     "say": "MiniMind 实测：总量差 160 多倍，",
+     "en": "Measured on MiniMind: over 160× less work in total,"
+    },
+    {
+     "zh": "第 300 步单步差 300 多倍。",
+     "say": "第 300 步单步差 300 多倍。",
+     "en": "and over 300× at step 300 alone."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前提是因果掩码：第 i 个位置只看得到 ≤ i 的 token。",
+   "chunks": [
+    {
+     "zh": "前提是因果掩码：",
+     "say": "前提是因果掩码：",
+     "en": "This relies on the causal mask:"
+    },
+    {
+     "zh": "第 i 个位置只看得到 ≤ i 的 token。",
+     "say": "第 i 个位置，只看得到小于等于 i 的 token。",
+     "en": "position i can only see tokens ≤ i."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 5 个 token 进来：前 4 行的新一列全被遮住。",
+   "chunks": [
+    {
+     "zh": "第 5 个 token 进来：前 4 行的新一列全被遮住。",
+     "say": "第 5 个 token 进来时，前 4 行的新一列全被遮住。",
+     "en": "When token 5 arrives, its new column is masked in the first 4 rows."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以前 4 个位置，每一层的 h 都不变。",
+   "chunks": [
+    {
+     "zh": "所以前 4 个位置，每一层的 h 都不变。",
+     "say": "所以前 4 个位置，每一层的 h 都不变。",
+     "en": "So for the first 4 positions, h stays the same in every layer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "k、v 是 h 的线性投影：旧 K、V 也不变，存起来复用。",
+   "chunks": [
+    {
+     "zh": "k、v 是 h 的线性投影：旧 K、V 也不变，",
+     "say": "k 和 v 是 h 的线性投影，所以旧的 K、V 也不变，",
+     "en": "k and v are linear projections of h, so old K and V don't change either;"
+    },
+    {
+     "zh": "存起来复用。",
+     "say": "可以存起来复用。",
+     "en": "store them and reuse them."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答：为什么能缓存。",
+   "chunks": [
+    {
+     "zh": "面试这样答：为什么能缓存。",
+     "say": "面试这样答：为什么能缓存。",
+     "en": "Interview answer: why caching works."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具模型：1 层 1 头、4 维，cache 里已有两行。",
+   "chunks": [
+    {
+     "zh": "玩具模型：1 层 1 头、4 维，cache 里已有两行。",
+     "say": "玩具模型：1 层 1 头、4 维，cache 里已经有两行。",
+     "en": "Toy model: 1 layer, 1 head, 4 dims; the cache already holds 2 rows."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "新 token「吃」：只算它的 q、k、v，K、V 各追加一行。",
+   "chunks": [
+    {
+     "zh": "新 token「吃」：只算它的 q、k、v，",
+     "say": "新 token「吃」进来，只算它自己的 q、k、v，",
+     "en": "New token 'eat': compute only its own q, k, v,"
+    },
+    {
+     "zh": "K、V 各追加一行。",
+     "say": "K、V 各追加一行。",
+     "en": "and append one row each to K and V."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "q 与每行 k 点积、除以 √4，再 softmax 成权重。",
+   "chunks": [
+    {
+     "zh": "q 与每行 k 点积、除以 √4，再 softmax 成权重。",
+     "say": "q 与每行 k 做点积，除以根号 4，再经过 softmax 变成权重。",
+     "en": "Dot q with each row of k, divide by √4, then softmax into weights."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "权重给 3 行 v 加权求和，得到输出 o。",
+   "chunks": [
+    {
+     "zh": "权重给 3 行 v 加权求和，得到输出 o。",
+     "say": "用权重给 3 行 v 加权求和，得到输出 o。",
+     "en": "The weights sum the 3 rows of v into the output o."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再来「苹果」「，」：每步仍只新算 1 行。",
+   "chunks": [
+    {
+     "zh": "再来「苹果」「，」：每步仍只新算 1 行。",
+     "say": "再来「苹果」和逗号：每步仍然只新算 1 行。",
+     "en": "Then 'apple' and ',': still just 1 new row per step."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "但分数列在变长：新 q 要和全部历史 k 打分。",
+   "chunks": [
+    {
+     "zh": "但分数列在变长：新 q 要和全部历史 k 打分。",
+     "say": "但分数列在变长：新的 q 要和全部历史 k 打分。",
+     "en": "But the scores keep growing: the new q is scored against every past k."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "验证：不用 cache，5 个 token 整段算一遍。",
+   "chunks": [
+    {
+     "zh": "验证：不用 cache，5 个 token 整段算一遍。",
+     "say": "验证一下：不用 cache，把 5 个 token 整段算一遍。",
+     "en": "Check: without a cache, compute all 5 tokens in one pass."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "乘上 V：最后一行和增量算的 o 完全相同。",
+   "chunks": [
+    {
+     "zh": "乘上 V：最后一行和增量算的 o 完全相同。",
+     "say": "乘上 V 之后，最后一行和增量算出的 o 完全相同。",
+     "en": "Multiply by V: the last row exactly matches the incremental o."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前 4 行早输出过了；旧 q 再也用不到，所以不缓存 Q。",
+   "chunks": [
+    {
+     "zh": "前 4 行早输出过了；旧 q 再也用不到，",
+     "say": "前 4 行早就输出过了；旧的 q 再也用不到，",
+     "en": "The first 4 rows were output long ago; old q is never used again,"
+    },
+    {
+     "zh": "所以不缓存 Q。",
+     "say": "所以不缓存 Q。",
+     "en": "so Q isn't cached."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MiniMind 实测：300 个 token 逐个相同，误差只是舍入。",
+   "chunks": [
+    {
+     "zh": "MiniMind 实测：300 个 token 逐个相同，",
+     "say": "MiniMind 实测：300 个 token 逐个相同，",
+     "en": "Measured on MiniMind: all 300 tokens identical,"
+    },
+    {
+     "zh": "误差只是舍入。",
+     "say": "误差只是舍入。",
+     "en": "with differences only from rounding."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答：为什么不缓存 Q。",
+   "chunks": [
+    {
+     "zh": "面试这样答：为什么不缓存 Q。",
+     "say": "面试这样答：为什么不缓存 Q。",
+     "en": "Interview answer: why not cache Q."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个 token、每一层，都存一份 k 和一份 v。",
+   "chunks": [
+    {
+     "zh": "每个 token、每一层，都存一份 k 和一份 v。",
+     "say": "每个 token、每一层，都存一份 k 和一份 v。",
+     "en": "Every token, in every layer, stores one k and one v."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一项项乘：2 × 32 × 8 × 128，共 65536 个数。",
+   "chunks": [
+    {
+     "zh": "一项项乘：2 × 32 × 8 × 128，共 65536 个数。",
+     "say": "一项项乘：2 乘 32 乘 8 乘 128，一共 65536 个数。",
+     "en": "Multiply it out: 2 × 32 × 8 × 128 = 65,536 numbers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "bf16 每个数 2 字节：每个 token 128 KB。",
+   "chunks": [
+    {
+     "zh": "bf16 每个数 2 字节：每个 token 128 KB。",
+     "say": "B F 16 每个数 2 字节，每个 token 就是 128 K B。",
+     "en": "bf16 is 2 bytes per number: 128 KB per token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "公式里没有 Q 头数：只有 KV 头数进账。",
+   "chunks": [
+    {
+     "zh": "公式里没有 Q 头数：只有 KV 头数进账。",
+     "say": "公式里没有 Q 的头数，只有 KV 头数进账。",
+     "en": "No Q-head count in the formula: only KV heads count."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "乘长度：4K 一条 0.5 GB；再乘 batch：32 条就 16 GB，超过权重。",
+   "chunks": [
+    {
+     "zh": "乘长度：4K 一条 0.5 GB；再乘 batch：",
+     "say": "再乘长度：4 K 长度一条是零点五 G B；再乘 batch：",
+     "en": "Times length: 0.5 GB for one 4K sequence; times batch:"
+    },
+    {
+     "zh": "32 条就 16 GB，超过权重。",
+     "say": "32 条就是 16 G B，超过了权重。",
+     "en": "32 sequences take 16 GB, more than the weights."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "32 条 32K 要 128 GB：80 GB 的卡装不下。",
+   "chunks": [
+    {
+     "zh": "32 条 32K 要 128 GB：80 GB 的卡装不下。",
+     "say": "32 条 32 K 要 128 G B，80 G B 的卡装不下。",
+     "en": "32 sequences at 32K need 128 GB: an 80 GB GPU can't hold it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：cache 是固定大小的。",
+   "chunks": [
+    {
+     "zh": "常见误解：cache 是固定大小的。",
+     "say": "常见误解：cache 是固定大小的。",
+     "en": "Common misconception: the cache has a fixed size."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "想省只能减 KV 头：MHA 的 Llama-2-7B 每 token 512 KB。",
+   "chunks": [
+    {
+     "zh": "想省只能减 KV 头：",
+     "say": "想省显存，只能减少 KV 头：",
+     "en": "The only way to save is fewer KV heads:"
+    },
+    {
+     "zh": "MHA 的 Llama-2-7B 每 token 512 KB。",
+     "say": "MHA 的 Llama 2 7B，每个 token 512 K B。",
+     "en": "Llama-2-7B with MHA: 512 KB per token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GQA 分 8 组共用 KV：128 KB；MQA 只留 1 份：16 KB。",
+   "chunks": [
+    {
+     "zh": "GQA 分 8 组共用 KV：128 KB；MQA 只留 1 份：",
+     "say": "GQA 分 8 组共用 KV，是 128 K B；MQA 只留 1 份，",
+     "en": "GQA, 8 groups sharing KV: 128 KB; MQA keeps just 1 copy:"
+    },
+    {
+     "zh": "16 KB。",
+     "say": "只有 16 K B。",
+     "en": "16 KB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen2.5-7B：4 个 KV 头、28 层，只要 56 KB。",
+   "chunks": [
+    {
+     "zh": "Qwen2.5-7B：4 个 KV 头、28 层，只要 56 KB。",
+     "say": "Qwen 二点五 7B：4 个 KV 头、28 层，只要 56 K B。",
+     "en": "Qwen2.5-7B: 4 KV heads, 28 layers, just 56 KB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答：先报这笔账。",
+   "chunks": [
+    {
+     "zh": "面试这样答：先报这笔账。",
+     "say": "面试这样答：先报这笔账。",
+     "en": "Interview answer: start with this math."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "prefill：整段 prompt 一次算完，得到全部 K、V。",
+   "chunks": [
+    {
+     "zh": "prefill：整段 prompt 一次算完，得到全部 K、V。",
+     "say": "prefill：整段 prompt 一次算完，得到全部 K、V。",
+     "en": "Prefill: the whole prompt in one pass, producing all K and V."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "decode：每步只喂 1 个 token，矩阵乘变成乘向量。",
+   "chunks": [
+    {
+     "zh": "decode：每步只喂 1 个 token，矩阵乘变成乘向量。",
+     "say": "decode：每步只喂 1 个 token，矩阵乘矩阵变成了矩阵乘向量。",
+     "en": "Decode: 1 token per step, so matrix-matrix becomes matrix-vector."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "快慢看算术强度：每搬 1 个字节，做几次运算。",
+   "chunks": [
+    {
+     "zh": "快慢看算术强度：每搬 1 个字节，做几次运算。",
+     "say": "快慢看算术强度：每搬 1 个字节，做几次运算。",
+     "en": "Speed depends on arithmetic intensity: FLOPs per byte moved."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "b 个 token 做 2·b·d² 次运算，主要搬 2·d² 字节权重。",
+   "chunks": [
+    {
+     "zh": "b 个 token 做 2·b·d² 次运算，主要搬 2",
+     "say": "b 个 token 做 2 乘 b 乘 d 的平方次运算，主要搬 2 乘",
+     "en": "b tokens do 2·b·d² FLOPs, mostly moving 2·"
+    },
+    {
+     "zh": "d² 字节权重。",
+     "say": "d 的平方字节的权重。",
+     "en": "d² bytes of weights."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "相除：b 远小于 d 时，强度约等于 b。",
+   "chunks": [
+    {
+     "zh": "相除：b 远小于 d 时，强度约等于 b。",
+     "say": "两者相除：b 远小于 d 时，强度约等于 b。",
+     "en": "Divide: when b ≪ d, intensity ≈ b."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代入 d = 4096：decode 约 1，prefill 约 1024。",
+   "chunks": [
+    {
+     "zh": "代入 d = 4096：decode 约 1，prefill 约 1024。",
+     "say": "代入 d 等于 4096：decode 约为 1，prefill 约为 1024。",
+     "en": "Plug in d = 4096: decode ≈ 1, prefill ≈ 1024."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "A100：312 TFLOPS ÷ 2.04 TB/s，拐点约 153。",
+   "chunks": [
+    {
+     "zh": "A100：312 TFLOPS ÷ 2.04 TB/s，拐点约 153。",
+     "say": "A100：312 T FLOPS 除以二点零四 T B 每秒，拐点约 153。",
+     "en": "A100: 312 TFLOPS ÷ 2.04 TB/s, ridge point ≈ 153."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "decode 只能跑到 2.04 TFLOPS，不到峰值的 1%。",
+   "chunks": [
+    {
+     "zh": "decode 只能跑到 2.04 TFLOPS，不到峰值的 1%。",
+     "say": "decode 只能跑到二点零四 T FLOPS，不到峰值的百分之一。",
+     "en": "Decode reaches only 2.04 TFLOPS, under 1% of peak."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "prefill 越过拐点，卡的是算力。",
+   "chunks": [
+    {
+     "zh": "prefill 越过拐点，卡的是算力。",
+     "say": "prefill 越过了拐点，卡的是算力。",
+     "en": "Prefill is past the ridge point: it's compute-bound."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每步读一遍权重约 6.9 ms：单请求最多约 146 token/s。",
+   "chunks": [
+    {
+     "zh": "每步读一遍权重约 6.9 ms：",
+     "say": "每步读一遍权重，约六点九毫秒：",
+     "en": "Reading the weights once per step takes ~6.9 ms:"
+    },
+    {
+     "zh": "单请求最多约 146 token/s。",
+     "say": "单个请求最多约 146 token 每秒。",
+     "en": "at most ~146 tokens/s for a single request."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "读一次权重服务整批：b 到 32，耗时只涨 2.04 倍。",
+   "chunks": [
+    {
+     "zh": "读一次权重服务整批：b 到 32，耗时只涨 2.04 倍。",
+     "say": "读一次权重服务整批：b 到 32，耗时只涨二点零四倍。",
+     "en": "One weight read serves the whole batch: at b = 32, time rises only 2.04×."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：有了 cache，历史就不用算了。",
+   "chunks": [
+    {
+     "zh": "常见误解：有了 cache，历史就不用算了。",
+     "say": "常见误解：有了 cache，历史就不用算了。",
+     "en": "Common misconception: with a cache, history needs no compute."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答：两个阶段。",
+   "chunks": [
+    {
+     "zh": "面试这样答：两个阶段。",
+     "say": "面试这样答：两个阶段。",
+     "en": "Interview answer: the two phases."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "按 max_len 连续预留：A 才写 6 格，后 10 格别人用不了。",
+   "chunks": [
+    {
+     "zh": "按 max_len 连续预留：A 才写 6 格，",
+     "say": "按 max len 连续预留：A 才写了 6 格，",
+     "en": "Contiguous reservation by max_len: A has written only 6 slots,"
+    },
+    {
+     "zh": "后 10 格别人用不了。",
+     "say": "后面 10 格别人也用不了。",
+     "en": "yet no one else can use the other 10."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "B 用了 9 格就结束，剩下 7 格白占：内部碎片。",
+   "chunks": [
+    {
+     "zh": "B 用了 9 格就结束，剩下 7 格白占：内部碎片。",
+     "say": "B 用了 9 格就结束，剩下 7 格白白占着：这是内部碎片。",
+     "en": "B ends after 9 slots, leaving 7 wasted: internal fragmentation."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "空闲 10 格被切成 5 + 5：C 要连续 8 格放不下。",
+   "chunks": [
+    {
+     "zh": "空闲 10 格被切成 5 + 5：C 要连续 8 格放不下。",
+     "say": "空闲的 10 格被切成 5 加 5：C 要连续 8 格，放不下。",
+     "en": "The 10 free slots are split 5 + 5: C needs 8 contiguous and can't fit."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "分页：KV 显存切成一样大的块，每块 16 个 token。",
+   "chunks": [
+    {
+     "zh": "分页：KV 显存切成一样大的块，每块 16 个 token。",
+     "say": "分页：把 KV 显存切成一样大的块，每块 16 个 token。",
+     "en": "Paging: split KV memory into equal blocks of 16 tokens each."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "114 个 token 占 8 个逻辑块；block table 记下各放在哪，不必连续。",
+   "chunks": [
+    {
+     "zh": "114 个 token 占 8 个逻辑块；",
+     "say": "114 个 token 占 8 个逻辑块；",
+     "en": "114 tokens take 8 logical blocks;"
+    },
+    {
+     "zh": "block table 记下各放在哪，不必连续。",
+     "say": "block table 记下每块放在哪，不必连续。",
+     "en": "the block table records where each one lives; no need to be contiguous."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "找位置 100：6 余 4，查表落在物理块 60。",
+   "chunks": [
+    {
+     "zh": "找位置 100：6 余 4，查表落在物理块 60。",
+     "say": "找位置 100：除以 16 得 6 余 4，查表落在物理块 60。",
+     "en": "Find position 100: 100 ÷ 16 = 6 r 4; the table maps it to physical block 60."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "只有最后一块没写满：这条序列只浪费 14 格。",
+   "chunks": [
+    {
+     "zh": "只有最后一块没写满：这条序列只浪费 14 格。",
+     "say": "只有最后一块没写满：这条序列只浪费 14 格。",
+     "en": "Only the last block isn't full: this sequence wastes just 14 slots."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "下一个 token 先填进块 58 的空位，写满再要新块。",
+   "chunks": [
+    {
+     "zh": "下一个 token 先填进块 58 的空位，写满再要新块。",
+     "say": "下一个 token 先填进块 58 的空位，写满了再要新块。",
+     "en": "The next token fills a free slot in block 58; a new block only once it's full."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "块都一样大，哪个空闲块都能用：外部碎片也没了。",
+   "chunks": [
+    {
+     "zh": "块都一样大，哪个空闲块都能用：外部碎片也没了。",
+     "say": "块都一样大，哪个空闲块都能用：外部碎片也没了。",
+     "en": "All blocks are the same size, so any free one works: no external fragmentation."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "1000 个请求：预留只用上 23.5%，分页 98.5%，能多跑约 4 倍。",
+   "chunks": [
+    {
+     "zh": "1000 个请求：预留只用上 23.5%，分页 98.5%，",
+     "say": "1000 个请求：预留只用上了百分之二十三点五，分页是百分之九十八点五，",
+     "en": "1,000 requests: reservation uses only 23.5%, paging 98.5%,"
+    },
+    {
+     "zh": "能多跑约 4 倍。",
+     "say": "能多跑大约 4 倍。",
+     "en": "fitting about 4× more."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "块越大，最后一块浪费越多：256 只剩 79.2%。",
+   "chunks": [
+    {
+     "zh": "块越大，最后一块浪费越多：256 只剩 79.2%。",
+     "say": "块越大，最后一块浪费越多：块大小 256 时只剩百分之七十九点二。",
+     "en": "Bigger blocks waste more in the last one: at 256, only 79.2%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：PagedAttention 是新的注意力算法。",
+   "chunks": [
+    {
+     "zh": "常见误解：PagedAttention 是新的注意力算法。",
+     "say": "常见误解：PagedAttention 是一种新的注意力算法。",
+     "en": "Common misconception: PagedAttention is a new attention algorithm."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答：PagedAttention。",
+   "chunks": [
+    {
+     "zh": "面试这样答：PagedAttention。",
+     "say": "面试这样答：PagedAttention。",
+     "en": "Interview answer: PagedAttention."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "同一 prompt 采 2 个回答：93 个 token 占 6 块。",
+   "chunks": [
+    {
+     "zh": "同一 prompt 采 2 个回答：93 个 token 占 6 块。",
+     "say": "同一个 prompt 采样 2 个回答：93 个 token 占 6 块。",
+     "en": "Sample 2 responses for one prompt: 93 tokens in 6 blocks."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "fork 出分支 1：两张表指向同一批块，引用计数 2。",
+   "chunks": [
+    {
+     "zh": "fork 出分支 1：两张表指向同一批块，引用计数 2。",
+     "say": "fork 出分支 1：两张表指向同一批块，引用计数是 2。",
+     "en": "Fork branch 1: both tables point to the same blocks, ref count 2."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 94 个 token 落在共享块 5，两个分支要写不同的值。",
+   "chunks": [
+    {
+     "zh": "第 94 个 token 落在共享块 5，",
+     "say": "第 94 个 token 落在共享的块 5，",
+     "en": "Token 94 lands in shared block 5,"
+    },
+    {
+     "zh": "两个分支要写不同的值。",
+     "say": "两个分支要写不同的值。",
+     "en": "and the two branches must write different values."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "写时复制：分支 0 拿到新块 6，分支 1 留在块 5。",
+   "chunks": [
+    {
+     "zh": "写时复制：分支 0 拿到新块 6，分支 1 留在块 5。",
+     "say": "写时复制：分支 0 拿到新块 6，分支 1 留在块 5。",
+     "en": "Copy-on-write: branch 0 gets new block 6, branch 1 stays in block 5."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前 5 个满块只读不写，一直共享。",
+   "chunks": [
+    {
+     "zh": "前 5 个满块只读不写，一直共享。",
+     "say": "前 5 个满块只读不写，一直共享。",
+     "en": "The first 5 full blocks are read-only and stay shared."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前缀缓存：两个请求开头 74 个 token 相同。",
+   "chunks": [
+    {
+     "zh": "前缀缓存：两个请求开头 74 个 token 相同。",
+     "say": "前缀缓存：两个请求开头 74 个 token 相同。",
+     "en": "Prefix caching: two requests share the same first 74 tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "只有整块相同的满块能共享：前 4 块，64 个 token。",
+   "chunks": [
+    {
+     "zh": "只有整块相同的满块能共享：前 4 块，64 个 token。",
+     "say": "只有整块相同的满块才能共享：前 4 块，64 个 token。",
+     "en": "Only identical full blocks can be shared: the first 4, 64 tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "哈希键含全部前文：前文不同，K、V 也不同。",
+   "chunks": [
+    {
+     "zh": "哈希键含全部前文：前文不同，K、V 也不同。",
+     "say": "哈希键包含全部前文：前文不同，K、V 也不同。",
+     "en": "The hash key covers the entire prefix: different prefix, different K/V."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "B 查表命中 4 块：只算 29 个 token，共 10 块而不是 14 块。",
+   "chunks": [
+    {
+     "zh": "B 查表命中 4 块：只算 29 个 token，",
+     "say": "B 查表命中 4 块：只需算 29 个 token，",
+     "en": "B hits 4 blocks in the lookup: only 29 tokens to compute,"
+    },
+    {
+     "zh": "共 10 块而不是 14 块。",
+     "say": "一共 10 块，而不是 14 块。",
+     "en": "10 blocks in total instead of 14."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答：块共享。",
+   "chunks": [
+    {
+     "zh": "面试这样答：块共享。",
+     "say": "面试这样答：块共享。",
+     "en": "Interview answer: block sharing."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "8 个请求，长短不一，最多同时跑 4 个。",
+   "chunks": [
+    {
+     "zh": "8 个请求，长短不一，最多同时跑 4 个。",
+     "say": "8 个请求，长短不一，最多同时跑 4 个。",
+     "en": "8 requests of varying length, at most 4 running at once."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "静态批处理：4 个一起跑，等最长的结束。",
+   "chunks": [
+    {
+     "zh": "静态批处理：4 个一起跑，等最长的结束。",
+     "say": "静态批处理：4 个一起跑，等最长的那个结束。",
+     "en": "Static batching: run 4 together and wait for the longest to finish."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "早结束的槽位空转：28 格只有 17 格有用。",
+   "chunks": [
+    {
+     "zh": "早结束的槽位空转：28 格只有 17 格有用。",
+     "say": "早结束的槽位就空转：28 格只有 17 格有用。",
+     "en": "Slots that finish early sit idle: only 17 of 28 cells do useful work."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "5 号要等到第 8 步：13 步，利用率 62%。",
+   "chunks": [
+    {
+     "zh": "5 号要等到第 8 步：13 步，利用率 62%。",
+     "say": "5 号要一直等到第 8 步；总共 13 步，利用率百分之62。",
+     "en": "Request 5 waits until step 8: 13 steps, 62% utilization."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "连续批处理：每步都调度，跑完立刻离开。",
+   "chunks": [
+    {
+     "zh": "连续批处理：每步都调度，跑完立刻离开。",
+     "say": "连续批处理：每一步都调度，跑完的立刻离开。",
+     "en": "Continuous batching: schedule every step; finished requests leave at once."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "空位下一步就补上：5 号第 3 步就开始。",
+   "chunks": [
+    {
+     "zh": "空位下一步就补上：5 号第 3 步就开始。",
+     "say": "空位下一步就补上：5 号第 3 步就开始了。",
+     "en": "Free slots are refilled the next step: request 5 starts at step 3."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "同样 8 个请求只要 11 步，利用率 73%。",
+   "chunks": [
+    {
+     "zh": "同样 8 个请求只要 11 步，利用率 73%。",
+     "say": "同样 8 个请求只要 11 步，利用率百分之73。",
+     "en": "The same 8 requests take just 11 steps, 73% utilization."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "放大到 400 个请求：吞吐约 1.9 倍，首 token 几乎不用等。",
+   "chunks": [
+    {
+     "zh": "放大到 400 个请求：吞吐约 1.9 倍，",
+     "say": "放大到 400 个请求：吞吐约为一点九倍，",
+     "en": "Scaled to 400 requests: about 1.9× the throughput,"
+    },
+    {
+     "zh": "首 token 几乎不用等。",
+     "say": "首 token 几乎不用等。",
+     "en": "and almost no wait for the first token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "固定成本占大头：batch 32 一步也只要 11.6 ms。",
+   "chunks": [
+    {
+     "zh": "固定成本占大头：batch 32 一步也只要 11.6 ms。",
+     "say": "固定成本占大头：batch 32 一步也只要十一点六毫秒。",
+     "en": "Fixed cost dominates: even batch 32 takes only 11.6 ms per step."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "到达率往上加：静态卡在 500 出头，连续涨到 1639。",
+   "chunks": [
+    {
+     "zh": "到达率往上加：静态卡在 500 出头，连续涨到 1639。",
+     "say": "到达率往上加：静态卡在 500 出头，连续涨到 1639。",
+     "en": "As arrival rate rises: static stalls just above 500, continuous climbs to 1639."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前提是 PagedAttention：显存按块随用随还。",
+   "chunks": [
+    {
+     "zh": "前提是 PagedAttention：显存按块随用随还。",
+     "say": "前提是 PagedAttention：显存按块随用随还。",
+     "en": "This requires PagedAttention: memory is taken and returned block by block."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答：连续批处理。",
+   "chunks": [
+    {
+     "zh": "面试这样答：连续批处理。",
+     "say": "面试这样答：连续批处理。",
+     "en": "Interview answer: continuous batching."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "只缓存 K、V：旧 K、V 不变，结果与重算精确相同",
+   "chunks": [
+    {
+     "zh": "只缓存 K、V：旧 K、V 不变，结果与重算精确相同",
+     "say": "只缓存 K、V：旧的 K、V 不变，结果与重算精确相同。",
+     "en": "Cache only K and V: old K/V never change, so results exactly match recomputing"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "每 token 2×层×KV头×维×字节，随长度和 batch 涨",
+   "chunks": [
+    {
+     "zh": "每 token 2×层×KV头×维×字节，",
+     "say": "每个 token 占 2 乘层数乘 KV 头数乘维度乘字节数，",
+     "en": "Per token: 2 × layers × KV heads × dim × bytes,"
+    },
+    {
+     "zh": "随长度和 batch 涨",
+     "say": "随长度和 batch 增长。",
+     "en": "growing with sequence length and batch size"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "prefill 卡算力；decode 卡带宽，强度约等于 batch",
+   "chunks": [
+    {
+     "zh": "prefill 卡算力；decode 卡带宽，强度约等于 batch",
+     "say": "prefill 卡算力；decode 卡带宽，强度约等于 batch。",
+     "en": "Prefill is compute-bound; decode is bandwidth-bound, intensity ≈ batch"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "cache 不让历史注意力免费：每步仍读全部 KV",
+   "chunks": [
+    {
+     "zh": "cache 不让历史注意力免费：每步仍读全部 KV",
+     "say": "cache 并不让历史注意力免费：每步仍要读全部 KV。",
+     "en": "The cache doesn't make attention over history free: each step still reads all KV"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "PagedAttention 管显存、不改数学：浪费不到一块",
+   "chunks": [
+    {
+     "zh": "PagedAttention 管显存、不改数学：浪费不到一块",
+     "say": "PagedAttention 管的是显存，不改数学：浪费不到一块。",
+     "en": "PagedAttention manages memory, not the math: waste is under one block"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "写时复制共享块；连续批处理让 batch 一直满",
+   "chunks": [
+    {
+     "zh": "写时复制共享块；连续批处理让 batch 一直满",
+     "say": "写时复制共享块；连续批处理让 batch 一直是满的。",
+     "en": "Copy-on-write shares blocks; continuous batching keeps the batch full"
+    }
+   ]
+  }
+ ]
+}

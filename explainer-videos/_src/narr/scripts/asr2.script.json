@@ -1,0 +1,1680 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "ASR 语音转文字（下）：从声音向量到一行文字｜对齐难题 · CTC · Whisper 解码 · 流式与大模型 ASR · 评测",
+   "chunks": [
+    {
+     "zh": "ASR 语音转文字（下）：从声音向量到一行文字",
+     "say": "ASR 语音转文字下集：从声音向量到一行文字，",
+     "en": "ASR, Part 2: From audio vectors to a line of text"
+    },
+    {
+     "zh": "对齐难题 · CTC · Whisper 解码",
+     "say": "对齐难题、CTC、Whisper 解码，",
+     "en": "The alignment problem · CTC · Whisper decoding"
+    },
+    {
+     "zh": "流式与大模型 ASR · 评测",
+     "say": "还有流式与大模型 ASR，以及评测。",
+     "en": "Streaming & LLM-based ASR · Evaluation"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "上集：麦克风每秒把声音量 16000 次，这叫采样率 16 kHz。",
+   "chunks": [
+    {
+     "zh": "上集：麦克风每秒把声音量 16000 次，",
+     "say": "上集说到，麦克风每秒把声音量 16000 次，",
+     "en": "Last time: the mic measures sound 16,000 times per second,"
+    },
+    {
+     "zh": "这叫采样率 16 kHz。",
+     "say": "这叫采样率 16 千赫兹。",
+     "en": "which is called a 16 kHz sample rate."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个样本是 −1 到 1 之间的一个小数，30 秒就有 48 万个。",
+   "chunks": [
+    {
+     "zh": "每个样本是 −1 到 1 之间的一个小数，",
+     "say": "每个样本是负 1 到 1 之间的一个小数，",
+     "en": "Each sample is a decimal between −1 and 1,"
+    },
+    {
+     "zh": "30 秒就有 48 万个。",
+     "say": "30 秒就有 48 万个。",
+     "en": "so 30 seconds gives 480,000 of them."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再每 10 毫秒切一帧，算这一小段里各个频率（音的高低）有多强。",
+   "chunks": [
+    {
+     "zh": "再每 10 毫秒切一帧，",
+     "say": "再每 10 毫秒切一帧，",
+     "en": "Then we cut a frame every 10 ms"
+    },
+    {
+     "zh": "算这一小段里各个频率（音的高低）有多强。",
+     "say": "算这一小段里各个频率，也就是音的高低，有多强。",
+     "en": "and measure how strong each frequency (pitch) is in that slice."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "80 个频率通道 × 3000 帧：30 秒变成一张 [80, 3000] 的表。",
+   "chunks": [
+    {
+     "zh": "80 个频率通道 × 3000 帧：",
+     "say": "80 个频率通道乘以 3000 帧，",
+     "en": "80 frequency channels × 3000 frames:"
+    },
+    {
+     "zh": "30 秒变成一张 [80, 3000] 的表。",
+     "say": "30 秒就变成一张 80 乘 3000 的表。",
+     "en": "30 seconds becomes an [80, 3000] table."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "编码器把这张表变成 1500 个位置，每个位置管 20 毫秒。",
+   "chunks": [
+    {
+     "zh": "编码器把这张表变成 1500 个位置，",
+     "say": "编码器把这张表变成 1500 个位置，",
+     "en": "The encoder turns this table into 1500 positions,"
+    },
+    {
+     "zh": "每个位置管 20 毫秒。",
+     "say": "每个位置管 20 毫秒。",
+     "en": "each covering 20 ms."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个位置是一个向量，就是一串数：这里每串 768 个，叫 768 维。",
+   "chunks": [
+    {
+     "zh": "每个位置是一个向量，就是一串数：这里每串 768 个，",
+     "say": "每个位置是一个向量，就是一串数，这里每串 768 个，",
+     "en": "Each position is a vector, a list of numbers: here 768 of them,"
+    },
+    {
+     "zh": "叫 768 维。",
+     "say": "叫 768 维。",
+     "en": "called 768-dimensional."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "合起来是 [1500, 768]。这一集要做的：把它变成一行文字。",
+   "chunks": [
+    {
+     "zh": "合起来是 [1500, 768]。这一集要做的：",
+     "say": "合起来是 1500 乘 768。这一集要做的，",
+     "en": "Together that's [1500, 768]. This episode's goal:"
+    },
+    {
+     "zh": "把它变成一行文字。",
+     "say": "就是把它变成一行文字。",
+     "en": "turn it into a line of text."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一集分五步走。",
+   "chunks": [
+    {
+     "zh": "这一集分五步走。",
+     "say": "这一集分五步走。",
+     "en": "This episode has five steps."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练数据只给一段声音和文字“你好”，没写“你”从第几毫秒开始。",
+   "chunks": [
+    {
+     "zh": "训练数据只给一段声音和文字“你好”，",
+     "say": "训练数据只给一段声音和文字“你好”，",
+     "en": "Training data only gives audio plus the text \"ni hao\" (hello),"
+    },
+    {
+     "zh": "没写“你”从第几毫秒开始。",
+     "say": "却没写“你”从第几毫秒开始。",
+     "en": "without saying at which millisecond \"ni\" starts."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "0.4 秒是 20 个位置，却只有 2 个字：哪几个位置是“你”？",
+   "chunks": [
+    {
+     "zh": "0.4 秒是 20 个位置，却只有 2 个字：",
+     "say": "零点四秒是 20 个位置，却只有 2 个字，",
+     "en": "0.4 s is 20 positions, but there are only 2 characters:"
+    },
+    {
+     "zh": "哪几个位置是“你”？",
+     "say": "哪几个位置是“你”呢？",
+     "en": "which positions are \"ni\"?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "切法 A：前 3 个位置静音，然后 7 个“你”、8 个“好”，最后 2 个静音。",
+   "chunks": [
+    {
+     "zh": "切法 A：前 3 个位置静音，",
+     "say": "切法 A：前 3 个位置静音，",
+     "en": "Split A: the first 3 positions are silence,"
+    },
+    {
+     "zh": "然后 7 个“你”、8 个“好”，最后 2 个静音。",
+     "say": "然后 7 个“你”、8 个“好”，最后 2 个静音。",
+     "en": "then 7 \"ni\", 8 \"hao\", and 2 silent at the end."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "切法 B 把边界往后挪两格，也说得通：“你”的尾音和“好”的开头本来就连着。",
+   "chunks": [
+    {
+     "zh": "切法 B 把边界往后挪两格，也说得通：",
+     "say": "切法 B 把边界往后挪两格，也说得通，",
+     "en": "Split B shifts the boundary two slots later, and also makes sense:"
+    },
+    {
+     "zh": "“你”的尾音和“好”的开头本来就连着。",
+     "say": "因为“你”的尾音和“好”的开头本来就连着。",
+     "en": "the tail of \"ni\" and the start of \"hao\" run together anyway."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个位置对应哪个字或静音，这就叫对齐。数据里没有它。",
+   "chunks": [
+    {
+     "zh": "每个位置对应哪个字或静音，这就叫对齐。",
+     "say": "每个位置对应哪个字或静音，这就叫对齐。",
+     "en": "Which character or silence each position maps to is called alignment."
+    },
+    {
+     "zh": "数据里没有它。",
+     "say": "而数据里没有它。",
+     "en": "The data doesn't contain it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "人工逐个标？Whisper 的训练音频有 68 万小时，约 1224 亿个位置。",
+   "chunks": [
+    {
+     "zh": "人工逐个标？Whisper 的训练音频有 68 万小时，",
+     "say": "人工逐个标吗？Whisper 的训练音频有 68 万小时，",
+     "en": "Label it by hand? Whisper's training audio is 680,000 hours,"
+    },
+    {
+     "zh": "约 1224 亿个位置。",
+     "say": "大约 1224 亿个位置。",
+     "en": "about 122.4 billion positions."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最朴素的想法：每个位置都写一个字，再把相邻的重复合并。",
+   "chunks": [
+    {
+     "zh": "最朴素的想法：每个位置都写一个字，",
+     "say": "最朴素的想法是：每个位置都写一个字，",
+     "en": "The naive idea: write a character at every position,"
+    },
+    {
+     "zh": "再把相邻的重复合并。",
+     "say": "再把相邻的重复合并。",
+     "en": "then merge adjacent repeats."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "但有两个麻烦：静音位置写什么？“谢谢”也会被合并成一个“谢”。",
+   "chunks": [
+    {
+     "zh": "但有两个麻烦：静音位置写什么？",
+     "say": "但有两个麻烦：静音位置写什么？",
+     "en": "Two problems: what goes at silent positions?"
+    },
+    {
+     "zh": "“谢谢”也会被合并成一个“谢”。",
+     "say": "而且“谢谢”也会被合并成一个“谢”。",
+     "en": "And \"xie xie\" (thanks) would collapse into a single \"xie\"."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "主流有三条路绕开逐帧标注。先看第一条：CTC。",
+   "chunks": [
+    {
+     "zh": "主流有三条路绕开逐帧标注。先看第一条：CTC。",
+     "say": "主流有三条路绕开逐帧标注。先看第一条：CTC。",
+     "en": "Three main approaches avoid frame-level labels. First: CTC."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结一下对齐难题。",
+   "chunks": [
+    {
+     "zh": "小结一下对齐难题。",
+     "say": "小结一下对齐难题。",
+     "en": "Recap: the alignment problem."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "CTC 的办法：词表里加一个空白符 ε，意思是“这个位置不写字”。",
+   "chunks": [
+    {
+     "zh": "CTC 的办法：词表里加一个空白符 ε，",
+     "say": "CTC 的办法是：词表里加一个空白符艾普西龙，",
+     "en": "CTC's trick: add a blank symbol ε to the vocabulary,"
+    },
+    {
+     "zh": "意思是“这个位置不写字”。",
+     "say": "意思是“这个位置不写字”。",
+     "en": "meaning \"write nothing at this position\"."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个位置挑一个符号，连起来叫一条路径。",
+   "chunks": [
+    {
+     "zh": "每个位置挑一个符号，连起来叫一条路径。",
+     "say": "每个位置挑一个符号，连起来叫一条路径。",
+     "en": "Pick one symbol per position; the sequence is called a path."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "路径变文字分两步。第一步：相邻的重复只留一个。",
+   "chunks": [
+    {
+     "zh": "路径变文字分两步。第一步：相邻的重复只留一个。",
+     "say": "路径变文字分两步。第一步：相邻的重复只留一个。",
+     "en": "Path to text takes two steps. Step 1: collapse adjacent repeats."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二步：删掉所有 ε。得到“你好”。",
+   "chunks": [
+    {
+     "zh": "第二步：删掉所有 ε。得到“你好”。",
+     "say": "第二步：删掉所有艾普西龙。就得到“你好”。",
+     "en": "Step 2: delete every ε. We get \"ni hao\"."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么要 ε？没有它，“谢 谢 谢”合并后只剩一个“谢”。",
+   "chunks": [
+    {
+     "zh": "为什么要 ε？没有它，",
+     "say": "为什么要艾普西龙？没有它，",
+     "en": "Why do we need ε? Without it,"
+    },
+    {
+     "zh": "“谢 谢 谢”合并后只剩一个“谢”。",
+     "say": "“谢 谢 谢”合并后只剩一个“谢”。",
+     "en": "\"xie xie xie\" collapses to a single \"xie\"."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "有 ε 隔开就行：谢 谢 ε 谢 → 谢 ε 谢 → 谢谢。顺序不能反。",
+   "chunks": [
+    {
+     "zh": "有 ε 隔开就行：",
+     "say": "有艾普西龙隔开就行：",
+     "en": "With ε in between, it works:"
+    },
+    {
+     "zh": "谢 谢 ε 谢 → 谢 ε 谢 → 谢谢。顺序不能反。",
+     "say": "谢 谢 艾普西龙 谢，变成谢 艾普西龙 谢，再变成谢谢。顺序不能反。",
+     "en": "xie xie ε xie → xie ε xie → xie xie. The order can't be swapped."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ε 还能吸收静音：开头、中间、结尾的空档都写 ε。",
+   "chunks": [
+    {
+     "zh": "ε 还能吸收静音：开头、中间、结尾的空档都写 ε。",
+     "say": "艾普西龙还能吸收静音：开头、中间、结尾的空档都写艾普西龙。",
+     "en": "ε also absorbs silence: gaps at the start, middle and end are all ε."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "模型在每个位置输出一个概率分布：每个符号一个 0 到 1 的数，加起来是 1。",
+   "chunks": [
+    {
+     "zh": "模型在每个位置输出一个概率分布：",
+     "say": "模型在每个位置输出一个概率分布：",
+     "en": "At each position the model outputs a probability distribution:"
+    },
+    {
+     "zh": "每个符号一个 0 到 1 的数，加起来是 1。",
+     "say": "每个符号一个 0 到 1 的数，加起来是 1。",
+     "en": "one number from 0 to 1 per symbol, summing to 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为了能手算，只用 4 个位置。整张概率表如左：每一列是一个分布。",
+   "chunks": [
+    {
+     "zh": "为了能手算，只用 4 个位置。整张概率表如左：",
+     "say": "为了能手算，只用 4 个位置。整张概率表如左，",
+     "en": "To compute by hand, use just 4 positions. The full table is on the left:"
+    },
+    {
+     "zh": "每一列是一个分布。",
+     "say": "每一列是一个分布。",
+     "en": "each column is one distribution."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一条路径的概率：每个位置各选各的，把选中的概率相乘。你 ε 好 ε 是 0.126。",
+   "chunks": [
+    {
+     "zh": "一条路径的概率：每个位置各选各的，",
+     "say": "一条路径的概率：每个位置各选各的，",
+     "en": "A path's probability: each position picks independently,"
+    },
+    {
+     "zh": "把选中的概率相乘。你 ε 好 ε 是 0.126。",
+     "say": "把选中的概率相乘。你 艾普西龙 好 艾普西龙，是零点一二六。",
+     "en": "so multiply the chosen probabilities. ni ε hao ε gives 0.126."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "4 个位置里，能变成“你好”的路径共 15 条。P(你好) 是它们之和。",
+   "chunks": [
+    {
+     "zh": "4 个位置里，能变成“你好”的路径共 15 条。",
+     "say": "4 个位置里，能变成“你好”的路径一共 15 条。",
+     "en": "With 4 positions, 15 paths collapse to \"ni hao\"."
+    },
+    {
+     "zh": "P(你好) 是它们之和。",
+     "say": "P 你好，就是它们之和。",
+     "en": "P(ni hao) is their sum."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "路径数涨得飞快：8 个位置就 210 条；真实一句话是个 339 位数。",
+   "chunks": [
+    {
+     "zh": "路径数涨得飞快：8 个位置就 210 条；",
+     "say": "路径数涨得飞快：8 个位置就有 210 条；",
+     "en": "Path counts explode: 8 positions already give 210;"
+    },
+    {
+     "zh": "真实一句话是个 339 位数。",
+     "say": "真实一句话是个 339 位数。",
+     "en": "a real sentence gives a 339-digit number."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结一下 CTC 的规则。",
+   "chunks": [
+    {
+     "zh": "小结一下 CTC 的规则。",
+     "say": "小结一下 CTC 的规则。",
+     "en": "Recap: the rules of CTC."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "不枚举怎么求和？左边是概率表；把“你好”前后和中间插上 ε，得 5 个状态。",
+   "chunks": [
+    {
+     "zh": "不枚举怎么求和？左边是概率表；",
+     "say": "不枚举怎么求和？左边是概率表；",
+     "en": "How to sum without enumerating? The probability table is on the left;"
+    },
+    {
+     "zh": "把“你好”前后和中间插上 ε，得 5 个状态。",
+     "say": "把“你好”前后和中间插上艾普西龙，得到 5 个状态。",
+     "en": "insert ε before, between and after \"ni hao\" to get 5 states."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "画成一张表：行是 5 个状态，列是 4 个位置。每条路径都是从左走到右的一条路线。",
+   "chunks": [
+    {
+     "zh": "画成一张表：行是 5 个状态，列是 4 个位置。",
+     "say": "画成一张表：行是 5 个状态，列是 4 个位置。",
+     "en": "Draw a grid: rows are the 5 states, columns the 4 positions."
+    },
+    {
+     "zh": "每条路径都是从左走到右的一条路线。",
+     "say": "每条路径都是从左走到右的一条路线。",
+     "en": "Every path is a route from left to right."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每格存一个数 α：所有走到这一格的路线的概率之和。像数走到路口的走法。",
+   "chunks": [
+    {
+     "zh": "每格存一个数 α：所有走到这一格的路线的概率之和。",
+     "say": "每格存一个数阿尔法：所有走到这一格的路线的概率之和。",
+     "en": "Each cell stores α: the total probability of all routes reaching it."
+    },
+    {
+     "zh": "像数走到路口的走法。",
+     "say": "就像数走到路口有几种走法。",
+     "en": "Like counting the ways to reach an intersection."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "从前一列走过来只有三种走法：停在原行、下移一行、跳过一个 ε 下移两行。",
+   "chunks": [
+    {
+     "zh": "从前一列走过来只有三种走法：",
+     "say": "从前一列走过来只有三种走法：",
+     "en": "From the previous column there are only three moves:"
+    },
+    {
+     "zh": "停在原行、下移一行、跳过一个 ε 下移两行。",
+     "say": "停在原行、下移一行，或者跳过一个艾普西龙下移两行。",
+     "en": "stay in the row, move down one, or skip an ε and move down two."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "跳过 ε 只在两个不同的字之间允许；“谢谢”中间的 ε 跳了就会被合并。",
+   "chunks": [
+    {
+     "zh": "跳过 ε 只在两个不同的字之间允许；",
+     "say": "跳过艾普西龙只在两个不同的字之间允许；",
+     "en": "Skipping ε is allowed only between two different characters;"
+    },
+    {
+     "zh": "“谢谢”中间的 ε 跳了就会被合并。",
+     "say": "“谢谢”中间的艾普西龙跳了就会被合并。",
+     "en": "skip the ε inside \"xie xie\" and they'd be merged."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 1 列：路线只能从开头的 ε 或“你”起步，值就是 0.2 和 0.7，其余是 0。",
+   "chunks": [
+    {
+     "zh": "第 1 列：路线只能从开头的 ε 或“你”起步，",
+     "say": "第 1 列：路线只能从开头的艾普西龙或“你”起步，",
+     "en": "Column 1: routes can only start at the leading ε or \"ni\","
+    },
+    {
+     "zh": "值就是 0.2 和 0.7，其余是 0。",
+     "say": "值就是零点二和零点七，其余都是 0。",
+     "en": "so the values are 0.2 and 0.7, the rest 0."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "规则：来路的 α 相加，再乘本位置的概率。第 2 列 ε 行：0.2 × 0.5 = 0.1。",
+   "chunks": [
+    {
+     "zh": "规则：来路的 α 相加，再乘本位置的概率。",
+     "say": "规则是：来路的阿尔法相加，再乘本位置的概率。",
+     "en": "Rule: add the incoming α values, then multiply by this position's probability."
+    },
+    {
+     "zh": "第 2 列 ε 行：0.2 × 0.5 = 0.1。",
+     "say": "第 2 列艾普西龙行：零点二乘以零点五，等于零点一。",
+     "en": "Column 2, ε row: 0.2 × 0.5 = 0.1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "“你”行：原行 0.7，加上一行 0.2，再乘 0.3 = 0.27。",
+   "chunks": [
+    {
+     "zh": "“你”行：原行 0.7，加上一行 0.2，",
+     "say": "“你”行：原行零点七，加上上一行零点二，",
+     "en": "\"ni\" row: same row 0.7, plus the row above 0.2,"
+    },
+    {
+     "zh": "再乘 0.3 = 0.27。",
+     "say": "再乘以零点三，等于零点二七。",
+     "en": "times 0.3 = 0.27."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "中间 ε：原行是 0，上一行“你”0.7，乘 0.5 = 0.35。",
+   "chunks": [
+    {
+     "zh": "中间 ε：原行是 0，上一行“你”0.7，",
+     "say": "中间的艾普西龙：原行是 0，上一行“你”是零点七，",
+     "en": "Middle ε: same row is 0, the \"ni\" row above is 0.7,"
+    },
+    {
+     "zh": "乘 0.5 = 0.35。",
+     "say": "乘以零点五，等于零点三五。",
+     "en": "times 0.5 = 0.35."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "“好”：可以从“你”跳过 ε 过来，0.7 × 0.2 = 0.14；末尾 ε 还是 0。",
+   "chunks": [
+    {
+     "zh": "“好”：可以从“你”跳过 ε 过来，",
+     "say": "“好”：可以从“你”跳过艾普西龙过来，",
+     "en": "\"hao\": it can come from \"ni\" by skipping ε,"
+    },
+    {
+     "zh": "0.7 × 0.2 = 0.14；末尾 ε 还是 0。",
+     "say": "零点七乘以零点二，等于零点一四；末尾艾普西龙还是 0。",
+     "en": "0.7 × 0.2 = 0.14; the final ε is still 0."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 3 列上面三格同样算：0.03、0.037、0.186。",
+   "chunks": [
+    {
+     "zh": "第 3 列上面三格同样算：0.03、0.037、0.186。",
+     "say": "第 3 列上面三格同样算：零点零三、零点零三七、零点一八六。",
+     "en": "Column 3's top three cells, same way: 0.03, 0.037, 0.186."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "“好”三条来路都在，乘 0.6 得 0.456；末尾 ε 第一次有了值。",
+   "chunks": [
+    {
+     "zh": "“好”三条来路都在，乘 0.6 得 0.456；",
+     "say": "“好”的三条来路都在，乘以零点六得零点四五六；",
+     "en": "\"hao\" has all three incoming routes; times 0.6 gives 0.456;"
+    },
+    {
+     "zh": "末尾 ε 第一次有了值。",
+     "say": "末尾艾普西龙第一次有了值。",
+     "en": "the final ε gets a value for the first time."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 4 列填完：0.018、0.0067、0.1338、0.2037、0.2988。",
+   "chunks": [
+    {
+     "zh": "第 4 列填完：",
+     "say": "第 4 列填完：",
+     "en": "Column 4 filled in:"
+    },
+    {
+     "zh": "0.018、0.0067、0.1338、0.2037、0.2988。",
+     "say": "零点零一八、零点零零六七、零点一三三八、零点二零三七、零点二九八八。",
+     "en": "0.018, 0.0067, 0.1338, 0.2037, 0.2988."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结一下前向算法。",
+   "chunks": [
+    {
+     "zh": "小结一下前向算法。",
+     "say": "小结一下前向算法。",
+     "en": "Recap: the forward algorithm."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "合法终点是最后一列的“好”或末尾 ε：P = 0.2037 + 0.2988 = 0.5025。",
+   "chunks": [
+    {
+     "zh": "合法终点是最后一列的“好”或末尾 ε：",
+     "say": "合法终点是最后一列的“好”或末尾艾普西龙：",
+     "en": "Valid endpoints are \"hao\" or the final ε in the last column:"
+    },
+    {
+     "zh": "P = 0.2037 + 0.2988 = 0.5025。",
+     "say": "P 等于零点二零三七加零点二九八八，等于零点五零二五。",
+     "en": "P = 0.2037 + 0.2988 = 0.5025."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练要压低的叫 loss：−ln P。P = 1 时为 0，P 越小越大；玩具是 0.688。",
+   "chunks": [
+    {
+     "zh": "训练要压低的叫 loss：−ln P。P = 1 时为 0，",
+     "say": "训练要压低的叫 loss，等于负 ln P。P 等于 1 时它是 0，",
+     "en": "Training minimizes the loss: −ln P. It's 0 when P = 1,"
+    },
+    {
+     "zh": "P 越小越大；玩具是 0.688。",
+     "say": "P 越小它越大；这个玩具例子是零点六八八。",
+     "en": "and grows as P shrinks; for this toy it's 0.688."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "验算：4 个位置、3 个符号，共 81 条路径；合法的 15 条加起来，也是 0.5025。",
+   "chunks": [
+    {
+     "zh": "验算：4 个位置、3 个符号，共 81 条路径；",
+     "say": "验算一下：4 个位置、3 个符号，共 81 条路径；",
+     "en": "Sanity check: 4 positions, 3 symbols, 81 paths in total;"
+    },
+    {
+     "zh": "合法的 15 条加起来，也是 0.5025。",
+     "say": "合法的 15 条加起来，也是零点五零二五。",
+     "en": "summing the 15 valid ones also gives 0.5025."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "填表只要 行数 × 列数 格：真实一句话约 45 万格，而枚举是 339 位数。",
+   "chunks": [
+    {
+     "zh": "填表只要 行数 × 列数 格：真实一句话约 45 万格，",
+     "say": "填表只要行数乘以列数个格子：真实一句话大约 45 万格，",
+     "en": "Filling the table takes only rows × columns cells: ~450k for a real sentence,"
+    },
+    {
+     "zh": "而枚举是 339 位数。",
+     "say": "而枚举是个 339 位数。",
+     "en": "versus a 339-digit number to enumerate."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "识别时要反过来：给定音频，找最可能的文字。最简单的是贪心：每个位置取最大。",
+   "chunks": [
+    {
+     "zh": "识别时要反过来：给定音频，找最可能的文字。",
+     "say": "识别时要反过来：给定音频，找最可能的文字。",
+     "en": "Inference goes the other way: given audio, find the most likely text."
+    },
+    {
+     "zh": "最简单的是贪心：每个位置取最大。",
+     "say": "最简单的是贪心：每个位置取最大的。",
+     "en": "The simplest is greedy: take the max at each position."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "但最可能的路径 ≠ 最可能的文字。看 2 个位置的反例：贪心得到空串，0.36。",
+   "chunks": [
+    {
+     "zh": "但最可能的路径 ≠ 最可能的文字。",
+     "say": "但最可能的路径，不等于最可能的文字。",
+     "en": "But the most likely path ≠ the most likely text."
+    },
+    {
+     "zh": "看 2 个位置的反例：贪心得到空串，0.36。",
+     "say": "看一个 2 个位置的反例：贪心得到空串，概率零点三六。",
+     "en": "A 2-position counterexample: greedy yields the empty string, 0.36."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "“好”的三条路径单看都小，加起来却是 0.64：贪心选错了。",
+   "chunks": [
+    {
+     "zh": "“好”的三条路径单看都小，加起来却是 0.64：",
+     "say": "“好”的三条路径单看都小，加起来却是零点六四，",
+     "en": "The three \"hao\" paths are each small, but sum to 0.64:"
+    },
+    {
+     "zh": "贪心选错了。",
+     "say": "贪心选错了。",
+     "en": "greedy picked wrong."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以用前缀 beam search：同一文字前缀的概率合并，只留最好几个，还能加语言模型分。",
+   "chunks": [
+    {
+     "zh": "所以用前缀 beam search：同一文字前缀的概率合并，",
+     "say": "所以用前缀 beam search：同一文字前缀的概率合并，",
+     "en": "So use prefix beam search: merge probabilities of the same text prefix,"
+    },
+    {
+     "zh": "只留最好几个，还能加语言模型分。",
+     "say": "只留最好的几个，还能加上语言模型的分数。",
+     "en": "keep only the top few, and optionally add language model scores."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "CTC 的硬伤：各位置互相独立，不看自己写过什么。",
+   "chunks": [
+    {
+     "zh": "CTC 的硬伤：各位置互相独立，不看自己写过什么。",
+     "say": "CTC 的硬伤是：各位置互相独立，不看自己写过什么。",
+     "en": "CTC's weakness: positions are independent and ignore what was already written."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "同音字就容易错：“天气”写成“天汽”，要靠语言模型纠正。",
+   "chunks": [
+    {
+     "zh": "同音字就容易错：“天气”写成“天汽”，",
+     "say": "同音字就容易错：“天气”写成“天汽”，",
+     "en": "So homophones slip: \"tianqi\" (weather) gets the wrong \"qi\","
+    },
+    {
+     "zh": "要靠语言模型纠正。",
+     "say": "要靠语言模型来纠正。",
+     "en": "and a language model has to fix it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结一下 CTC 的训练与解码。",
+   "chunks": [
+    {
+     "zh": "小结一下 CTC 的训练与解码。",
+     "say": "小结一下 CTC 的训练与解码。",
+     "en": "Recap: CTC training and decoding."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答 CTC。",
+   "chunks": [
+    {
+     "zh": "面试这样答 CTC。",
+     "say": "面试这样答 CTC。",
+     "en": "How to answer CTC in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二条路：编码器读出 1500 个向量，解码器像 GPT 一样一次写一个 token。",
+   "chunks": [
+    {
+     "zh": "第二条路：编码器读出 1500 个向量，",
+     "say": "第二条路：编码器读出 1500 个向量，",
+     "en": "Approach two: the encoder produces 1500 vectors,"
+    },
+    {
+     "zh": "解码器像 GPT 一样一次写一个 token。",
+     "say": "解码器像 GPT 一样，一次写一个 token。",
+     "en": "and the decoder writes one token at a time, like GPT."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "token 是文字切成的小块，英文多是一个词或半个词；Whisper 词表有 51865 个。",
+   "chunks": [
+    {
+     "zh": "token 是文字切成的小块，英文多是一个词或半个词；",
+     "say": "token 是文字切成的小块，英文多半是一个词或半个词；",
+     "en": "Tokens are small pieces of text; in English, usually a word or part of one;"
+    },
+    {
+     "zh": "Whisper 词表有 51865 个。",
+     "say": "Whisper 的词表有 51865 个。",
+     "en": "Whisper's vocabulary has 51,865."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每层三块：因果自注意力只看已写的 token，再加交叉注意力和 MLP，共 12 层。",
+   "chunks": [
+    {
+     "zh": "每层三块：因果自注意力只看已写的 token，",
+     "say": "每层有三块：因果自注意力只看已经写出的 token，",
+     "en": "Each layer has three blocks: causal self-attention sees only written tokens,"
+    },
+    {
+     "zh": "再加交叉注意力和 MLP，共 12 层。",
+     "say": "再加上交叉注意力和 MLP，一共 12 层。",
+     "en": "plus cross-attention and an MLP; 12 layers in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "交叉注意力负责对齐：每写一个 token，回头在音频里找该听的那几帧。",
+   "chunks": [
+    {
+     "zh": "交叉注意力负责对齐：每写一个 token，",
+     "say": "交叉注意力负责对齐：每写一个 token，",
+     "en": "Cross-attention handles alignment: for each token written,"
+    },
+    {
+     "zh": "回头在音频里找该听的那几帧。",
+     "say": "就回头在音频里找该听的那几帧。",
+     "en": "it looks back into the audio for the frames to listen to."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最小例子：3 个音频位置，每个有一个 key 和一个 value；文字这边有一个 query。",
+   "chunks": [
+    {
+     "zh": "最小例子：3 个音频位置，",
+     "say": "最小例子：3 个音频位置，",
+     "en": "Minimal example: 3 audio positions,"
+    },
+    {
+     "zh": "每个有一个 key 和一个 value；",
+     "say": "每个有一个 key 和一个 value；",
+     "en": "each with a key and a value;"
+    },
+    {
+     "zh": "文字这边有一个 query。",
+     "say": "文字这边有一个 query。",
+     "en": "and one query on the text side."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "query 和每个 key 做点积，就是对应位置相乘再相加：得到 1、2、3。",
+   "chunks": [
+    {
+     "zh": "query 和每个 key 做点积，",
+     "say": "query 和每个 key 做点积，",
+     "en": "Take the dot product of the query with each key,"
+    },
+    {
+     "zh": "就是对应位置相乘再相加：得到 1、2、3。",
+     "say": "就是对应位置相乘再相加，得到 1、2、3。",
+     "en": "multiply elementwise and sum: we get 1, 2, 3."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "softmax 把分数变成加起来为 1 的权重：0.09、0.24、0.67。",
+   "chunks": [
+    {
+     "zh": "softmax 把分数变成加起来为 1 的权重：",
+     "say": "softmax 把分数变成加起来为 1 的权重：",
+     "en": "Softmax turns the scores into weights summing to 1:"
+    },
+    {
+     "zh": "0.09、0.24、0.67。",
+     "say": "零点零九、零点二四、零点六七。",
+     "en": "0.09, 0.24, 0.67."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "输出 = 按权重把 value 加起来：[0.76, 0.91]，主要来自最像的第 3 个位置。",
+   "chunks": [
+    {
+     "zh": "输出 = 按权重把 value 加起来：[0.76, 0.91]，",
+     "say": "输出就是按权重把 value 加起来，得到零点七六和零点九一，",
+     "en": "Output = weighted sum of values: [0.76, 0.91],"
+    },
+    {
+     "zh": "主要来自最像的第 3 个位置。",
+     "say": "主要来自最像的第 3 个位置。",
+     "en": "mostly from the most similar position, the 3rd."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真实大小：每头 64 维，点积除以 √64 = 8，分数 1500 个；12 头拼回 768 维。",
+   "chunks": [
+    {
+     "zh": "真实大小：每头 64 维，点积除以 √64 = 8，",
+     "say": "真实大小：每个头 64 维，点积除以根号 64，也就是 8，",
+     "en": "Real sizes: 64 dims per head, dot product divided by √64 = 8,"
+    },
+    {
+     "zh": "分数 1500 个；12 头拼回 768 维。",
+     "say": "分数有 1500 个；12 个头拼回 768 维。",
+     "en": "1500 scores; 12 heads concatenated back to 768 dims."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真实模型写 sat 时，权重集中在说 sat 的那几帧：对齐是自己学出来的。",
+   "chunks": [
+    {
+     "zh": "真实模型写 sat 时，权重集中在说 sat 的那几帧：",
+     "say": "真实模型写 sat 时，权重集中在说 sat 的那几帧：",
+     "en": "When the real model writes \"sat\", weights focus on the frames saying \"sat\":"
+    },
+    {
+     "zh": "对齐是自己学出来的。",
+     "say": "对齐是它自己学出来的。",
+     "en": "alignment is learned on its own."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "音频从头到尾不变，所以编码器只跑一次，K、V 也只算一次、缓存复用。",
+   "chunks": [
+    {
+     "zh": "音频从头到尾不变，所以编码器只跑一次，",
+     "say": "音频从头到尾不变，所以编码器只跑一次，",
+     "en": "The audio never changes, so the encoder runs only once,"
+    },
+    {
+     "zh": "K、V 也只算一次、缓存复用。",
+     "say": "K、V 也只算一次，缓存起来复用。",
+     "en": "and K, V are computed once, cached and reused."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结一下 Whisper 的解码器。",
+   "chunks": [
+    {
+     "zh": "小结一下 Whisper 的解码器。",
+     "say": "小结一下 Whisper 的解码器。",
+     "en": "Recap: Whisper's decoder."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "解码器开头先喂几个特殊 token，像填表头：开始、语言、任务、要不要时间戳。",
+   "chunks": [
+    {
+     "zh": "解码器开头先喂几个特殊 token，像填表头：",
+     "say": "解码器开头先喂几个特殊 token，就像填表头：",
+     "en": "The decoder first gets a few special tokens, like filling a form header:"
+    },
+    {
+     "zh": "开始、语言、任务、要不要时间戳。",
+     "say": "开始、语言、任务，以及要不要时间戳。",
+     "en": "start, language, task, and whether to output timestamps."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "任务可选照写原文或译成英文；时间戳每 0.02 秒一个，共 1501 个。",
+   "chunks": [
+    {
+     "zh": "任务可选照写原文或译成英文；",
+     "say": "任务可以选照写原文，或者译成英文；",
+     "en": "The task is either transcribe as spoken or translate to English;"
+    },
+    {
+     "zh": "时间戳每 0.02 秒一个，共 1501 个。",
+     "say": "时间戳每零点零二秒一个，一共 1501 个。",
+     "en": "timestamps come every 0.02 s, 1501 in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一个解码步：取最后一个位置的 768 维向量，给词表里每个 token 打一个分数。",
+   "chunks": [
+    {
+     "zh": "一个解码步：取最后一个位置的 768 维向量，",
+     "say": "一个解码步：取最后一个位置的 768 维向量，",
+     "en": "One decoding step: take the 768-dim vector at the last position,"
+    },
+    {
+     "zh": "给词表里每个 token 打一个分数。",
+     "say": "给词表里每个 token 打一个分数。",
+     "en": "and score every token in the vocabulary."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "假设只剩三个候选，分数 2、0、−1：softmax 后 0.844、0.114、0.042。",
+   "chunks": [
+    {
+     "zh": "假设只剩三个候选，分数 2、0、−1：",
+     "say": "假设只剩三个候选，分数是 2、0、负 1，",
+     "en": "Suppose only three candidates remain, with scores 2, 0, −1:"
+    },
+    {
+     "zh": "softmax 后 0.844、0.114、0.042。",
+     "say": "softmax 之后是零点八四四、零点一一四、零点零四二。",
+     "en": "after softmax: 0.844, 0.114, 0.042."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "选出 sat 接到末尾，再算下一步，直到写出 <|endoftext|>。",
+   "chunks": [
+    {
+     "zh": "选出 sat 接到末尾，再算下一步，",
+     "say": "选出 sat 接到末尾，再算下一步，",
+     "en": "Pick \"sat\", append it, and compute the next step,"
+    },
+    {
+     "zh": "直到写出 <|endoftext|>。",
+     "say": "直到写出 end of text 这个结束 token。",
+     "en": "until it writes <|endoftext|>."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练时每一步都喂正确的前缀、预测下一个，猜错了也照喂：teacher forcing。",
+   "chunks": [
+    {
+     "zh": "训练时每一步都喂正确的前缀、预测下一个，",
+     "say": "训练时每一步都喂正确的前缀，预测下一个，",
+     "en": "In training, each step is fed the correct prefix to predict the next token,"
+    },
+    {
+     "zh": "猜错了也照喂：teacher forcing。",
+     "say": "猜错了也照样喂，这叫 teacher forcing。",
+     "en": "even after a wrong guess: this is teacher forcing."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所有位置一次并行算完；loss 是每个位置 −ln(正确 token 概率) 的平均。",
+   "chunks": [
+    {
+     "zh": "所有位置一次并行算完；",
+     "say": "所有位置一次并行算完；",
+     "en": "All positions are computed in parallel at once;"
+    },
+    {
+     "zh": "loss 是每个位置 −ln(正确 token 概率) 的平均。",
+     "say": "loss 是每个位置负 ln 正确 token 概率的平均。",
+     "en": "the loss is the mean of −ln(p of the correct token) over positions."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Whisper 一次只听 30 秒：短的补 0 到 30 秒，长的必须切开。",
+   "chunks": [
+    {
+     "zh": "Whisper 一次只听 30 秒：短的补 0 到 30 秒，",
+     "say": "Whisper 一次只听 30 秒：短的补 0 补到 30 秒，",
+     "en": "Whisper hears only 30 s at a time: shorter audio is zero-padded to 30 s,"
+    },
+    {
+     "zh": "长的必须切开。",
+     "say": "长的就必须切开。",
+     "en": "longer audio must be split."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "长音频滑窗：从上一窗最后一句完整话的时间戳接着听，上一窗文字当提示。",
+   "chunks": [
+    {
+     "zh": "长音频滑窗：从上一窗最后一句完整话的时间戳接着听，",
+     "say": "长音频用滑窗：从上一窗最后一句完整话的时间戳接着听，",
+     "en": "Long audio uses a sliding window: resume from the last full sentence's timestamp,"
+    },
+    {
+     "zh": "上一窗文字当提示。",
+     "say": "上一窗的文字当作提示。",
+     "en": "with the previous window's text as a prompt."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：没声音就不会出字。其实 Whisper 会幻觉。",
+   "chunks": [
+    {
+     "zh": "常见误解：没声音就不会出字。其实 Whisper 会幻觉。",
+     "say": "常见误解：没声音就不会出字。其实 Whisper 会幻觉。",
+     "en": "Common myth: no sound means no text. In fact, Whisper hallucinates."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结一下 Whisper 的写法和训练。",
+   "chunks": [
+    {
+     "zh": "小结一下 Whisper 的写法和训练。",
+     "say": "小结一下 Whisper 的写法和训练。",
+     "en": "Recap: how Whisper writes and trains."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答 Whisper。",
+   "chunks": [
+    {
+     "zh": "面试这样答 Whisper。",
+     "say": "面试这样答 Whisper。",
+     "en": "How to answer Whisper in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "实时字幕要边说边出字，这叫流式。Whisper 要等 30 秒窗口，做不到。",
+   "chunks": [
+    {
+     "zh": "实时字幕要边说边出字，这叫流式。",
+     "say": "实时字幕要边说边出字，这叫流式。",
+     "en": "Live captions must appear as people speak: this is streaming."
+    },
+    {
+     "zh": "Whisper 要等 30 秒窗口，做不到。",
+     "say": "Whisper 要等 30 秒的窗口，做不到。",
+     "en": "Whisper waits for a 30 s window, so it can't."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "原因在编码器：双向的每个位置都要看后面；流式编码器只看过去。",
+   "chunks": [
+    {
+     "zh": "原因在编码器：双向的每个位置都要看后面；",
+     "say": "原因在编码器：双向编码器的每个位置都要看后面；",
+     "en": "The reason is the encoder: in a bidirectional one, every position looks ahead;"
+    },
+    {
+     "zh": "流式编码器只看过去。",
+     "say": "流式编码器只看过去。",
+     "en": "a streaming encoder looks only at the past."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "RNN-T 三块：编码器、预测网络、联合网络。预测网络看已出的字，像小语言模型。",
+   "chunks": [
+    {
+     "zh": "RNN-T 三块：编码器、预测网络、联合网络。",
+     "say": "RNN T 有三块：编码器、预测网络、联合网络。",
+     "en": "RNN-T has three parts: encoder, prediction network, joint network."
+    },
+    {
+     "zh": "预测网络看已出的字，像小语言模型。",
+     "say": "预测网络看已经出的字，像一个小语言模型。",
+     "en": "The prediction network sees emitted characters, like a small language model."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每步二选一：写一个字（竖着走），或写 ε 读下一帧（横着走）。4 帧，目标“你好”。",
+   "chunks": [
+    {
+     "zh": "每步二选一：写一个字（竖着走），",
+     "say": "每步二选一：写一个字，也就是竖着走，",
+     "en": "Each step picks one of two: emit a character (move up),"
+    },
+    {
+     "zh": "或写 ε 读下一帧（横着走）。4 帧，目标“你好”。",
+     "say": "或者写艾普西龙读下一帧，也就是横着走。4 帧，目标是“你好”。",
+     "en": "or emit ε and read the next frame (move right). 4 frames, target \"ni hao\"."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 1 帧就写出“你”，屏幕上立刻能显示；再写 ε 读第 2 帧……",
+   "chunks": [
+    {
+     "zh": "第 1 帧就写出“你”，屏幕上立刻能显示；",
+     "say": "第 1 帧就写出“你”，屏幕上立刻就能显示；",
+     "en": "\"ni\" is emitted at frame 1 and can show on screen right away;"
+    },
+    {
+     "zh": "再写 ε 读第 2 帧……",
+     "say": "再写艾普西龙，读第 2 帧，如此继续。",
+     "en": "then emit ε to read frame 2…"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 3 帧写出“好”，最后用 ε 读完。一共 4 个 ε + 2 个字 = 6 步。",
+   "chunks": [
+    {
+     "zh": "第 3 帧写出“好”，最后用 ε 读完。",
+     "say": "第 3 帧写出“好”，最后用艾普西龙读完。",
+     "en": "\"hao\" is emitted at frame 3, then ε reads to the end."
+    },
+    {
+     "zh": "一共 4 个 ε + 2 个字 = 6 步。",
+     "say": "一共 4 个艾普西龙加 2 个字，等于 6 步。",
+     "en": "In total 4 ε + 2 characters = 6 steps."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第四条路是大模型 ASR：音频编码器 + 投影 + LLM，结构和看图的 VLM 一样。",
+   "chunks": [
+    {
+     "zh": "第四条路是大模型 ASR：音频编码器 + 投影 + LLM，",
+     "say": "第四条路是大模型 ASR：音频编码器加投影加 LLM，",
+     "en": "Approach four is LLM-based ASR: audio encoder + projector + LLM,"
+    },
+    {
+     "zh": "结构和看图的 VLM 一样。",
+     "say": "结构和看图的 VLM 一样。",
+     "en": "the same structure as an image-reading VLM."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen2-Audio 再两两合并：30 秒 750 个音频 token，每个 40 毫秒。",
+   "chunks": [
+    {
+     "zh": "Qwen2-Audio 再两两合并：",
+     "say": "Qwen 2 Audio 再两两合并：",
+     "en": "Qwen2-Audio further merges pairs:"
+    },
+    {
+     "zh": "30 秒 750 个音频 token，每个 40 毫秒。",
+     "say": "30 秒是 750 个音频 token，每个 40 毫秒。",
+     "en": "30 s becomes 750 audio tokens, 40 ms each."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "音频 token 拼进提示词，后面跟上指令；loss 只算回答的文字。",
+   "chunks": [
+    {
+     "zh": "音频 token 拼进提示词，后面跟上指令；",
+     "say": "音频 token 拼进提示词，后面跟上指令；",
+     "en": "Audio tokens are spliced into the prompt, followed by the instruction;"
+    },
+    {
+     "zh": "loss 只算回答的文字。",
+     "say": "loss 只算回答的文字。",
+     "en": "the loss covers only the answer text."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "好处是语言知识强、能听指令；代价是又大又慢，也更爱脑补。",
+   "chunks": [
+    {
+     "zh": "好处是语言知识强、能听指令；代价是又大又慢，",
+     "say": "好处是语言知识强、能听指令；代价是又大又慢，",
+     "en": "Pros: strong language knowledge, follows instructions; cons: big and slow,"
+    },
+    {
+     "zh": "也更爱脑补。",
+     "say": "也更爱脑补。",
+     "en": "and more prone to making things up."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结一下流式与大模型 ASR。",
+   "chunks": [
+    {
+     "zh": "小结一下流式与大模型 ASR。",
+     "say": "小结一下流式与大模型 ASR。",
+     "en": "Recap: streaming and LLM-based ASR."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答流式与大模型 ASR。",
+   "chunks": [
+    {
+     "zh": "面试这样答流式与大模型 ASR。",
+     "say": "面试这样答流式与大模型 ASR。",
+     "en": "How to answer streaming and LLM-based ASR in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "识别得好不好？数最少改几处才和参考一样：编辑距离。cat → cut 就是替换 1 处。",
+   "chunks": [
+    {
+     "zh": "识别得好不好？数最少改几处才和参考一样：编辑距离。",
+     "say": "识别得好不好？数最少改几处才和参考一样，这叫编辑距离。",
+     "en": "How good is it? Count the fewest edits to match the reference: edit distance."
+    },
+    {
+     "zh": "cat → cut 就是替换 1 处。",
+     "say": "cat 变成 cut，就是替换 1 处。",
+     "en": "cat → cut is 1 substitution."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "按词算 WER：先把识别结果和参考逐词对齐。参考有 6 个词。",
+   "chunks": [
+    {
+     "zh": "按词算 WER：先把识别结果和参考逐词对齐。",
+     "say": "按词算 WER：先把识别结果和参考逐词对齐。",
+     "en": "Word-level WER: first align the hypothesis and reference word by word."
+    },
+    {
+     "zh": "参考有 6 个词。",
+     "say": "参考有 6 个词。",
+     "en": "The reference has 6 words."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "多出 big 是插入，sat → sit 是替换，漏掉 the 是删除。",
+   "chunks": [
+    {
+     "zh": "多出 big 是插入，sat → sit 是替换，",
+     "say": "多出 big 是插入，sat 变成 sit 是替换，",
+     "en": "The extra \"big\" is an insertion, sat → sit a substitution,"
+    },
+    {
+     "zh": "漏掉 the 是删除。",
+     "say": "漏掉 the 是删除。",
+     "en": "and the missing \"the\" a deletion."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "WER = (S + D + I) / N，N 是参考词数：3 / 6 = 50%。",
+   "chunks": [
+    {
+     "zh": "WER = (S + D + I) / N，N 是参考词数：",
+     "say": "WER 等于 S 加 D 加 I，再除以 N，N 是参考词数：",
+     "en": "WER = (S + D + I) / N, where N is the reference word count:"
+    },
+    {
+     "zh": "3 / 6 = 50%。",
+     "say": "3 除以 6，等于百分之五十。",
+     "en": "3 / 6 = 50%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "中文没有空格，怎么分词也不唯一，所以按字算，叫 CER。",
+   "chunks": [
+    {
+     "zh": "中文没有空格，怎么分词也不唯一，所以按字算，",
+     "say": "中文没有空格，怎么分词也不唯一，所以按字来算，",
+     "en": "Chinese has no spaces and segmentation isn't unique, so count characters,"
+    },
+    {
+     "zh": "叫 CER。",
+     "say": "叫 CER。",
+     "en": "called CER."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "气 → 汽 是替换，多出的“啊”是插入：CER = 2 / 6 ≈ 33.3%。",
+   "chunks": [
+    {
+     "zh": "气 → 汽 是替换，多出的“啊”是插入：",
+     "say": "气变成汽是替换，多出的“啊”是插入：",
+     "en": "qi → a homophone qi is a substitution, the extra \"a\" an insertion:"
+    },
+    {
+     "zh": "CER = 2 / 6 ≈ 33.3%。",
+     "say": "CER 等于 2 除以 6，约等于百分之三十三点三。",
+     "en": "CER = 2 / 6 ≈ 33.3%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "插入不封顶：参考“好的”，幻觉出“谢谢观看”，CER = 4 / 2 = 200%。",
+   "chunks": [
+    {
+     "zh": "插入不封顶：参考“好的”，幻觉出“谢谢观看”，",
+     "say": "插入不封顶：参考是“好的”，却幻觉出“谢谢观看”，",
+     "en": "Insertions are unbounded: reference \"hao de\" (OK), hallucinated \"thanks for watching\","
+    },
+    {
+     "zh": "CER = 4 / 2 = 200%。",
+     "say": "CER 等于 4 除以 2，等于百分之二百。",
+     "en": "CER = 4 / 2 = 200%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "打分前要先做文本归一化：标点、大小写不统一，WER 会从 0 变成 100%。",
+   "chunks": [
+    {
+     "zh": "打分前要先做文本归一化：标点、大小写不统一，",
+     "say": "打分前要先做文本归一化：标点、大小写不统一的话，",
+     "en": "Normalize text before scoring: if punctuation and case don't match,"
+    },
+    {
+     "zh": "WER 会从 0 变成 100%。",
+     "say": "WER 会从 0 变成百分之一百。",
+     "en": "WER can jump from 0 to 100%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结一下评测。",
+   "chunks": [
+    {
+     "zh": "小结一下评测。",
+     "say": "小结一下评测。",
+     "en": "Recap: evaluation."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答评测。",
+   "chunks": [
+    {
+     "zh": "面试这样答评测。",
+     "say": "面试这样答评测。",
+     "en": "How to answer evaluation in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "对齐难题：每 20 毫秒一个位置，但数据里没有“哪段对哪个字”",
+   "chunks": [
+    {
+     "zh": "对齐难题：每 20 毫秒一个位置，",
+     "say": "对齐难题：每 20 毫秒一个位置，",
+     "en": "Alignment problem: one position every 20 ms,"
+    },
+    {
+     "zh": "但数据里没有“哪段对哪个字”",
+     "say": "但数据里没有“哪段对哪个字”。",
+     "en": "but the data never says which segment maps to which character"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "CTC 加空白 ε：先合并相邻重复，再删 ε；对所有路径求和",
+   "chunks": [
+    {
+     "zh": "CTC 加空白 ε：先合并相邻重复，再删 ε；",
+     "say": "CTC 加空白艾普西龙：先合并相邻重复，再删艾普西龙；",
+     "en": "CTC adds blank ε: collapse adjacent repeats, then delete ε;"
+    },
+    {
+     "zh": "对所有路径求和",
+     "say": "对所有路径求和。",
+     "en": "sum over all paths"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "前向算法一格一格填表：停留 + 下移 + 跳 ε，再乘本位置概率",
+   "chunks": [
+    {
+     "zh": "前向算法一格一格填表：停留 + 下移 + 跳 ε，",
+     "say": "前向算法一格一格填表：停留、下移、跳艾普西龙，",
+     "en": "Forward algorithm fills the grid cell by cell: stay + down + skip ε,"
+    },
+    {
+     "zh": "再乘本位置概率",
+     "say": "再乘本位置的概率。",
+     "en": "then multiply by this position's probability"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "Whisper：解码器逐个 token 写，交叉注意力自己学会对齐",
+   "chunks": [
+    {
+     "zh": "Whisper：解码器逐个 token 写，",
+     "say": "Whisper：解码器逐个 token 写，",
+     "en": "Whisper: the decoder writes token by token,"
+    },
+    {
+     "zh": "交叉注意力自己学会对齐",
+     "say": "交叉注意力自己学会对齐。",
+     "en": "and cross-attention learns alignment on its own"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "流式用 Transducer；大模型 ASR = 音频编码器 + 投影 + LLM",
+   "chunks": [
+    {
+     "zh": "流式用 Transducer；",
+     "say": "流式用 Transducer；",
+     "en": "Streaming uses a Transducer;"
+    },
+    {
+     "zh": "大模型 ASR = 音频编码器 + 投影 + LLM",
+     "say": "大模型 ASR 等于音频编码器加投影加 LLM。",
+     "en": "LLM-based ASR = audio encoder + projector + LLM"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "WER = (S + D + I) / N，可以超过 100%；中文用 CER",
+   "chunks": [
+    {
+     "zh": "WER = (S + D + I) / N，可以超过 100%；",
+     "say": "WER 等于 S 加 D 加 I，除以 N，可以超过百分之一百；",
+     "en": "WER = (S + D + I) / N, and can exceed 100%;"
+    },
+    {
+     "zh": "中文用 CER",
+     "say": "中文用 CER。",
+     "en": "Chinese uses CER"
+    }
+   ]
+  }
+ ]
+}

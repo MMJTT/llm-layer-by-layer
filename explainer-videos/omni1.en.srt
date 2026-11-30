@@ -1,0 +1,768 @@
+1
+00:00:00,050 --> 00:00:04,209
+How Omni models understand video (Part 1)
+
+2
+00:00:04,229 --> 00:00:07,692
+How frames and sound become tokens
+
+3
+00:00:08,550 --> 00:00:13,152
+To a computer, a video is really two things: a sequence of frames,
+
+4
+00:00:13,172 --> 00:00:15,297
+plus an audio track.
+
+5
+00:00:15,317 --> 00:00:20,466
+The visuals are still images; each one is called a frame.
+
+6
+00:00:20,517 --> 00:00:24,557
+Frames shown per second is the frame rate (fps).
+
+7
+00:00:24,577 --> 00:00:28,115
+30 fps means 30 frames per second.
+
+8
+00:00:28,850 --> 00:00:32,185
+Each frame is a grid made of tiny squares;
+
+9
+00:00:32,205 --> 00:00:35,030
+each square is called a pixel.
+
+10
+00:00:35,050 --> 00:00:40,142
+A pixel's color is 3 numbers: how bright red, green and blue are,
+
+11
+00:00:40,162 --> 00:00:42,985
+each from 0 to 255.
+
+12
+00:00:43,517 --> 00:00:46,016
+So this tiny 4 × 3 image:
+
+13
+00:00:46,036 --> 00:00:50,838
+12 pixels × 3 = 36 numbers.
+
+14
+00:00:51,883 --> 00:00:54,084
+Width × height is the resolution.
+
+15
+00:00:54,104 --> 00:01:01,254
+One 720p frame: 1280 × 720 × 3 ≈ 2.76 million numbers.
+
+16
+00:01:02,017 --> 00:01:06,122
+One minute at 30 fps is 1800 frames,
+
+17
+00:01:06,142 --> 00:01:09,465
+about 4.98 billion numbers in total.
+
+18
+00:01:10,717 --> 00:01:14,807
+Common misconception: small file means small input.
+
+19
+00:01:16,550 --> 00:01:18,878
+Section summary.
+
+20
+00:01:21,617 --> 00:01:25,652
+The unit an LLM reads is the token. A sentence, for example,
+
+21
+00:01:25,672 --> 00:01:28,900
+is first split into a few small pieces.
+
+22
+00:01:29,650 --> 00:01:34,302
+Each token becomes a vector: an ordered list of numbers.
+
+23
+00:01:34,322 --> 00:01:36,944
+The count of numbers is the dimension.
+
+24
+00:01:37,483 --> 00:01:40,681
+In Qwen2.5-Omni's language model,
+
+25
+00:01:40,701 --> 00:01:43,891
+each token is 3584-dimensional.
+
+26
+00:01:43,950 --> 00:01:48,995
+The max number of tokens the model reads at once is the context window,
+
+27
+00:01:49,015 --> 00:01:52,519
+which here is 32768.
+
+28
+00:01:53,250 --> 00:01:54,952
+More tokens cost more:
+
+29
+00:01:54,972 --> 00:01:58,053
+attention compares every pair of tokens,
+
+30
+00:01:58,073 --> 00:02:00,681
+so 4 tokens means 16 pairs.
+
+31
+00:02:00,917 --> 00:02:06,657
+Double to 8 and it's 64 pairs: 4× the compute.
+
+32
+00:02:07,717 --> 00:02:10,473
+Borrowing a result we'll explain later:
+
+33
+00:02:10,493 --> 00:02:16,219
+one visual token covers 28 × 28 pixels over 2 consecutive frames.
+
+34
+00:02:16,450 --> 00:02:21,551
+Toy example: a 56 × 56 frame splits into 2 blocks each way,
+
+35
+00:02:21,571 --> 00:02:26,179
+so every 2 frames give 2 × 2 = 4 tokens.
+
+36
+00:02:27,217 --> 00:02:33,445
+720p is first rounded to multiples of 28: 728 × 1288.
+
+37
+00:02:33,465 --> 00:02:39,386
+Every 2 frames: 46 × 26 = 1196 tokens.
+
+38
+00:02:39,717 --> 00:02:44,412
+1800 frames is 900 groups: about 1.08 million tokens,
+
+39
+00:02:44,432 --> 00:02:47,704
+roughly 33× the context window.
+
+40
+00:02:48,050 --> 00:02:53,140
+So we must cut first: cut time by keeping fewer frames; cut space
+
+41
+00:02:53,160 --> 00:02:55,385
+by shrinking the frames.
+
+42
+00:02:56,117 --> 00:02:58,445
+Section summary.
+
+43
+00:03:00,683 --> 00:03:04,118
+In an interview, get these numbers straight first.
+
+44
+00:03:06,850 --> 00:03:12,829
+First cut: time. The source is 30 fps and adjacent frames look almost the same,
+
+45
+00:03:12,849 --> 00:03:15,026
+so there's no need to keep them all.
+
+46
+00:03:15,083 --> 00:03:19,069
+Frame sampling: keep only 2 frames per second, i.e. 2 fps;
+
+47
+00:03:19,089 --> 00:03:22,273
+that is, keep 1 frame out of every 15.
+
+48
+00:03:23,017 --> 00:03:26,376
+One minute's 1800 frames shrink to 120,
+
+49
+00:03:26,396 --> 00:03:29,913
+with 0.5 s between kept frames.
+
+50
+00:03:30,950 --> 00:03:37,199
+Another approach: sample 32 frames uniformly, whatever the length.
+
+51
+00:03:37,750 --> 00:03:40,559
+For 1 minute, that's one frame every 1.875 s;
+
+52
+00:03:40,579 --> 00:03:44,750
+for 10 minutes, only one frame every 18.75 s.
+
+53
+00:03:45,783 --> 00:03:48,904
+Suppose an action lasts only 0.3 s;
+
+54
+00:03:48,924 --> 00:03:54,649
+it may fall right between two samples and never be seen.
+
+55
+00:03:55,183 --> 00:04:01,620
+Chance of catching it = 0.3 ÷ sampling interval. At a 0.5 s interval,
+
+56
+00:04:01,640 --> 00:04:04,092
+it's 60%.
+
+57
+00:04:04,450 --> 00:04:10,647
+At 1.875 s it's only 16%; at 18.75 s,
+
+58
+00:04:10,667 --> 00:04:13,486
+just 1.6%.
+
+59
+00:04:14,717 --> 00:04:20,635
+Both have costs: fixed fps sees detail but tokens grow;
+
+60
+00:04:20,655 --> 00:04:24,653
+fixed frame count saves tokens but misses things.
+
+61
+00:04:25,583 --> 00:04:29,034
+Common misconception: the model watches continuously.
+
+62
+00:04:30,783 --> 00:04:33,108
+Section summary.
+
+63
+00:04:35,850 --> 00:04:42,754
+Second cut: space. Each frame is resized to 448 × 252, still 16:9,
+
+64
+00:04:42,774 --> 00:04:45,585
+about 8.3× smaller in area.
+
+65
+00:04:46,817 --> 00:04:51,235
+To turn an image into tokens, first cut it into small squares;
+
+66
+00:04:51,255 --> 00:04:53,842
+each square is called a patch.
+
+67
+00:04:53,883 --> 00:04:58,905
+Toy example: cut a 28 × 28 image into 14 × 14 pieces,
+
+68
+00:04:58,925 --> 00:05:02,860
+2 each way, 4 patches in total.
+
+69
+00:05:03,117 --> 00:05:07,867
+Each patch: 14 × 14 = 196 pixels,
+
+70
+00:05:07,887 --> 00:05:12,694
+3 numbers per pixel, 588 numbers in all.
+
+71
+00:05:13,750 --> 00:05:20,585
+Real size: 448 ÷ 14 = 32, 252 ÷ 14 = 18,
+
+72
+00:05:20,605 --> 00:05:25,717
+so each frame has 32 × 18 = 576 patches.
+
+73
+00:05:25,950 --> 00:05:30,958
+Why must sides be multiples of 28? 14 is the patch size,
+
+74
+00:05:30,978 --> 00:05:34,808
+and the extra × 2 leaves room for the later 2×2 merge.
+
+75
+00:05:35,850 --> 00:05:40,845
+Qwen's vision encoder also stacks two adjacent frames before cutting:
+
+76
+00:05:40,865 --> 00:05:46,142
+one block is 2 × 588 = 1176 numbers.
+
+77
+00:05:46,683 --> 00:05:50,095
+Why stack two frames? Adjacent frames are nearly the same,
+
+78
+00:05:50,115 --> 00:05:55,626
+so stacking halves the tokens. A single image is duplicated into two frames.
+
+79
+00:05:56,483 --> 00:06:03,740
+120 frames → 60 groups × 576 = 34560 3D patches,
+
+80
+00:06:03,760 --> 00:06:07,496
+arranged as a [34560, 1176] table.
+
+81
+00:06:08,250 --> 00:06:10,578
+Section summary.
+
+82
+00:06:13,317 --> 00:06:18,181
+Each 3D patch is still just pixel values. A linear layer
+
+83
+00:06:18,201 --> 00:06:21,345
+turns it into a vector the model uses.
+
+84
+00:06:21,383 --> 00:06:27,323
+A linear layer multiplies the input vector by a weight matrix, whose entries
+
+85
+00:06:27,343 --> 00:06:30,198
+are learned during training.
+
+86
+00:06:30,450 --> 00:06:34,796
+Toy example: input [1, 2, 3] times a 3 × 2 matrix
+
+87
+00:06:34,816 --> 00:06:36,952
+gives 2 numbers.
+
+88
+00:06:36,983 --> 00:06:40,172
+The 1st output uses column 1:
+
+89
+00:06:40,192 --> 00:06:45,016
+1×1 + 2×0 + 3×1 = 4.
+
+90
+00:06:45,550 --> 00:06:48,343
+The 2nd output uses column 2:
+
+91
+00:06:48,363 --> 00:06:56,221
+1×0 + 2×1 + 3×(−1) = −1. The result is [4, −1].
+
+92
+00:06:57,283 --> 00:07:01,707
+Real size: 1176 numbers in, 1280 out,
+
+93
+00:07:01,727 --> 00:07:05,106
+so the matrix holds about 1.51 million numbers.
+
+94
+00:07:05,350 --> 00:07:08,446
+All 34560 patches share this one matrix:
+
+95
+00:07:08,466 --> 00:07:15,861
+the shape goes from [34560, 1176] to [34560, 1280].
+
+96
+00:07:17,117 --> 00:07:21,036
+In code it's written as a 3D convolution. Convolution:
+
+97
+00:07:21,056 --> 00:07:27,183
+a small window slides over the data, doing the same multiply-add at each spot.
+
+98
+00:07:27,217 --> 00:07:32,202
+Stride = how far it moves each step. Window 2 × 2, stride 2:
+
+99
+00:07:32,222 --> 00:07:36,067
+it jumps a whole block each step, never overlapping.
+
+100
+00:07:37,317 --> 00:07:41,008
+Here both window and stride are 2 frames × 14 × 14.
+
+101
+00:07:41,028 --> 00:07:46,370
+A non-overlapping conv equals cutting into blocks and applying one shared matrix.
+
+102
+00:07:47,617 --> 00:07:49,943
+Section summary.
+
+103
+00:07:52,683 --> 00:07:57,040
+These 34560 vectors then go into a ViT:
+
+104
+00:07:57,060 --> 00:08:00,566
+a Transformer built for images.
+
+105
+00:08:00,617 --> 00:08:03,131
+The core of a Transformer is attention:
+
+106
+00:08:03,151 --> 00:08:08,902
+each vector looks at the others and absorbs information by relevance.
+
+107
+00:08:09,650 --> 00:08:13,173
+Compute depends on how many pairs are compared. Toy example:
+
+108
+00:08:13,193 --> 00:08:15,143
+2 groups of 3 patches each;
+
+109
+00:08:15,163 --> 00:08:19,845
+full attention needs 6 × 6 = 36 pairs.
+
+110
+00:08:20,083 --> 00:08:25,683
+Within-group only: 3 × 3 = 9 pairs per group, 18 for 2 groups,
+
+111
+00:08:25,703 --> 00:08:27,650
+half as many.
+
+112
+00:08:28,683 --> 00:08:31,184
+Qwen's ViT does exactly this:
+
+113
+00:08:31,204 --> 00:08:36,224
+each group's 576 patches attend only within the group.
+
+114
+00:08:36,283 --> 00:08:41,746
+Within-group: at most ~19.91M pairs; full attention: ~1.19B pairs,
+
+115
+00:08:41,766 --> 00:08:43,832
+a 60× difference.
+
+116
+00:08:44,583 --> 00:08:50,601
+So who relates different seconds? That's left to the LLM downstream.
+
+117
+00:08:51,350 --> 00:08:55,160
+Common misconception: the ViT understands the whole video.
+
+118
+00:08:56,917 --> 00:08:59,244
+Section summary.
+
+119
+00:09:01,983 --> 00:09:06,246
+Out of the ViT, each group still has 576 vectors.
+
+120
+00:09:06,266 --> 00:09:09,926
+Then each adjacent 2×2 set of four is concatenated into one.
+
+121
+00:09:09,983 --> 00:09:14,810
+Toy example: [1, 2] [3, 4] [5, 6] [7, 8] joined end to end
+
+122
+00:09:14,830 --> 00:09:17,590
+form one 8-dim vector.
+
+123
+00:09:18,150 --> 00:09:23,754
+Real size: four 1280-dim vectors concatenate to 5120 dims.
+
+124
+00:09:24,517 --> 00:09:28,860
+The grid goes from 32 × 18 to 16 × 9:
+
+125
+00:09:28,880 --> 00:09:34,171
+576 per group become 144, 4× fewer.
+
+126
+00:09:35,617 --> 00:09:40,590
+A small MLP then projects 5120 dims down to 3584,
+
+127
+00:09:40,610 --> 00:09:43,459
+the same width as text tokens.
+
+128
+00:09:44,517 --> 00:09:49,756
+So one video token covers 28 × 28 pixels over 2 consecutive frames,
+
+129
+00:09:49,776 --> 00:09:53,256
+a small patch of one second of video.
+
+130
+00:09:53,517 --> 00:09:59,327
+One minute: 60 groups × 144 = 8640 video tokens,
+
+131
+00:09:59,347 --> 00:10:02,893
+about 125× fewer than without cutting.
+
+132
+00:10:03,650 --> 00:10:05,977
+Section summary.
+
+133
+00:10:08,217 --> 00:10:11,362
+How to answer visual encoding in an interview.
+
+134
+00:10:14,117 --> 00:10:17,689
+Now sound. Sound is air vibrating:
+
+135
+00:10:17,709 --> 00:10:20,897
+pressure going up and down.
+
+136
+00:10:20,917 --> 00:10:25,659
+A microphone measures air pressure at short intervals, recording a number
+
+137
+00:10:25,679 --> 00:10:27,775
+called a sample.
+
+138
+00:10:28,517 --> 00:10:31,509
+Measurements per second is the sample rate.
+
+139
+00:10:31,529 --> 00:10:38,076
+Qwen2.5-Omni uses 16 kHz throughout: 16000 samples per second.
+
+140
+00:10:38,317 --> 00:10:43,642
+16 samples per ms; 960,000 per minute.
+
+141
+00:10:44,383 --> 00:10:48,345
+Frequency is vibrations per second, measured in Hz.
+
+142
+00:10:48,365 --> 00:10:53,818
+At 200 Hz one cycle takes 5 ms, exactly 80 samples.
+
+143
+00:10:54,250 --> 00:10:57,927
+16 kHz can capture sounds up to 8 kHz,
+
+144
+00:10:57,947 --> 00:11:01,676
+and most speech information lies below that.
+
+145
+00:11:02,417 --> 00:11:06,864
+A single sample says nothing about the sound; analyze short segments:
+
+146
+00:11:06,884 --> 00:11:12,640
+each 25 ms = 400 samples, called a window.
+
+147
+00:11:12,883 --> 00:11:17,763
+The window hops forward 10 ms, i.e. 160 samples;
+
+148
+00:11:17,783 --> 00:11:21,114
+adjacent windows overlap by 15 ms.
+
+149
+00:11:22,050 --> 00:11:28,744
+One window per 10 ms: 100 per second, 3000 in 30 s.
+
+150
+00:11:29,483 --> 00:11:35,127
+Each window gets an FFT, giving a spectrum: the strength of each frequency.
+
+151
+00:11:35,147 --> 00:11:38,988
+400 samples become 201 frequency bins.
+
+152
+00:11:39,250 --> 00:11:44,117
+Bin spacing is 16000 ÷ 400 = 40 Hz:
+
+153
+00:11:44,137 --> 00:11:47,683
+bin k is k × 40 Hz.
+
+154
+00:11:47,917 --> 00:11:51,246
+Toy example: a sound of 200 Hz plus 600 Hz
+
+155
+00:11:51,266 --> 00:11:55,431
+shows one peak at bin 5 and one at bin 15.
+
+156
+00:11:56,683 --> 00:11:59,009
+Section summary.
+
+157
+00:12:01,750 --> 00:12:06,472
+Human ears resolve low frequencies more finely. The mel scale follows the ear:
+
+158
+00:12:06,492 --> 00:12:10,287
+fine bands at low frequencies, coarse at high.
+
+159
+00:12:10,550 --> 00:12:16,318
+Omni uses 128 mel bands: 42 in 0–1 kHz,
+
+160
+00:12:16,338 --> 00:12:19,964
+only 28 in 4–8 kHz.
+
+161
+00:12:20,517 --> 00:12:23,904
+Then take the log to compress the gap between loud and quiet:
+
+162
+00:12:23,924 --> 00:12:27,763
+each window ends up as 128 numbers.
+
+163
+00:12:28,717 --> 00:12:34,318
+Lay windows out as columns to get a log-mel spectrogram: time on the x-axis,
+
+164
+00:12:34,338 --> 00:12:37,923
+128 mel bands on the y-axis.
+
+165
+00:12:39,683 --> 00:12:44,196
+The encoder comes from Whisper-large-v3: first two conv layers,
+
+166
+00:12:44,216 --> 00:12:49,424
+the second with stride 2, turning 3000 frames into 1500.
+
+167
+00:12:50,183 --> 00:12:54,976
+Then 32 Transformer layers. Then adjacent pairs are averaged,
+
+168
+00:12:54,996 --> 00:13:00,745
+called pooling: 1500 → 750, about 40 ms each.
+
+169
+00:13:00,983 --> 00:13:06,607
+Finally a linear layer projects to 3584 dims: 25 audio tokens per second,
+
+170
+00:13:06,627 --> 00:13:09,352
+1500 per minute.
+
+171
+00:13:10,383 --> 00:13:14,950
+Versus 144 per second for video, audio is far cheaper;
+
+172
+00:13:14,970 --> 00:13:19,928
+but it doesn't scale with fps, so lowering fps saves nothing here.
+
+173
+00:13:20,683 --> 00:13:23,987
+Common misconception: audio = subtitles.
+
+174
+00:13:25,750 --> 00:13:28,077
+Section summary.
+
+175
+00:13:30,317 --> 00:13:33,371
+How to answer the audio pathway in an interview.
+
+176
+00:13:35,617 --> 00:13:37,120
+This episode's tally:
+
+177
+00:13:37,140 --> 00:13:40,862
+1 minute of video = 8640 video
+
+178
+00:13:40,882 --> 00:13:44,598
+tokens + 1500 audio tokens.
+
+179
+00:13:45,150 --> 00:13:46,357
+Next episode:
+
+180
+00:13:46,377 --> 00:13:50,146
+how they're ordered in time, how positions are encoded,
+
+181
+00:13:50,166 --> 00:13:54,210
+how they fit the budget, and how they become an answer.
+
+182
+00:13:56,750 --> 00:13:58,597
+Key takeaways
+
+183
+00:13:58,617 --> 00:14:04,663
+Video = frames + an audio track; frames are pixels, a pixel is 3 numbers
+
+184
+00:14:04,683 --> 00:14:09,628
+Uncut, 1 min of 720p needs ~1.08M tokens,
+
+185
+00:14:09,648 --> 00:14:13,197
+while the context is only 32768
+
+186
+00:14:13,217 --> 00:14:19,697
+Frame sampling cuts time: at 2 fps, 1800 frames become 120
+
+187
+00:14:19,717 --> 00:14:24,997
+Cut patches → stack two frames → linear layer → within-group attention
+
+188
+00:14:25,017 --> 00:14:30,981
+2×2 merge: one token covers 28×28 pixels × 2 frames,
+
+189
+00:14:31,001 --> 00:14:33,430
+144 per second
+
+190
+00:14:33,450 --> 00:14:34,451
+Audio:
+
+191
+00:14:34,471 --> 00:14:38,815
+16 kHz → 128-dim log-mel
+
+192
+00:14:38,835 --> 00:14:41,795
+→ one token every 40 ms
+

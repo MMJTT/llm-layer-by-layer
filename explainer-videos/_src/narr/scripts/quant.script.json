@@ -1,0 +1,1050 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "量化：离群值、GPTQ 与 AWQ｜从一行数的 scale 讲起，到 INT4 权重为什么几乎不掉点",
+   "chunks": [
+    {
+     "zh": "量化：离群值、GPTQ 与 AWQ",
+     "say": "量化：离群值、GPTQ 与 AWQ。",
+     "en": "Quantization: Outliers, GPTQ and AWQ"
+    },
+    {
+     "zh": "从一行数的 scale 讲起，",
+     "say": "从一行数的 scale 讲起，",
+     "en": "Starting from the scale of a single row,"
+    },
+    {
+     "zh": "到 INT4 权重为什么几乎不掉点",
+     "say": "讲到 INT4 权重为什么几乎不掉点。",
+     "en": "to why INT4 weights barely lose accuracy"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "decode 每出 1 个 token，都要把全部权重读一遍",
+   "chunks": [
+    {
+     "zh": "decode 每出 1 个 token，都要把全部权重读一遍",
+     "say": "decode 每出 1 个 token，都要把全部权重读一遍。",
+     "en": "Every decoded token requires reading all the weights once"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个权重读 2 字节只做 1 次乘加：时间 ≥ 字节 ÷ 带宽 ≈ 7 ms",
+   "chunks": [
+    {
+     "zh": "每个权重读 2 字节只做 1 次乘加：",
+     "say": "每个权重读 2 字节，只做 1 次乘加：",
+     "en": "Each weight costs 2 bytes read for just 1 multiply-add:"
+    },
+    {
+     "zh": "时间 ≥ 字节 ÷ 带宽 ≈ 7 ms",
+     "say": "时间大于等于字节数除以带宽，约等于 7 毫秒。",
+     "en": "time ≥ bytes ÷ bandwidth ≈ 7 ms"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "压到 INT4，字节少约 4 倍，下界降到 1.8 ms",
+   "chunks": [
+    {
+     "zh": "压到 INT4，字节少约 4 倍，下界降到 1.8 ms",
+     "say": "压到 INT4，字节少约 4 倍，下界降到一点八毫秒。",
+     "en": "With INT4, ~4× fewer bytes; the lower bound drops to 1.8 ms"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "batch 1 到 16 强度都低于脊点 156：少读就快",
+   "chunks": [
+    {
+     "zh": "batch 1 到 16 强度都低于脊点 156：少读就快",
+     "say": "batch 从 1 到 16，强度都低于脊点 156：少读就快。",
+     "en": "For batch 1 to 16, intensity stays below the ridge point 156: read less, run faster"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "prefill 2048 个 token，强度 1024，是算力瓶颈",
+   "chunks": [
+    {
+     "zh": "prefill 2048 个 token，强度 1024，是算力瓶颈",
+     "say": "prefill 2048 个 token，强度 1024，是算力瓶颈。",
+     "en": "Prefill of 2048 tokens has intensity 1024: compute-bound"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "量化分三类；本期讲的都是训练后量化 PTQ",
+   "chunks": [
+    {
+     "zh": "量化分三类；本期讲的都是训练后量化 PTQ",
+     "say": "量化分三类；本期讲的都是训练后量化 PTQ。",
+     "en": "Quantization comes in three kinds; this episode covers post-training quantization (PTQ)"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：decode 受带宽限制，字节少几倍就快几倍",
+   "chunks": [
+    {
+     "zh": "面试：decode 受带宽限制，字节少几倍就快几倍",
+     "say": "面试：decode 受带宽限制，字节少几倍就快几倍。",
+     "en": "Interview: decode is bandwidth-bound; N× fewer bytes means N× faster"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "INT8 对称：s = max|x| ÷ 127，除以 s 再取整",
+   "chunks": [
+    {
+     "zh": "INT8 对称：s = max|x| ÷ 127，除以 s 再取整",
+     "say": "INT8 对称：s 等于 x 绝对值的最大值除以 127，先除以 s 再取整。",
+     "en": "INT8 symmetric: s = max|x| ÷ 127; divide by s, then round"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "取整最多差半格：误差 ≤ s/2，1.2 恰好差 0.0094",
+   "chunks": [
+    {
+     "zh": "取整最多差半格：误差 ≤ s/2，1.2 恰好差 0.0094",
+     "say": "取整最多差半格：误差小于等于 s 除以 2，一点二恰好差零点零零九四。",
+     "en": "Rounding is off by at most half a step: error ≤ s/2; 1.2 is off by exactly 0.0094"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "INT4 只剩 −7…7：s = 0.343，最大误差涨到 0.17",
+   "chunks": [
+    {
+     "zh": "INT4 只剩 −7…7：s = 0.343，最大误差涨到 0.17",
+     "say": "INT4 只剩负 7 到 7：s 等于零点三四三，最大误差涨到零点一七。",
+     "en": "INT4 only has −7…7: s = 0.343, max error rises to 0.17"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一行偏正：负半边只用到 −3，格子浪费了",
+   "chunks": [
+    {
+     "zh": "这一行偏正：负半边只用到 −3，格子浪费了",
+     "say": "这一行偏正：负半边只用到负 3，格子浪费了。",
+     "en": "This row skews positive: the negative half only reaches −3, wasting levels"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "非对称：min…max 映到 0…15，零点 z = 4",
+   "chunks": [
+    {
+     "zh": "非对称：min…max 映到 0…15，零点 z = 4",
+     "say": "非对称：把最小值到最大值映到 0 到 15，零点 z 等于 4。",
+     "en": "Asymmetric: map min…max to 0…15, with zero point z = 4"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "还原用 (q − 4) × 0.22，最大误差降到 0.10",
+   "chunks": [
+    {
+     "zh": "还原用 (q − 4) × 0.22，最大误差降到 0.10",
+     "say": "还原用 q 减 4，再乘以零点二二，最大误差降到零点一零。",
+     "en": "Dequantize with (q − 4) × 0.22; max error drops to 0.10"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：对称适合权重；非对称多存零点，适合偏一侧的激活",
+   "chunks": [
+    {
+     "zh": "面试：对称适合权重；非对称多存零点，",
+     "say": "面试：对称适合权重；非对称要多存一个零点，",
+     "en": "Interview: symmetric suits weights; asymmetric stores an extra zero point"
+    },
+    {
+     "zh": "适合偏一侧的激活",
+     "say": "适合偏向一侧的激活。",
+     "en": "and suits activations skewed to one side"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一个 scale 管多大：整张矩阵、每一行，还是每 g 个",
+   "chunks": [
+    {
+     "zh": "一个 scale 管多大：整张矩阵、每一行，还是每 g 个",
+     "say": "一个 scale 管多大：整张矩阵、每一行，还是每 g 个数？",
+     "en": "How much does one scale cover: the whole matrix, each row, or every g values?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具模型 INT4 误差：0.182 → 0.118 → 0.096",
+   "chunks": [
+    {
+     "zh": "玩具模型 INT4 误差：0.182 → 0.118 → 0.096",
+     "say": "玩具模型的 INT4 误差：零点一八二，降到零点一一八，再降到零点零九六。",
+     "en": "Toy model INT4 error: 0.182 → 0.118 → 0.096"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "per-channel：一行一个 scale，乘完再乘上，几乎免费",
+   "chunks": [
+    {
+     "zh": "per-channel：一行一个 scale，乘完再乘上，",
+     "say": "per channel：一行一个 scale，乘完再乘上，",
+     "en": "Per-channel: one scale per row, applied after the matmul,"
+    },
+    {
+     "zh": "几乎免费",
+     "say": "几乎免费。",
+     "en": "almost for free"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "per-group：scale 在求和里面变，得先反量化再乘",
+   "chunks": [
+    {
+     "zh": "per-group：scale 在求和里面变，得先反量化再乘",
+     "say": "per group：scale 在求和里面变，得先反量化再乘。",
+     "en": "Per-group: the scale changes inside the sum, so dequantize before multiplying"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "INT4 怎么存：加 8 变成 0…15，两个拼成 1 个字节",
+   "chunks": [
+    {
+     "zh": "INT4 怎么存：加 8 变成 0…15，两个拼成 1 个字节",
+     "say": "INT4 怎么存：加 8 变成 0 到 15，两个拼成 1 个字节。",
+     "en": "Storing INT4: add 8 to get 0…15, pack two into one byte"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每组 128 个加 2 字节 scale：4.125 bit，7B 约 3.6 GB",
+   "chunks": [
+    {
+     "zh": "每组 128 个加 2 字节 scale：4.125 bit，",
+     "say": "每组 128 个数，加 2 字节的 scale：一共四点一二五 bit，",
+     "en": "Each group of 128 adds a 2-byte scale: 4.125 bits per weight,"
+    },
+    {
+     "zh": "7B 约 3.6 GB",
+     "say": "7 B 模型约三点六 G B。",
+     "en": "about 3.6 GB for a 7B model"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：INT8 按行就够，INT4 要按组，g128 多 0.125 bit",
+   "chunks": [
+    {
+     "zh": "面试：INT8 按行就够，INT4 要按组，",
+     "say": "面试：INT8 按行就够，INT4 要按组，",
+     "en": "Interview: per-row is enough for INT8; INT4 needs groups,"
+    },
+    {
+     "zh": "g128 多 0.125 bit",
+     "say": "g 128 多零点一二五 bit。",
+     "en": "and g128 costs an extra 0.125 bit"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "LLM 激活里有离群通道：少数固定维度，每个 token 都很大",
+   "chunks": [
+    {
+     "zh": "LLM 激活里有离群通道：少数固定维度，",
+     "say": "LLM 的激活里有离群通道：少数固定的维度，",
+     "en": "LLM activations have outlier channels: a few fixed dimensions"
+    },
+    {
+     "zh": "每个 token 都很大",
+     "say": "在每个 token 上都很大。",
+     "en": "that are large for every token"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "按 token 分 scale 也没用：每行最大都是它，其余只剩 −1、0、1",
+   "chunks": [
+    {
+     "zh": "按 token 分 scale 也没用：每行最大都是它，",
+     "say": "按 token 分 scale 也没用：每行最大的都是它，",
+     "en": "Per-token scales don't help: it is the max of every row,"
+    },
+    {
+     "zh": "其余只剩 −1、0、1",
+     "say": "其余的数只剩负 1、0、1。",
+     "en": "leaving the rest only −1, 0, 1"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "scale 要提到求和外面：激活只能按 token 分，不能按通道",
+   "chunks": [
+    {
+     "zh": "scale 要提到求和外面：激活只能按 token 分，",
+     "say": "scale 要提到求和外面：激活只能按 token 分，",
+     "en": "The scale must factor out of the sum: activations can only be split per token,"
+    },
+    {
+     "zh": "不能按通道",
+     "say": "不能按通道分。",
+     "en": "not per channel"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "实验：第 7 通道放大 100 倍，权重列除以 100，函数不变",
+   "chunks": [
+    {
+     "zh": "实验：第 7 通道放大 100 倍，权重列除以 100，",
+     "say": "实验：把第 7 通道放大 100 倍，权重列除以 100，",
+     "en": "Experiment: scale channel 7 up 100× and divide its weight column by 100;"
+    },
+    {
+     "zh": "函数不变",
+     "say": "函数不变。",
+     "en": "the function is unchanged"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "它最大 183，步长 1.44，其余 2 左右的数只剩一两格",
+   "chunks": [
+    {
+     "zh": "它最大 183，步长 1.44，其余 2 左右的数只剩一两格",
+     "say": "它最大 183，步长一点四四，其余 2 左右的数只剩一两格。",
+     "en": "Its max is 183, step 1.44; the other values near 2 get only one or two levels"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "按 tensor 掉到 30%，按 token 39%；后两种几乎不受影响",
+   "chunks": [
+    {
+     "zh": "按 tensor 掉到 30%，按 token 39%；",
+     "say": "按 tensor 掉到百分之三十，按 token 百分之三十九；",
+     "en": "Per-tensor drops to 30%, per-token to 39%;"
+    },
+    {
+     "zh": "后两种几乎不受影响",
+     "say": "后两种几乎不受影响。",
+     "en": "the other two are barely affected"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：权重平坦好量化；激活离群值按通道出现，per-token 救不了",
+   "chunks": [
+    {
+     "zh": "面试：权重平坦好量化；激活离群值按通道出现，",
+     "say": "面试：权重平坦，好量化；激活的离群值按通道出现，",
+     "en": "Interview: weights are flat and easy to quantize; activation outliers appear per channel,"
+    },
+    {
+     "zh": "per-token 救不了",
+     "say": "per token 救不了。",
+     "en": "so per-token can't save them"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "LLM.int8()：超过 6 的列拆出来走 FP16，其余走 INT8",
+   "chunks": [
+    {
+     "zh": "LLM.int8()：超过 6 的列拆出来走 FP16，",
+     "say": "LLM int8：超过 6 的列拆出来走 FP16，",
+     "en": "LLM.int8(): columns above 6 are split off into FP16,"
+    },
+    {
+     "zh": "其余走 INT8",
+     "say": "其余走 INT8。",
+     "en": "the rest go through INT8"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "离群列用 FP16 算；其余三列很平，INT8 也算得很准",
+   "chunks": [
+    {
+     "zh": "离群列用 FP16 算；其余三列很平，INT8 也算得很准",
+     "say": "离群列用 FP16 算；其余三列很平，INT8 也算得很准。",
+     "en": "Outlier columns run in FP16; the other three are flat, so INT8 stays accurate"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "结果几乎不变；但要拆两次乘法，主要省显存，不提速",
+   "chunks": [
+    {
+     "zh": "结果几乎不变；但要拆两次乘法，主要省显存，不提速",
+     "say": "结果几乎不变；但要拆成两次乘法，主要省显存，不提速。",
+     "en": "Results barely change, but it needs two matmuls: it saves memory, not time"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "SmoothQuant：x 每个通道除以 s，W 对应行乘 s，乘积不变",
+   "chunks": [
+    {
+     "zh": "SmoothQuant：x 每个通道除以 s，W 对应行乘 s，",
+     "say": "SmoothQuant：x 的每个通道除以 s，W 的对应行乘以 s，",
+     "en": "SmoothQuant: divide each channel of x by s, multiply the matching row of W by s;"
+    },
+    {
+     "zh": "乘积不变",
+     "say": "乘积不变。",
+     "en": "the product is unchanged"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "α = 0.5 时 s = 1、1、20、1：两边最大都变成 6，y 不变",
+   "chunks": [
+    {
+     "zh": "α = 0.5 时 s = 1、1、20、1：两边最大都变成 6，",
+     "say": "阿尔法等于零点五时，s 是 1、1、20、1：两边最大值都变成 6，",
+     "en": "With α = 0.5, s = 1, 1, 20, 1: both sides now max out at 6,"
+    },
+    {
+     "zh": "y 不变",
+     "say": "y 不变。",
+     "en": "and y is unchanged"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "÷ s 离线并进前面的 RMSNorm，推理是普通 W8A8，零开销",
+   "chunks": [
+    {
+     "zh": "÷ s 离线并进前面的 RMSNorm，推理是普通 W8A8，",
+     "say": "除以 s 这一步离线并进前面的 RMSNorm，推理就是普通的 W8A8，",
+     "en": "The ÷ s is folded offline into the preceding RMSNorm; inference is plain W8A8,"
+    },
+    {
+     "zh": "零开销",
+     "say": "零开销。",
+     "en": "with zero overhead"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "扫 α：α = 0 反而更差，0.6 最低 0.0155，α = 1 又升高",
+   "chunks": [
+    {
+     "zh": "扫 α：α = 0 反而更差，0.6 最低 0.0155，",
+     "say": "扫阿尔法：阿尔法等于 0 反而更差，零点六最低，是零点零一五五，",
+     "en": "Sweeping α: α = 0 is even worse, 0.6 is lowest at 0.0155,"
+    },
+    {
+     "zh": "α = 1 又升高",
+     "say": "阿尔法等于 1 又升高。",
+     "en": "and α = 1 rises again"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：SmoothQuant 按 α 把激活难度离线搬给权重，默认 0.5",
+   "chunks": [
+    {
+     "zh": "面试：SmoothQuant 按 α 把激活难度离线搬给权重，",
+     "say": "面试：SmoothQuant 按阿尔法把激活的难度离线搬给权重，",
+     "en": "Interview: SmoothQuant shifts activation difficulty to weights offline via α,"
+    },
+    {
+     "zh": "默认 0.5",
+     "say": "默认零点五。",
+     "en": "default 0.5"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GPTQ 不求权重最近，而要这一层的输出 W·X 最接近",
+   "chunks": [
+    {
+     "zh": "GPTQ 不求权重最近，而要这一层的输出 W·X 最接近",
+     "say": "GPTQ 不求权重最接近，而是要这一层的输出 W 乘 X 最接近。",
+     "en": "GPTQ doesn't seek the closest weights, but the closest layer output W·X"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每一行的误差都是二次型，Hessian 都是 H = 2XXᵀ",
+   "chunks": [
+    {
+     "zh": "每一行的误差都是二次型，Hessian 都是 H = 2XXᵀ",
+     "say": "每一行的误差都是二次型，Hessian 都是 H 等于 2 倍的 X 乘 X 的转置。",
+     "en": "Each row's error is a quadratic form, all with the same Hessian H = 2XXᵀ"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "OBS：钉住一个权重，其余按 H⁻¹ 调整，损失增加最少",
+   "chunks": [
+    {
+     "zh": "OBS：钉住一个权重，其余按 H⁻¹ 调整，",
+     "say": "OBS：钉住一个权重，其余的按 H 的逆来调整，",
+     "en": "OBS: fix one weight and adjust the rest using H⁻¹,"
+    },
+    {
+     "zh": "损失增加最少",
+     "say": "让损失增加得最少。",
+     "en": "so the loss increases the least"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "GPTQ：所有行同一列序，一次量化一整列，共用 H⁻¹",
+   "chunks": [
+    {
+     "zh": "GPTQ：所有行同一列序，一次量化一整列，共用 H⁻¹",
+     "say": "GPTQ：所有行用同一个列顺序，一次量化一整列，共用 H 的逆。",
+     "en": "GPTQ: all rows share one column order; quantize a full column at a time, sharing H⁻¹"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小例子：3×4 的 W，格子 0.5；第 1 列先取整，记下误差",
+   "chunks": [
+    {
+     "zh": "小例子：3×4 的 W，格子 0.5；第 1 列先取整，",
+     "say": "小例子：3 乘 4 的 W，格子零点五；第 1 列先取整，",
+     "en": "Small example: a 3×4 W with step 0.5; round column 1 first"
+    },
+    {
+     "zh": "记下误差",
+     "say": "记下误差。",
+     "en": "and record the error"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "倍数 = H⁻¹ 第一行 ÷ 对角元：0.51、−2.42、−2.35",
+   "chunks": [
+    {
+     "zh": "倍数 = H⁻¹ 第一行 ÷ 对角元：",
+     "say": "倍数等于 H 的逆的第一行除以对角元：",
+     "en": "Multipliers = first row of H⁻¹ ÷ its diagonal entry:"
+    },
+    {
+     "zh": "0.51、−2.42、−2.35",
+     "say": "零点五一、负二点四二、负二点三五。",
+     "en": "0.51, −2.42, −2.35"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "后面每列减 误差 × 倍数：−1.04 变 −0.96，1.30 变 0.91",
+   "chunks": [
+    {
+     "zh": "后面每列减 误差 × 倍数：−1.04 变 −0.96，",
+     "say": "后面每一列减去误差乘以倍数：负一点零四变成负零点九六，",
+     "en": "Each later column subtracts error × multiplier: −1.04 becomes −0.96,"
+    },
+    {
+     "zh": "1.30 变 0.91",
+     "say": "一点三零变成零点九一。",
+     "en": "1.30 becomes 0.91"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 1 列定死，对剩下的列重求 H⁻¹，依次取整到最后",
+   "chunks": [
+    {
+     "zh": "第 1 列定死，对剩下的列重求 H⁻¹，依次取整到最后",
+     "say": "第 1 列定死，对剩下的列重新求 H 的逆，依次取整到最后。",
+     "en": "Freeze column 1, recompute H⁻¹ for the remaining columns, and round on to the end"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "权重误差 0.16 → 0.31 变大，输出误差 0.236 → 0.062 变小",
+   "chunks": [
+    {
+     "zh": "权重误差 0.16 → 0.31 变大，",
+     "say": "权重误差从零点一六变成零点三一，变大了；",
+     "en": "Weight error grows from 0.16 to 0.31,"
+    },
+    {
+     "zh": "输出误差 0.236 → 0.062 变小",
+     "say": "输出误差从零点二三六变成零点零六二，变小了。",
+     "en": "while output error shrinks from 0.236 to 0.062"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：权重误差越小越好。要看输出，相关的列能互相抵消",
+   "chunks": [
+    {
+     "zh": "常见误解：权重误差越小越好。要看输出，",
+     "say": "常见误解：权重误差越小越好。其实要看输出，",
+     "en": "Misconception: smaller weight error is always better. What matters is the output;"
+    },
+    {
+     "zh": "相关的列能互相抵消",
+     "say": "相关的列能互相抵消。",
+     "en": "correlated columns can cancel each other out"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "工程三招：一次 Cholesky、128 列分块更新、对角加 1%",
+   "chunks": [
+    {
+     "zh": "工程三招：",
+     "say": "工程三招：",
+     "en": "Three engineering tricks:"
+    },
+    {
+     "zh": "一次 Cholesky、128 列分块更新、对角加 1%",
+     "say": "一次 Cholesky 分解、128 列分块更新、对角加百分之一。",
+     "en": "one Cholesky, block updates of 128 columns, 1% added to the diagonal"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "整个玩具模型：INT2 时 ppl 1.999 → 1.596，几乎追平",
+   "chunks": [
+    {
+     "zh": "整个玩具模型：INT2 时 ppl 1.999 → 1.596，",
+     "say": "整个玩具模型：INT2 时 PPL 从一点九九九降到一点五九六，",
+     "en": "Full toy model: at INT2, ppl goes from 1.999 to 1.596,"
+    },
+    {
+     "zh": "几乎追平",
+     "say": "几乎追平。",
+     "en": "nearly catching up"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "要打折看：这里激活挤在低维，GPTQ 显得格外强",
+   "chunks": [
+    {
+     "zh": "要打折看：这里激活挤在低维，GPTQ 显得格外强",
+     "say": "要打折看：这里激活挤在低维，GPTQ 显得格外强。",
+     "en": "Take it with a grain of salt: activations here sit in few dimensions, flattering GPTQ"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：GPTQ 逐列取整，用 H⁻¹ 把误差推给后面的列",
+   "chunks": [
+    {
+     "zh": "面试：GPTQ 逐列取整，用 H⁻¹ 把误差推给后面的列",
+     "say": "面试：GPTQ 逐列取整，用 H 的逆把误差推给后面的列。",
+     "en": "Interview: GPTQ rounds column by column, pushing error onto later columns via H⁻¹"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "按激活留 1% 为 FP16：0.269 → 0.121；按权重、随机都没用",
+   "chunks": [
+    {
+     "zh": "按激活留 1% 为 FP16：0.269 → 0.121；",
+     "say": "按激活保留百分之一为 FP16：误差从零点二六九降到零点一二一；",
+     "en": "Keeping 1% in FP16, chosen by activation: 0.269 → 0.121;"
+    },
+    {
+     "zh": "按权重、随机都没用",
+     "say": "按权重或随机选都没用。",
+     "en": "choosing by weight or at random doesn't help"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "AWQ 不用混合精度，改成缩放：w 乘 s、x 除以 s",
+   "chunks": [
+    {
+     "zh": "AWQ 不用混合精度，改成缩放：w 乘 s、x 除以 s",
+     "say": "AWQ 不用混合精度，改成缩放：w 乘以 s，x 除以 s。",
+     "en": "AWQ skips mixed precision and scales instead: w × s, x ÷ s"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "s 不大时 Δ 不变，误差上限 (Δ/2)·|x|/s，缩小 s 倍",
+   "chunks": [
+    {
+     "zh": "s 不大时 Δ 不变，误差上限 (Δ/2)·|x|/s，",
+     "say": "s 不大时德尔塔不变，误差上限是二分之德尔塔乘以 x 的绝对值再除以 s，",
+     "en": "When s is modest, Δ stays the same; the error bound (Δ/2)·|x|/s"
+    },
+    {
+     "zh": "缩小 s 倍",
+     "say": "缩小了 s 倍。",
+     "en": "shrinks by a factor of s"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "例：Δ = 0.30，显著通道 w = 0.20、x = 20：误差 2.0",
+   "chunks": [
+    {
+     "zh": "例：Δ = 0.30，显著通道 w = 0.20、x = 20：",
+     "say": "例子：德尔塔等于零点三零，显著通道 w 等于零点二零、x 等于 20：",
+     "en": "Example: Δ = 0.30, salient channel with w = 0.20, x = 20:"
+    },
+    {
+     "zh": "误差 2.0",
+     "say": "误差是二点零。",
+     "en": "error is 2.0"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "s = 2：0.40 取整 0.30，除回去 0.15，误差减半到 1.0",
+   "chunks": [
+    {
+     "zh": "s = 2：0.40 取整 0.30，除回去 0.15，",
+     "say": "s 等于 2：零点四零取整成零点三零，除回去是零点一五，",
+     "en": "With s = 2: 0.40 rounds to 0.30, divided back gives 0.15,"
+    },
+    {
+     "zh": "误差减半到 1.0",
+     "say": "误差减半到一点零。",
+     "en": "halving the error to 1.0"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "s 太大改掉组的 max：s = 8 时 Δ 涨到 0.53，同组都变粗",
+   "chunks": [
+    {
+     "zh": "s 太大改掉组的 max：s = 8 时 Δ 涨到 0.53，",
+     "say": "s 太大会改掉组的最大值：s 等于 8 时德尔塔涨到零点五三，",
+     "en": "Too large an s changes the group max: at s = 8, Δ rises to 0.53,"
+    },
+    {
+     "zh": "同组都变粗",
+     "say": "同组的都变粗。",
+     "en": "coarsening the whole group"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以网格搜 α：s = (平均|x|)^α，搜到 0.30，误差 0.170",
+   "chunks": [
+    {
+     "zh": "所以网格搜 α：s = (平均|x|)^α，搜到 0.30，",
+     "say": "所以网格搜阿尔法：s 等于 x 绝对值平均的阿尔法次方，搜到零点三零，",
+     "en": "So grid-search α: s = (mean|x|)^α; the search finds 0.30,"
+    },
+    {
+     "zh": "误差 0.170",
+     "say": "误差零点一七零。",
+     "en": "with error 0.170"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "但玩具模型没有显著通道：AWQ 只降了 4.5%，几乎没帮上",
+   "chunks": [
+    {
+     "zh": "但玩具模型没有显著通道：AWQ 只降了 4.5%，",
+     "say": "但玩具模型没有显著通道：AWQ 只降了百分之四点五，",
+     "en": "But the toy model has no salient channels: AWQ cuts error by only 4.5%,"
+    },
+    {
+     "zh": "几乎没帮上",
+     "say": "几乎没帮上忙。",
+     "en": "barely helping"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：GPTQ 不需要数据。它靠校准集估 H，会拟合噪声",
+   "chunks": [
+    {
+     "zh": "常见误解：GPTQ 不需要数据。它靠校准集估 H，",
+     "say": "常见误解：GPTQ 不需要数据。其实它靠校准集估计 H，",
+     "en": "Misconception: GPTQ needs no data. It estimates H from a calibration set"
+    },
+    {
+     "zh": "会拟合噪声",
+     "say": "会拟合噪声。",
+     "en": "and can overfit its noise"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：GPTQ 二阶补偿、低 bit 更强；AWQ 一阶缩放、快且稳",
+   "chunks": [
+    {
+     "zh": "面试：GPTQ 二阶补偿、低 bit 更强；",
+     "say": "面试：GPTQ 是二阶补偿，低 bit 更强；",
+     "en": "Interview: GPTQ uses second-order compensation, stronger at low bits;"
+    },
+    {
+     "zh": "AWQ 一阶缩放、快且稳",
+     "say": "AWQ 是一阶缩放，快而且稳。",
+     "en": "AWQ uses first-order scaling, fast and robust"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "INT4 的格子等间距，可权重近似正态：中间密、两边稀",
+   "chunks": [
+    {
+     "zh": "INT4 的格子等间距，可权重近似正态：中间密、两边稀",
+     "say": "INT4 的格子是等间距的，可权重近似正态分布：中间密、两边稀。",
+     "en": "INT4 levels are evenly spaced, but weights are roughly normal: dense center, sparse tails"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "NF4 按正态分位数放码：误差 0.092，INT4 0.108",
+   "chunks": [
+    {
+     "zh": "NF4 按正态分位数放码：误差 0.092，INT4 0.108",
+     "say": "NF4 按正态分位数放码点：误差零点零九二，INT4 是零点一零八。",
+     "en": "NF4 places codes at normal quantiles: error 0.092 vs 0.108 for INT4"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "双重量化：absmax 再存成 FP8，0.5 → 0.127 bit",
+   "chunks": [
+    {
+     "zh": "双重量化：absmax 再存成 FP8，0.5 → 0.127 bit",
+     "say": "双重量化：absmax 再存成 FP8，从零点五 bit 降到零点一二七 bit。",
+     "en": "Double quantization: store absmax in FP8, 0.5 → 0.127 bits"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "QLoRA：NF4 底座冻结，前向临时反量化，只训练 LoRA",
+   "chunks": [
+    {
+     "zh": "QLoRA：NF4 底座冻结，前向临时反量化，只训练 LoRA",
+     "say": "QLoRA：NF4 底座冻结，前向时临时反量化，只训练 LoRA。",
+     "en": "QLoRA: frozen NF4 base, dequantized on the fly in the forward pass; only LoRA trains"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "65B 只要约 43 GB，一张 48 GB 卡就能微调",
+   "chunks": [
+    {
+     "zh": "65B 只要约 43 GB，一张 48 GB 卡就能微调",
+     "say": "65 B 模型只要约 43 G B，一张 48 G B 的卡就能微调。",
+     "en": "A 65B model needs only ~43 GB; a single 48 GB card can fine-tune it"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "W4A16 矩阵乘：读 INT4，寄存器里反量化，再用 FP16 算",
+   "chunks": [
+    {
+     "zh": "W4A16 矩阵乘：读 INT4，寄存器里反量化，",
+     "say": "W4A16 矩阵乘：读 INT4，在寄存器里反量化，",
+     "en": "W4A16 matmul: read INT4, dequantize in registers,"
+    },
+    {
+     "zh": "再用 FP16 算",
+     "say": "再用 FP16 算。",
+     "en": "then compute in FP16"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "省的是读的字节：decode 明显变快，prefill 几乎不变",
+   "chunks": [
+    {
+     "zh": "省的是读的字节：decode 明显变快，",
+     "say": "省的是读的字节：decode 明显变快，",
+     "en": "It saves bytes read: decode gets much faster,"
+    },
+    {
+     "zh": "prefill 几乎不变",
+     "say": "prefill 几乎不变。",
+     "en": "while prefill barely changes"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：INT4 处处快 4 倍。prefill 是算力瓶颈，几乎不快",
+   "chunks": [
+    {
+     "zh": "常见误解：INT4 处处快 4 倍。prefill 是算力瓶颈，",
+     "say": "常见误解：INT4 处处快 4 倍。其实 prefill 是算力瓶颈，",
+     "en": "Misconception: INT4 is 4× faster everywhere. Prefill is compute-bound"
+    },
+    {
+     "zh": "几乎不快",
+     "say": "几乎不快。",
+     "en": "and barely speeds up"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：W4A16 加速 decode；prefill 要靠 W8A8 或 FP8",
+   "chunks": [
+    {
+     "zh": "面试：W4A16 加速 decode；",
+     "say": "面试：W4A16 加速 decode；",
+     "en": "Interview: W4A16 speeds up decode;"
+    },
+    {
+     "zh": "prefill 要靠 W8A8 或 FP8",
+     "say": "prefill 要靠 W8A8 或 FP8。",
+     "en": "prefill needs W8A8 or FP8"
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点：",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "decode 看带宽：权重字节少 4 倍，就快近 4 倍",
+   "chunks": [
+    {
+     "zh": "decode 看带宽：权重字节少 4 倍，就快近 4 倍",
+     "say": "decode 看带宽：权重字节少 4 倍，就快将近 4 倍。",
+     "en": "Decode is bandwidth-bound: 4× fewer weight bytes, nearly 4× faster"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "量化 = 除以 scale 取整，误差 ≤ s/2；分组越细越准",
+   "chunks": [
+    {
+     "zh": "量化 = 除以 scale 取整，误差 ≤ s/2；",
+     "say": "量化就是除以 scale 再取整，误差小于等于 s 除以 2；",
+     "en": "Quantize = divide by scale and round, error ≤ s/2;"
+    },
+    {
+     "zh": "分组越细越准",
+     "say": "分组越细越准。",
+     "en": "finer groups are more accurate"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "激活离群值：LLM.int8() 拆列，SmoothQuant 搬给权重",
+   "chunks": [
+    {
+     "zh": "激活离群值：LLM.int8() 拆列，",
+     "say": "激活离群值：LLM int8 拆列，",
+     "en": "Activation outliers: LLM.int8() splits off columns,"
+    },
+    {
+     "zh": "SmoothQuant 搬给权重",
+     "say": "SmoothQuant 搬给权重。",
+     "en": "SmoothQuant shifts them to the weights"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "GPTQ 看输出误差，用 H⁻¹ 把误差推给后面的列",
+   "chunks": [
+    {
+     "zh": "GPTQ 看输出误差，用 H⁻¹ 把误差推给后面的列",
+     "say": "GPTQ 看输出误差，用 H 的逆把误差推给后面的列。",
+     "en": "GPTQ targets output error, pushing it onto later columns via H⁻¹"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "AWQ 放大显著通道；W4A16 只加速 decode",
+   "chunks": [
+    {
+     "zh": "AWQ 放大显著通道；W4A16 只加速 decode",
+     "say": "AWQ 放大显著通道；W4A16 只加速 decode。",
+     "en": "AWQ scales up salient channels; W4A16 only speeds up decode"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,1060 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "DeepSeek-R1：纯 RL 怎么长出推理（长版）｜GRPO、规则奖励、玩具奇偶实验、四阶段流水线、蒸馏、失败的尝试与常见误解",
+   "chunks": [
+    {
+     "zh": "DeepSeek-R1：纯 RL 怎么长出推理（长版）",
+     "say": "DeepSeek R1：纯 RL 怎么长出推理，长版",
+     "en": "DeepSeek-R1: How Pure RL Grows Reasoning (Long Version)"
+    },
+    {
+     "zh": "GRPO、规则奖励、玩具奇偶实验、四",
+     "say": "GRPO、规则奖励、玩具奇偶实验、四",
+     "en": "GRPO, rule-based rewards, a toy parity experiment, a four-"
+    },
+    {
+     "zh": "阶段流水线、蒸馏、失败的尝试与常见误解",
+     "say": "阶段流水线、蒸馏、失败的尝试与常见误解",
+     "en": "stage pipeline, distillation, failed attempts, and common myths"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "o1 带火了测试时扩展：回答前多花 token 去想，或采很多条再投票，正确率还会涨。",
+   "chunks": [
+    {
+     "zh": "o1 带火了测试时扩展：回答前多花 token 去想，",
+     "say": "o1 带火了测试时扩展：回答前多花 token 去想，",
+     "en": "o1 popularized test-time scaling: spend more tokens thinking first,"
+    },
+    {
+     "zh": "或采很多条再投票，正确率还会涨。",
+     "say": "或者采很多条再投票，正确率还会涨。",
+     "en": "or sample many answers and vote, and accuracy keeps rising."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见路线是人工推理数据，或过程奖励加搜索；R1-Zero 只用规则判分做大规模 RL。",
+   "chunks": [
+    {
+     "zh": "常见路线是人工推理数据，或过程奖励加搜索；",
+     "say": "常见路线是人工推理数据，或者过程奖励加搜索；",
+     "en": "Common routes: human-written reasoning data, or process rewards plus search;"
+    },
+    {
+     "zh": "R1-Zero 只用规则判分做大规模 RL。",
+     "say": "R1 Zero 只用规则判分做大规模 RL。",
+     "en": "R1-Zero runs large-scale RL with only rule-based grading."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "结果：AIME 15.6% → 71.0%；完整版 R1 是 79.8%，和 o1 的 79.2% 持平。",
+   "chunks": [
+    {
+     "zh": "结果：AIME 15.6% → 71.0%；完整版 R1 是 79.8%，",
+     "say": "结果：AIME 从百分之十五点六涨到百分之七十一点零；完整版 R1 是百分之七十九点八，",
+     "en": "Result: AIME 15.6% → 71.0%; the full R1 reaches 79.8%,"
+    },
+    {
+     "zh": "和 o1 的 79.2% 持平。",
+     "say": "和 o1 的百分之七十九点二持平。",
+     "en": "on par with o1's 79.2%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试一句话：可验证的结果奖励加大规模 RL，就能把长推理激发出来。",
+   "chunks": [
+    {
+     "zh": "面试一句话：可验证的结果奖励加大规模 RL，",
+     "say": "面试一句话：可验证的结果奖励加上大规模 RL，",
+     "en": "Interview one-liner: verifiable outcome rewards plus large-scale RL"
+    },
+    {
+     "zh": "就能把长推理激发出来。",
+     "say": "就能把长推理激发出来。",
+     "en": "are enough to elicit long reasoning."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先复习 GRPO：同一道题采样 G 个回答。这是玩具实验里真实的一组，G = 6。",
+   "chunks": [
+    {
+     "zh": "先复习 GRPO：同一道题采样 G 个回答。",
+     "say": "先复习 GRPO：同一道题采样 G 个回答。",
+     "en": "First, a GRPO recap: sample G answers for the same question."
+    },
+    {
+     "zh": "这是玩具实验里真实的一组，G = 6。",
+     "say": "这是玩具实验里真实的一组，G 等于 6。",
+     "en": "This is a real group from the toy experiment, with G = 6."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "规则打分：格式分 + 准确分。两个裸答案「0」其实答对了，但没有标签，得 0。",
+   "chunks": [
+    {
+     "zh": "规则打分：格式分 + 准确分。",
+     "say": "规则打分：格式分加准确分。",
+     "en": "Rule-based scoring: format reward + accuracy reward."
+    },
+    {
+     "zh": "两个裸答案「0」其实答对了，但没有标签，得 0。",
+     "say": "两个裸答案「0」其实答对了，但没有标签，得 0 分。",
+     "en": "Two bare answers \"0\" are actually correct, but lack tags, so they score 0."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "不训 critic，基线就是组内均值 7/6 ≈ 1.167，标准差 0.898。",
+   "chunks": [
+    {
+     "zh": "不训 critic，基线就是组内均值 7/6 ≈ 1.167，",
+     "say": "不训 critic，基线就是组内均值，六分之七，约等于一点一六七，",
+     "en": "No critic is trained; the baseline is the group mean 7/6 ≈ 1.167,"
+    },
+    {
+     "zh": "标准差 0.898。",
+     "say": "标准差是零点八九八。",
+     "en": "with a standard deviation of 0.898."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "A = (r − mean) / std：三个满分 +0.928，o5 −0.186，裸答案 −1.300。",
+   "chunks": [
+    {
+     "zh": "A = (r − mean) / std：三个满分 +0.928，",
+     "say": "A 等于 r 减均值，再除以标准差：三个满分是正零点九二八，",
+     "en": "A = (r − mean) / std: the three perfect scores get +0.928,"
+    },
+    {
+     "zh": "o5 −0.186，裸答案 −1.300。",
+     "say": "o5 是负零点一八六，裸答案是负一点三零零。",
+     "en": "o5 gets −0.186, and the bare answers −1.300."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "o1 直接答对，和写了步骤的 o3、o4 优势完全一样：规则奖励不看过程。",
+   "chunks": [
+    {
+     "zh": "o1 直接答对，和写了步骤的 o3、o4 优势完全一样：",
+     "say": "o1 直接答对，和写了步骤的 o3、o4 优势完全一样：",
+     "en": "o1 answers directly, with the same advantage as o3 and o4 that show steps:"
+    },
+    {
+     "zh": "规则奖励不看过程。",
+     "say": "规则奖励不看过程。",
+     "en": "rule-based rewards ignore the process."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "同一批 rollout 更新两次：第 1 次 π_θ 就是 π_old，ρ ≡ 1，clip 不会触发。",
+   "chunks": [
+    {
+     "zh": "同一批 rollout 更新两次：",
+     "say": "同一批 rollout 更新两次：",
+     "en": "Update twice on the same batch of rollouts:"
+    },
+    {
+     "zh": "第 1 次 π_θ 就是 π_old，ρ ≡ 1，",
+     "say": "第一次时，派西塔就是派 old，柔恒等于 1，",
+     "en": "on the 1st, π_θ is just π_old, so ρ ≡ 1,"
+    },
+    {
+     "zh": "clip 不会触发。",
+     "say": "clip 不会触发。",
+     "en": "and the clip never triggers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 2 次 ρ 才偏离 1：o3 里第一个「a」的 ρ = 1.203，超出 1 + ε。",
+   "chunks": [
+    {
+     "zh": "第 2 次 ρ 才偏离 1：",
+     "say": "到第二次，柔才偏离 1：",
+     "en": "Only on the 2nd does ρ deviate from 1:"
+    },
+    {
+     "zh": "o3 里第一个「a」的 ρ = 1.203，超出 1 + ε。",
+     "say": "o3 里第一个「a」的柔等于一点二零三，超出 1 加艾普西龙。",
+     "en": "for the first \"a\" in o3, ρ = 1.203, exceeding 1 + ε."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ρA = 1.116，裁剪项 1.2 × 0.928 = 1.114，取小者是常数：梯度为 0。",
+   "chunks": [
+    {
+     "zh": "ρA = 1.116，裁剪项 1.2 × 0.928 = 1.114，",
+     "say": "柔乘 A 等于一点一一六，裁剪项一点二乘以零点九二八，等于一点一一四，",
+     "en": "ρA = 1.116; the clipped term is 1.2 × 0.928 = 1.114;"
+    },
+    {
+     "zh": "取小者是常数：梯度为 0。",
+     "say": "取小者是常数：梯度为 0。",
+     "en": "the minimum is a constant, so the gradient is 0."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "KL 用 k3：x − log x − 1 ≥ 0。被压得最狠的两个裸答案离参考最远，0.68。",
+   "chunks": [
+    {
+     "zh": "KL 用 k3：x − log x − 1 ≥ 0。",
+     "say": "KL 用 k3：x 减 log x 减 1，大于等于 0。",
+     "en": "KL uses the k3 estimator: x − log x − 1 ≥ 0."
+    },
+    {
+     "zh": "被压得最狠的两个裸答案离参考最远，0.68。",
+     "say": "被压得最狠的两个裸答案离参考最远，是零点六八。",
+     "en": "The two bare answers pushed down hardest drift farthest from the reference: 0.68."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试一句话：GRPO 用组内均值当基线省掉 critic，代价是每题要采 G 次。",
+   "chunks": [
+    {
+     "zh": "面试一句话：GRPO 用组内均值当基线省掉 critic，",
+     "say": "面试一句话：GRPO 用组内均值当基线，省掉 critic，",
+     "en": "Interview one-liner: GRPO uses the group mean as baseline, dropping the critic;"
+    },
+    {
+     "zh": "代价是每题要采 G 次。",
+     "say": "代价是每题要采 G 次。",
+     "en": "the cost is sampling G times per question."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "R1-Zero 从 V3-Base 出发，不做 SFT，不用奖励模型，套个「先想再答」的模板就直接 RL。",
+   "chunks": [
+    {
+     "zh": "R1-Zero 从 V3-Base 出发，不做 SFT，",
+     "say": "R1 Zero 从 V3 Base 出发，不做 SFT，",
+     "en": "R1-Zero starts from V3-Base, with no SFT,"
+    },
+    {
+     "zh": "不用奖励模型，套个「先想再答」的模板就直接 RL。",
+     "say": "不用奖励模型，套个「先想再答」的模板就直接 RL。",
+     "en": "no reward model, just a \"think, then answer\" template and straight RL."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "奖励两条规则等权相加：格式分 + 准确分。答对 2 分，格式对但答错 1 分。",
+   "chunks": [
+    {
+     "zh": "奖励两条规则等权相加：格式分 + 准确分。",
+     "say": "奖励是两条规则等权相加：格式分加准确分。",
+     "en": "The reward adds two equally weighted rules: format + accuracy."
+    },
+    {
+     "zh": "答对 2 分，格式对但答错 1 分。",
+     "say": "答对得 2 分，格式对但答错得 1 分。",
+     "en": "Correct: 2 points; right format but wrong answer: 1 point."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "缺 think 只丢格式分；裸答案、写两个答案碰运气，都是 0 分：堵死投机。",
+   "chunks": [
+    {
+     "zh": "缺 think 只丢格式分；裸答案、写两个答案碰运气，",
+     "say": "缺 think 只丢格式分；裸答案、写两个答案碰运气，",
+     "en": "Missing think loses only the format point; bare answers or hedging with two answers"
+    },
+    {
+     "zh": "都是 0 分：堵死投机。",
+     "say": "都是 0 分：堵死投机。",
+     "en": "both score 0, closing off gaming."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "「7.0」数值等价算对；「x = 7」却判错：宁可漏判，不可误判。",
+   "chunks": [
+    {
+     "zh": "「7.0」数值等价算对；「x = 7」却判错：宁可漏判，",
+     "say": "「七点零」数值等价，算对；「x 等于 7」却判错：宁可漏判，",
+     "en": "\"7.0\" counts as numerically equal; \"x = 7\" is marked wrong: better a false negative"
+    },
+    {
+     "zh": "不可误判。",
+     "say": "不可误判。",
+     "en": "than a false positive."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "示意：长而像推理的错答可能骗过神经奖励模型；规则只比对答案，8 ≠ 7 就是 0 分。",
+   "chunks": [
+    {
+     "zh": "示意：长而像推理的错答可能骗过神经奖励模型；",
+     "say": "示意：又长又像推理的错答，可能骗过神经奖励模型；",
+     "en": "Illustration: a long, reasoning-like wrong answer may fool a neural reward model;"
+    },
+    {
+     "zh": "规则只比对答案，8 ≠ 7 就是 0 分。",
+     "say": "规则只比对答案，8 不等于 7 就是 0 分。",
+     "en": "rules only compare answers: 8 ≠ 7 means 0 points."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试一句话：RL 专挑评判者的漏洞；规则难被 hack，没有标准答案时才用奖励模型。",
+   "chunks": [
+    {
+     "zh": "面试一句话：RL 专挑评判者的漏洞；规则难被 hack，",
+     "say": "面试一句话：RL 专挑评判者的漏洞；规则很难被 hack，",
+     "en": "Interview one-liner: RL exploits the judge's loopholes; rules are hard to hack,"
+    },
+    {
+     "zh": "没有标准答案时才用奖励模型。",
+     "say": "没有标准答案时才用奖励模型。",
+     "en": "so use a reward model only when there's no ground truth."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具任务是奇偶校验：4～8 个比特左补 _ 到 8 位，问 1 的个数是奇是偶。",
+   "chunks": [
+    {
+     "zh": "玩具任务是奇偶校验：4～8 个比特左补 _ 到 8 位，",
+     "say": "玩具任务是奇偶校验：4 到 8 个比特，左边补下划线补到 8 位，",
+     "en": "The toy task is parity: 4–8 bits, left-padded with _ to 8 positions,"
+    },
+    {
+     "zh": "问 1 的个数是奇是偶。",
+     "say": "问 1 的个数是奇数还是偶数。",
+     "en": "asking whether the number of 1s is odd or even."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "只翻转一个比特，答案就跟着翻：没有局部捷径，直接答实测只有 54%～61%。",
+   "chunks": [
+    {
+     "zh": "只翻转一个比特，答案就跟着翻：没有局部捷径，",
+     "say": "只翻转一个比特，答案就跟着翻：没有局部捷径，",
+     "en": "Flipping a single bit flips the answer: there is no local shortcut;"
+    },
+    {
+     "zh": "直接答实测只有 54%～61%。",
+     "say": "直接答，实测只有百分之五十四到百分之六十一。",
+     "en": "answering directly scores only 54%–61% in practice."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "写中间步骤：从右往左，记「到目前为止的奇偶」，每步 = 上一步 ⊕ 当前比特。",
+   "chunks": [
+    {
+     "zh": "写中间步骤：从右往左，记「到目前为止的奇偶」，",
+     "say": "写中间步骤：从右往左，记「到目前为止的奇偶」，",
+     "en": "Write intermediate steps: right to left, track \"parity so far\";"
+    },
+    {
+     "zh": "每步 = 上一步 ⊕ 当前比特。",
+     "say": "每一步等于上一步异或当前比特。",
+     "en": "each step = previous step ⊕ current bit."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "___10110= 从右往左：0⊕0=0，0⊕1=1，1⊕1=0，0⊕0=0，0⊕1=1。",
+   "chunks": [
+    {
+     "zh": "___10110= 从右往左：0⊕0=0，0⊕1=1，1⊕1=0，",
+     "say": "三个下划线接 1 0 1 1 0，从右往左：0 异或 0 等于 0，0 异或 1 等于 1，1 异或 1 等于 0，",
+     "en": "___10110= right to left: 0⊕0=0, 0⊕1=1, 1⊕1=0,"
+    },
+    {
+     "zh": "0⊕0=0，0⊕1=1。",
+     "say": "0 异或 0 等于 0，0 异或 1 等于 1。",
+     "en": "0⊕0=0, 0⊕1=1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最后一步就是答案 1。思维链把一次全局计算拆成了 5 次查表。",
+   "chunks": [
+    {
+     "zh": "最后一步就是答案 1。",
+     "say": "最后一步就是答案 1。",
+     "en": "The last step is the answer: 1."
+    },
+    {
+     "zh": "思维链把一次全局计算拆成了 5 次查表。",
+     "say": "思维链把一次全局计算拆成了 5 次查表。",
+     "en": "Chain of thought splits one global computation into 5 table lookups."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "base 先在混合语料上预训练：30% 裸答案、45% 直接答、25% 写步骤，步骤里还混着 a、b。",
+   "chunks": [
+    {
+     "zh": "base 先在混合语料上预训练：",
+     "say": "base 先在混合语料上预训练：",
+     "en": "The base is first pretrained on a mixed corpus:"
+    },
+    {
+     "zh": "30% 裸答案、45% 直接答、25% 写步骤，",
+     "say": "百分之三十裸答案、百分之四十五直接答、百分之二十五写步骤，",
+     "en": "30% bare answers, 45% direct answers, 25% step-by-step,"
+    },
+    {
+     "zh": "步骤里还混着 a、b。",
+     "say": "步骤里还混着 a、b。",
+     "en": "with a and b mixed into the steps."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "强 base 写步骤 99% 答对、直接答 61%，但写步骤只占约 1/4：格式且答对仅 50.8%。",
+   "chunks": [
+    {
+     "zh": "强 base 写步骤 99% 答对、直接答 61%，",
+     "say": "强 base 写步骤时百分之九十九答对，直接答是百分之六十一，",
+     "en": "The strong base is 99% correct with steps, 61% answering directly,"
+    },
+    {
+     "zh": "但写步骤只占约 1/4：格式且答对仅 50.8%。",
+     "say": "但写步骤只占约四分之一：格式正确且答对的只有百分之五十点八。",
+     "en": "but steps are only ~1/4 of outputs: well-formatted and correct is just 50.8%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试一句话：RLVR 的任务要可验证，而且「先想再答」必须真的更容易。",
+   "chunks": [
+    {
+     "zh": "面试一句话：RLVR 的任务要可验证，",
+     "say": "面试一句话：RLVR 的任务要可验证，",
+     "en": "Interview one-liner: RLVR tasks must be verifiable,"
+    },
+    {
+     "zh": "而且「先想再答」必须真的更容易。",
+     "say": "而且「先想再答」必须真的更容易。",
+     "en": "and \"think, then answer\" must genuinely be easier."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每步 16 题 × 8 个回答，只用规则奖励：强 base 20 步奖励 1.25 → 1.91。",
+   "chunks": [
+    {
+     "zh": "每步 16 题 × 8 个回答，只用规则奖励：",
+     "say": "每步 16 道题、每题 8 个回答，只用规则奖励：",
+     "en": "Each step: 16 questions × 8 answers, rule-based rewards only:"
+    },
+    {
+     "zh": "强 base 20 步奖励 1.25 → 1.91。",
+     "say": "强 base 20 步，奖励从一点二五涨到一点九一。",
+     "en": "the strong base's reward goes 1.25 → 1.91 in 20 steps."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "同时写步骤的比例 0.28 → 0.96，长度从约 8 涨到 17：没有奖励鼓励写长。",
+   "chunks": [
+    {
+     "zh": "同时写步骤的比例 0.28 → 0.96，",
+     "say": "同时，写步骤的比例从零点二八涨到零点九六，",
+     "en": "Meanwhile the share of step-by-step answers rises 0.28 → 0.96,"
+    },
+    {
+     "zh": "长度从约 8 涨到 17：没有奖励鼓励写长。",
+     "say": "长度从约 8 涨到 17：并没有奖励鼓励写长。",
+     "en": "and length grows from ~8 to 17, though no reward encourages length."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "弱 base 慢得多：长度约 60 步才到 16，测试准确率 71%，强 base 95%。",
+   "chunks": [
+    {
+     "zh": "弱 base 慢得多：长度约 60 步才到 16，",
+     "say": "弱 base 慢得多：长度大约 60 步才到 16，",
+     "en": "The weak base is much slower: length reaches 16 only after ~60 steps;"
+    },
+    {
+     "zh": "测试准确率 71%，强 base 95%。",
+     "say": "测试准确率百分之七十一，强 base 是百分之九十五。",
+     "en": "test accuracy is 71%, vs. 95% for the strong base."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "弱 base 写步骤的比例 20% → 91%，写步骤时的准确率反而 76% → 71%：RL 在选模式。",
+   "chunks": [
+    {
+     "zh": "弱 base 写步骤的比例 20% → 91%，",
+     "say": "弱 base 写步骤的比例从百分之二十涨到百分之九十一，",
+     "en": "The weak base's share of step-by-step answers goes 20% → 91%,"
+    },
+    {
+     "zh": "写步骤时的准确率反而 76% → 71%：RL 在选模式。",
+     "say": "写步骤时的准确率反而从百分之七十六降到百分之七十一：RL 在选模式。",
+     "en": "while its accuracy with steps falls 76% → 71%: RL is selecting a mode."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "长度就是模式比例的加权：直接答 6 个 token，写 n 步要 2n + 5 个。",
+   "chunks": [
+    {
+     "zh": "长度就是模式比例的加权：直接答 6 个 token，",
+     "say": "长度就是模式比例的加权：直接答 6 个 token，",
+     "en": "Length is a mode-weighted average: a direct answer takes 6 tokens,"
+    },
+    {
+     "zh": "写 n 步要 2n + 5 个。",
+     "say": "写 n 步要 2 n 加 5 个。",
+     "en": "while n steps take 2n + 5."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "n 平均 6，2 × 6 + 5 = 17：长度停在 17，因为写完就够了。",
+   "chunks": [
+    {
+     "zh": "n 平均 6，2 × 6 + 5 = 17：长度停在 17，",
+     "say": "n 平均是 6，2 乘 6 加 5 等于 17：长度停在 17，",
+     "en": "n averages 6, and 2 × 6 + 5 = 17: length plateaus at 17"
+    },
+    {
+     "zh": "因为写完就够了。",
+     "say": "因为写完就够了。",
+     "en": "because finishing the steps is enough."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "β 太大会把策略拉回 base 的混合分布：β = 0.5 时长度只到 12.3。",
+   "chunks": [
+    {
+     "zh": "β 太大会把策略拉回 base 的混合分布：",
+     "say": "贝塔太大，会把策略拉回 base 的混合分布：",
+     "en": "Too large a β pulls the policy back to the base's mixed distribution:"
+    },
+    {
+     "zh": "β = 0.5 时长度只到 12.3。",
+     "say": "贝塔等于零点五时，长度只到十二点三。",
+     "en": "at β = 0.5, length only reaches 12.3."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "损失也有长度偏置：同样 A = −1.3，6 个 token 每个罚 0.217，21 个只罚 0.062。",
+   "chunks": [
+    {
+     "zh": "损失也有长度偏置：同样 A = −1.3，",
+     "say": "损失也有长度偏置：同样是 A 等于负一点三，",
+     "en": "The loss also has a length bias: with the same A = −1.3,"
+    },
+    {
+     "zh": "6 个 token 每个罚 0.217，21 个只罚 0.062。",
+     "say": "6 个 token 每个罚零点二一七，21 个每个只罚零点零六二。",
+     "en": "6 tokens are penalized 0.217 each, 21 tokens only 0.062 each."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试一句话：长度增长是为了答对，但也可能来自 1/|o| 的长度偏置。",
+   "chunks": [
+    {
+     "zh": "面试一句话：长度增长是为了答对，",
+     "say": "面试一句话：长度增长是为了答对，",
+     "en": "Interview one-liner: length grows in order to answer correctly,"
+    },
+    {
+     "zh": "但也可能来自 1/|o| 的长度偏置。",
+     "say": "但也可能来自 1 除以 o 的长度，这一项带来的长度偏置。",
+     "en": "but it can also come from the length bias of 1/|o|."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "放到 671B 的 V3-Base 上：AIME 15.6% → 71.0%，回答也越来越长。",
+   "chunks": [
+    {
+     "zh": "放到 671B 的 V3-Base 上：AIME 15.6% → 71.0%，",
+     "say": "放到 671 B 的 V3 Base 上：AIME 从百分之十五点六涨到百分之七十一点零，",
+     "en": "Scaled to the 671B V3-Base: AIME 15.6% → 71.0%,"
+    },
+    {
+     "zh": "回答也越来越长。",
+     "say": "回答也越来越长。",
+     "en": "and responses keep getting longer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练中途，思维链里冒出「Wait, wait. Wait.」，接着回头重查前面的步骤。",
+   "chunks": [
+    {
+     "zh": "训练中途，思维链里冒出「Wait, wait. Wait.」，",
+     "say": "训练中途，思维链里冒出「Wait，wait，Wait」，",
+     "en": "Mid-training, the CoT suddenly says \"Wait, wait. Wait.\""
+    },
+    {
+     "zh": "接着回头重查前面的步骤。",
+     "say": "接着回头重查前面的步骤。",
+     "en": "and then goes back to recheck earlier steps."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "别过度解读：后续研究发现很多 base 在 RL 前就会反思，RL 更多是在放大。",
+   "chunks": [
+    {
+     "zh": "别过度解读：",
+     "say": "别过度解读：",
+     "en": "Don't over-interpret this:"
+    },
+    {
+     "zh": "后续研究发现很多 base 在 RL 前就会反思，",
+     "say": "后续研究发现，很多 base 在 RL 之前就会反思，",
+     "en": "later work found many base models already reflect before RL;"
+    },
+    {
+     "zh": "RL 更多是在放大。",
+     "say": "RL 更多是在放大。",
+     "en": "RL mostly amplifies it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "R1-Zero 的思维链难读、中英混写：奖励只看答案对错，不管用哪种语言。",
+   "chunks": [
+    {
+     "zh": "R1-Zero 的思维链难读、中英混写：",
+     "say": "R1 Zero 的思维链难读、中英混写：",
+     "en": "R1-Zero's CoT is hard to read and mixes Chinese and English:"
+    },
+    {
+     "zh": "奖励只看答案对错，不管用哪种语言。",
+     "say": "奖励只看答案对错，不管用哪种语言。",
+     "en": "the reward checks only correctness, not which language is used."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以 R1 分四个阶段。① 冷启动：数千条可读长 CoT 做 SFT，玩具里 200 条就到 87.8%。",
+   "chunks": [
+    {
+     "zh": "所以 R1 分四个阶段。① 冷启动：",
+     "say": "所以 R1 分四个阶段。第一，冷启动：",
+     "en": "So R1 has four stages. ① Cold start:"
+    },
+    {
+     "zh": "数千条可读长 CoT 做 SFT，",
+     "say": "用数千条可读的长 CoT 做 SFT，",
+     "en": "SFT on a few thousand readable long CoTs;"
+    },
+    {
+     "zh": "玩具里 200 条就到 87.8%。",
+     "say": "玩具里 200 条就到百分之八十七点八。",
+     "en": "in the toy, 200 examples already reach 87.8%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "② 推理 RL 加语言一致性奖励，即目标语言词的占比：这句中文占 5/6，就加 5/6。",
+   "chunks": [
+    {
+     "zh": "② 推理 RL 加语言一致性奖励，即目标语言词的占比：",
+     "say": "第二，推理 RL 加上语言一致性奖励，也就是目标语言词的占比：",
+     "en": "② Reasoning RL + language-consistency reward = share of target-language words:"
+    },
+    {
+     "zh": "这句中文占 5/6，就加 5/6。",
+     "say": "这句中文占六分之五，就加六分之五。",
+     "en": "this sentence is 5/6 Chinese, so it adds 5/6."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "③ 拒绝采样：只留答对、好读、不混语言的，凑出 60 万推理 + 20 万通用。",
+   "chunks": [
+    {
+     "zh": "③ 拒绝采样：只留答对、好读、不混语言的，",
+     "say": "第三，拒绝采样：只留下答对、好读、不混语言的，",
+     "en": "③ Rejection sampling: keep only correct, readable, single-language outputs,"
+    },
+    {
+     "zh": "凑出 60 万推理 + 20 万通用。",
+     "say": "凑出 60 万条推理数据加 20 万条通用数据。",
+     "en": "yielding 600K reasoning + 200K general samples."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具里 R1-Zero 的输出过同样的过滤，443 条因混语言被扔：不能直接当数据。",
+   "chunks": [
+    {
+     "zh": "玩具里 R1-Zero 的输出过同样的过滤，",
+     "say": "玩具里，R1 Zero 的输出过同样的过滤，",
+     "en": "In the toy, R1-Zero's outputs go through the same filter:"
+    },
+    {
+     "zh": "443 条因混语言被扔：不能直接当数据。",
+     "say": "有 443 条因为混语言被扔掉：不能直接当数据。",
+     "en": "443 are dropped for language mixing, so they can't be used as data directly."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "④ 80 万条回到 V3-Base 重新 SFT，再全场景 RL：推理用规则，通用用偏好模型。",
+   "chunks": [
+    {
+     "zh": "④ 80 万条回到 V3-Base 重新 SFT，再全场景 RL：",
+     "say": "第四，把 80 万条拿回 V3 Base 重新 SFT，再做全场景 RL：",
+     "en": "④ Re-run SFT on V3-Base with the 800K samples, then all-scenario RL:"
+    },
+    {
+     "zh": "推理用规则，通用用偏好模型。",
+     "say": "推理用规则，通用用偏好模型。",
+     "en": "rules for reasoning, a preference model for general tasks."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试一句话：R1-Zero 证明纯 RL 可行，R1 用三招补齐可读性和通用性。",
+   "chunks": [
+    {
+     "zh": "面试一句话：R1-Zero 证明纯 RL 可行，",
+     "say": "面试一句话：R1 Zero 证明了纯 RL 可行，",
+     "en": "Interview one-liner: R1-Zero proves pure RL works;"
+    },
+    {
+     "zh": "R1 用三招补齐可读性和通用性。",
+     "say": "R1 用三招补齐可读性和通用性。",
+     "en": "R1 uses three tricks to add readability and generality."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "80 万条只做 SFT 喂小模型，就是 R1-Distill：7B 就有 55.5，14B 起超过 o1-mini。",
+   "chunks": [
+    {
+     "zh": "80 万条只做 SFT 喂小模型，就是 R1-Distill：",
+     "say": "80 万条只做 SFT 喂给小模型，就是 R1 Distill：",
+     "en": "SFT small models on the 800K samples alone, and you get R1-Distill:"
+    },
+    {
+     "zh": "7B 就有 55.5，14B 起超过 o1-mini。",
+     "say": "7 B 就有五十五点五，14 B 起超过 o1 mini。",
+     "en": "7B already scores 55.5, and from 14B up it beats o1-mini."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "同一个 Qwen2.5-32B-Base：直接 RL 一万多步 AIME 47.0，蒸馏 72.6。",
+   "chunks": [
+    {
+     "zh": "同一个 Qwen2.5-32B-Base：",
+     "say": "同一个 Qwen 二点五 32 B Base：",
+     "en": "Same Qwen2.5-32B-Base:"
+    },
+    {
+     "zh": "直接 RL 一万多步 AIME 47.0，蒸馏 72.6。",
+     "say": "直接 RL 一万多步，AIME 是四十七点零，蒸馏是七十二点六。",
+     "en": "direct RL for 10K+ steps gets AIME 47.0; distillation gets 72.6."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具同理：弱 base 直接 RL 71.0%，用老师数据 SFT 92.6%，老师 95.8%。",
+   "chunks": [
+    {
+     "zh": "玩具同理：弱 base 直接 RL 71.0%，",
+     "say": "玩具同理：弱 base 直接 RL 是百分之七十一点零，",
+     "en": "Same in the toy: the weak base gets 71.0% with direct RL,"
+    },
+    {
+     "zh": "用老师数据 SFT 92.6%，老师 95.8%。",
+     "say": "用老师数据 SFT 是百分之九十二点六，老师是百分之九十五点八。",
+     "en": "92.6% with SFT on teacher data; the teacher gets 95.8%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "原因：RL 只能放大自己采得到的好回答，弱模型很少采到长而对的推理；蒸馏直接抄老师。",
+   "chunks": [
+    {
+     "zh": "原因：RL 只能放大自己采得到的好回答，",
+     "say": "原因：RL 只能放大自己采得到的好回答，",
+     "en": "Why: RL can only amplify good answers the model itself samples;"
+    },
+    {
+     "zh": "弱模型很少采到长而对的推理；蒸馏直接抄老师。",
+     "say": "弱模型很少采到又长又对的推理；蒸馏则直接抄老师。",
+     "en": "weak models rarely sample long, correct reasoning; distillation copies the teacher."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试一句话：小模型先蒸馏更划算；但上限是老师，突破上限还得靠大 base 加 RL。",
+   "chunks": [
+    {
+     "zh": "面试一句话：小模型先蒸馏更划算；但上限是老师，",
+     "say": "面试一句话：小模型先蒸馏更划算；但上限是老师，",
+     "en": "Interview one-liner: for small models, distill first; but the teacher caps it,"
+    },
+    {
+     "zh": "突破上限还得靠大 base 加 RL。",
+     "say": "要突破上限还得靠大 base 加 RL。",
+     "en": "and breaking that ceiling still takes a large base plus RL."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "PRM 逐步打分：「一步」难定义，中间步难标，而且它本身是模型，会被 hack。",
+   "chunks": [
+    {
+     "zh": "PRM 逐步打分：「一步」难定义，中间步难标，",
+     "say": "PRM 逐步打分：「一步」难定义，中间步难标注，",
+     "en": "PRM grades each step: a \"step\" is ill-defined, middle steps are hard to label,"
+    },
+    {
+     "zh": "而且它本身是模型，会被 hack。",
+     "say": "而且它本身是模型，会被 hack。",
+     "en": "and it's a model itself, so it can be hacked."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MCTS：token 的搜索空间比棋盘大得多，限宽又陷局部最优，价值模型也难训准。",
+   "chunks": [
+    {
+     "zh": "MCTS：token 的搜索空间比棋盘大得多，",
+     "say": "MCTS：token 的搜索空间比棋盘大得多，",
+     "en": "MCTS: the token search space is far larger than a board game's;"
+    },
+    {
+     "zh": "限宽又陷局部最优，价值模型也难训准。",
+     "say": "限宽又会陷入局部最优，价值模型也难训准。",
+     "en": "limiting width traps it in local optima, and value models are hard to train well."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "共同点：都靠一个会被钻空子、又难训准的评判者；R1 换成规则判分加组内比较。",
+   "chunks": [
+    {
+     "zh": "共同点：都靠一个会被钻空子、又难训准的评判者；",
+     "say": "共同点：都靠一个会被钻空子、又难训准的评判者；",
+     "en": "Common thread: both rely on a judge that can be gamed and is hard to train;"
+    },
+    {
+     "zh": "R1 换成规则判分加组内比较。",
+     "say": "R1 换成规则判分加组内比较。",
+     "en": "R1 swaps in rule-based grading plus within-group comparison."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解一：R1 是纯 RL。其实只有 R1-Zero 是；R1 还有冷启动和 80 万条 SFT。",
+   "chunks": [
+    {
+     "zh": "误解一：R1 是纯 RL。其实只有 R1-Zero 是；",
+     "say": "误解一：R1 是纯 RL。其实只有 R1 Zero 是；",
+     "en": "Myth 1: R1 is pure RL. Actually only R1-Zero is;"
+    },
+    {
+     "zh": "R1 还有冷启动和 80 万条 SFT。",
+     "say": "R1 还有冷启动和 80 万条 SFT。",
+     "en": "R1 also has a cold start and 800K SFT samples."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解二：思维链越长越好。玩具里写完就停在 17；长度还会被损失偏置推长。",
+   "chunks": [
+    {
+     "zh": "误解二：思维链越长越好。玩具里写完就停在 17；",
+     "say": "误解二：思维链越长越好。玩具里写完就停在 17；",
+     "en": "Myth 2: longer CoT is better. In the toy, length stops at 17 once done;"
+    },
+    {
+     "zh": "长度还会被损失偏置推长。",
+     "say": "长度还会被损失偏置推长。",
+     "en": "and length can also be inflated by the loss bias."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解三：aha 证明 RL 创造了推理。更准确的说法：RL 放大了 base 已有的反思。",
+   "chunks": [
+    {
+     "zh": "误解三：aha 证明 RL 创造了推理。更准确的说法：",
+     "say": "误解三：aha 证明 RL 创造了推理。更准确的说法是：",
+     "en": "Myth 3: the aha moment proves RL creates reasoning. More precisely:"
+    },
+    {
+     "zh": "RL 放大了 base 已有的反思。",
+     "say": "RL 放大了 base 已有的反思。",
+     "en": "RL amplifies reflection the base already had."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "误解四：clip 每步都起作用。只有同一批 rollout 更新多次，ρ 才会偏离 1。",
+   "chunks": [
+    {
+     "zh": "误解四：clip 每步都起作用。",
+     "say": "误解四：clip 每步都起作用。",
+     "en": "Myth 4: the clip acts on every step."
+    },
+    {
+     "zh": "只有同一批 rollout 更新多次，ρ 才会偏离 1。",
+     "say": "只有同一批 rollout 更新多次，柔才会偏离 1。",
+     "en": "Only when a rollout batch is updated multiple times does ρ deviate from 1."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "R1-Zero：模板 + 规则奖励 + GRPO，不做 SFT",
+   "chunks": [
+    {
+     "zh": "R1-Zero：模板 + 规则奖励 + GRPO，不做 SFT",
+     "say": "R1 Zero：模板加规则奖励加 GRPO，不做 SFT",
+     "en": "R1-Zero: template + rule rewards + GRPO, no SFT"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "规则奖励宁可漏判不误判，神经奖励模型会被 hack",
+   "chunks": [
+    {
+     "zh": "规则奖励宁可漏判不误判，神经奖励模型会被 hack",
+     "say": "规则奖励宁可漏判不误判，神经奖励模型会被 hack",
+     "en": "Rule rewards prefer false negatives to false positives; neural RMs get hacked"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "长度为答对而长、够用就停；aha 是放大，不是凭空创造",
+   "chunks": [
+    {
+     "zh": "长度为答对而长、够用就停；aha 是放大，",
+     "say": "长度为答对而长、够用就停；aha 是放大，",
+     "en": "Length grows to get answers right and stops when enough; aha is amplification,"
+    },
+    {
+     "zh": "不是凭空创造",
+     "say": "不是凭空创造",
+     "en": "not creation from nothing"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "R1：冷启动 → 推理 RL → 拒绝采样 → 全场景 RL",
+   "chunks": [
+    {
+     "zh": "R1：冷启动 → 推理 RL → 拒绝采样 → 全场景 RL",
+     "say": "R1：冷启动，然后推理 RL，再拒绝采样，最后全场景 RL",
+     "en": "R1: cold start → reasoning RL → rejection sampling → all-scenario RL"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "小模型先蒸馏；PRM、MCTS 都栽在可学习的评判者",
+   "chunks": [
+    {
+     "zh": "小模型先蒸馏；PRM、MCTS 都栽在可学习的评判者",
+     "say": "小模型先蒸馏；PRM、MCTS 都栽在可学习的评判者上",
+     "en": "Distill small models first; PRM and MCTS both fail on learnable judges"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,1498 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "ASR 语音转文字（上）：声音怎么变成模型能读的数字｜声音 · 采样 · 傅里叶变换 · 频谱图 · log-mel · 编码器",
+   "chunks": [
+    {
+     "zh": "ASR 语音转文字（上）：",
+     "say": "ASR 语音转文字，上集：",
+     "en": "ASR speech-to-text (Part 1):"
+    },
+    {
+     "zh": "声音怎么变成模型能读的数字｜声音 · 采样",
+     "say": "声音怎么变成模型能读的数字：声音、采样、",
+     "en": "How sound becomes numbers a model can read | Sound · Sampling"
+    },
+    {
+     "zh": "傅里叶变换 · 频谱图 · log-mel · 编码器",
+     "say": "傅里叶变换、频谱图、log mel 和编码器。",
+     "en": "Fourier transform · Spectrogram · log-mel · Encoder"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "声音是空气的振动：空气一会儿被挤密、一会儿变稀，这种疏密一路往前传。",
+   "chunks": [
+    {
+     "zh": "声音是空气的振动：空气一会儿被挤密、一会儿变稀，",
+     "say": "声音是空气的振动：空气一会儿被挤密、一会儿变稀，",
+     "en": "Sound is air vibrating: the air gets squeezed dense, then thinned out,"
+    },
+    {
+     "zh": "这种疏密一路往前传。",
+     "say": "这种疏密一路往前传。",
+     "en": "and this pattern of density travels onward."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "把各处的气压画成曲线：比平常高就往上，比平常低就往下。",
+   "chunks": [
+    {
+     "zh": "把各处的气压画成曲线：比平常高就往上，",
+     "say": "把各处的气压画成曲线：比平常高就往上，",
+     "en": "Plot the air pressure as a curve: above normal goes up,"
+    },
+    {
+     "zh": "比平常低就往下。",
+     "say": "比平常低就往下。",
+     "en": "below normal goes down."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "麦克风里有一片很薄的膜，气压一推一拉，膜就跟着前后动。",
+   "chunks": [
+    {
+     "zh": "麦克风里有一片很薄的膜，气压一推一拉，",
+     "say": "麦克风里有一片很薄的膜，气压一推一拉，",
+     "en": "A microphone has a thin diaphragm; as pressure pushes and pulls,"
+    },
+    {
+     "zh": "膜就跟着前后动。",
+     "say": "膜就跟着前后动。",
+     "en": "the diaphragm moves back and forth."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "电路把膜的位置变成电压；电压随时间变化的曲线，叫波形。",
+   "chunks": [
+    {
+     "zh": "电路把膜的位置变成电压；电压随时间变化的曲线，",
+     "say": "电路把膜的位置变成电压；电压随时间变化的曲线，",
+     "en": "A circuit turns its position into voltage; the voltage-over-time curve"
+    },
+    {
+     "zh": "叫波形。",
+     "say": "叫波形。",
+     "en": "is called the waveform."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "波形起伏一次叫一个周期；每秒有多少个周期，就是频率，单位赫兹 Hz。",
+   "chunks": [
+    {
+     "zh": "波形起伏一次叫一个周期；每秒有多少个周期，",
+     "say": "波形起伏一次叫一个周期；每秒有多少个周期，",
+     "en": "One rise and fall is a period; the number of periods per second"
+    },
+    {
+     "zh": "就是频率，单位赫兹 Hz。",
+     "say": "就是频率，单位是赫兹。",
+     "en": "is the frequency, measured in hertz (Hz)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "上面 20 毫秒有 2 个周期，每秒 100 个，就是 100 Hz；下面 4 个周期，是 200 Hz。",
+   "chunks": [
+    {
+     "zh": "上面 20 毫秒有 2 个周期，每秒 100 个，",
+     "say": "上面 20 毫秒有 2 个周期，每秒就是 100 个，",
+     "en": "Top: 2 periods in 20 ms, so 100 per second,"
+    },
+    {
+     "zh": "就是 100 Hz；下面 4 个周期，是 200 Hz。",
+     "say": "也就是 100 赫兹；下面 4 个周期，是 200 赫兹。",
+     "en": "that is 100 Hz; bottom: 4 periods, so 200 Hz."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "频率越高，音越尖。起伏的高度叫振幅：振幅变大，音高不变，只是更响。",
+   "chunks": [
+    {
+     "zh": "频率越高，音越尖。起伏的高度叫振幅：振幅变大，",
+     "say": "频率越高，音越尖。起伏的高度叫振幅：振幅变大，",
+     "en": "Higher frequency, higher pitch. The height is the amplitude: a bigger amplitude"
+    },
+    {
+     "zh": "音高不变，只是更响。",
+     "say": "音高不变，只是更响。",
+     "en": "keeps the pitch, just louder."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结一下声音本身。",
+   "chunks": [
+    {
+     "zh": "小结一下声音本身。",
+     "say": "小结一下声音本身。",
+     "en": "Recap: sound itself."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "计算机存不下连续曲线，只能每隔一小段时间量一次电压，这叫采样；每个数叫一个样本。",
+   "chunks": [
+    {
+     "zh": "计算机存不下连续曲线，",
+     "say": "计算机存不下连续曲线，",
+     "en": "A computer can't store a continuous curve;"
+    },
+    {
+     "zh": "只能每隔一小段时间量一次电压，这叫采样；",
+     "say": "只能每隔一小段时间量一次电压，这叫采样；",
+     "en": "it measures the voltage at short fixed intervals: sampling;"
+    },
+    {
+     "zh": "每个数叫一个样本。",
+     "say": "每个数叫一个样本。",
+     "en": "each number is a sample."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每秒量多少次叫采样率。语音常用 16 kHz：每秒 16000 次，两点相隔 0.0625 毫秒。",
+   "chunks": [
+    {
+     "zh": "每秒量多少次叫采样率。语音常用 16 kHz：",
+     "say": "每秒量多少次叫采样率。语音常用 16 千赫兹：",
+     "en": "Measurements per second is the sample rate. Speech often uses 16 kHz:"
+    },
+    {
+     "zh": "每秒 16000 次，两点相隔 0.0625 毫秒。",
+     "say": "每秒 16000 次，两点相隔零点零六二五毫秒。",
+     "en": "16,000 per second, 0.0625 ms apart."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "400 Hz 一个周期 1000 ÷ 400 = 2.5 毫秒，含 40 个样本；图里 5 毫秒共 80 个。",
+   "chunks": [
+    {
+     "zh": "400 Hz 一个周期 1000 ÷ 400 = 2.5 毫秒，",
+     "say": "400 赫兹一个周期是 1000 除以 400，等于二点五毫秒，",
+     "en": "At 400 Hz one period is 1000 ÷ 400 = 2.5 ms,"
+    },
+    {
+     "zh": "含 40 个样本；图里 5 毫秒共 80 个。",
+     "say": "含 40 个样本；图里 5 毫秒一共 80 个。",
+     "en": "holding 40 samples; the 5 ms shown has 80."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个样本就是一个小数。音频文件里存的是 16 位整数，除以 32768 变成 −1 到 1。",
+   "chunks": [
+    {
+     "zh": "每个样本就是一个小数。",
+     "say": "每个样本就是一个小数。",
+     "en": "Each sample is just a decimal number."
+    },
+    {
+     "zh": "音频文件里存的是 16 位整数，",
+     "say": "音频文件里存的是 16 位整数，",
+     "en": "Audio files store 16-bit integers;"
+    },
+    {
+     "zh": "除以 32768 变成 −1 到 1。",
+     "say": "除以 32768，变成负 1 到 1。",
+     "en": "dividing by 32768 maps them to −1 to 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "采样太慢会出错：每秒只量 600 次 400 Hz 的音，这些点也落在一条 200 Hz 曲线上。",
+   "chunks": [
+    {
+     "zh": "采样太慢会出错：每秒只量 600 次 400 Hz 的音，",
+     "say": "采样太慢会出错：每秒只量 600 次 400 赫兹的音，",
+     "en": "Sampling too slowly fails: measure a 400 Hz tone only 600 times a second,"
+    },
+    {
+     "zh": "这些点也落在一条 200 Hz 曲线上。",
+     "say": "这些点也落在一条 200 赫兹的曲线上。",
+     "en": "and the points also fit a 200 Hz curve."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "规律：采样率至少是最高频率的 2 倍。16 kHz 最高到 8000 Hz，对语音够用。",
+   "chunks": [
+    {
+     "zh": "规律：采样率至少是最高频率的 2 倍。",
+     "say": "规律是：采样率至少是最高频率的两倍。",
+     "en": "Rule: the sample rate must be at least twice the highest frequency."
+    },
+    {
+     "zh": "16 kHz 最高到 8000 Hz，对语音够用。",
+     "say": "16 千赫兹最高到 8000 赫兹，对语音够用。",
+     "en": "16 kHz covers up to 8000 Hz, enough for speech."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "例子声音长 1 秒：先只有 400 Hz，0.5 秒起叠上较轻的 2000 Hz。1 秒就是 16000 个数。",
+   "chunks": [
+    {
+     "zh": "例子声音长 1 秒：先只有 400 Hz，",
+     "say": "例子里的声音长 1 秒：先只有 400 赫兹，",
+     "en": "The example is 1 s long: at first only 400 Hz,"
+    },
+    {
+     "zh": "0.5 秒起叠上较轻的 2000 Hz。",
+     "say": "从零点五秒起，叠上较轻的 2000 赫兹。",
+     "en": "then from 0.5 s a quieter 2000 Hz is added."
+    },
+    {
+     "zh": "1 秒就是 16000 个数。",
+     "say": "1 秒就是 16000 个数。",
+     "en": "One second is 16,000 numbers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结：采样。",
+   "chunks": [
+    {
+     "zh": "小结：采样。",
+     "say": "小结：采样。",
+     "en": "Recap: sampling."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先说 Transformer 读什么：一串 token，每个 token 是一个向量，也就是一组数。",
+   "chunks": [
+    {
+     "zh": "先说 Transformer 读什么：一串 token，",
+     "say": "先说 Transformer 读什么：一串 token，",
+     "en": "First, what a Transformer reads: a sequence of tokens,"
+    },
+    {
+     "zh": "每个 token 是一个向量，也就是一组数。",
+     "say": "每个 token 是一个向量，也就是一组数。",
+     "en": "each token a vector, i.e. a list of numbers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "注意力让每个 token 和所有 token 都比一次：4 个 token 就有 4 × 4 = 16 个分数。",
+   "chunks": [
+    {
+     "zh": "注意力让每个 token 和所有 token 都比一次：",
+     "say": "注意力让每个 token 和所有 token 都比一次：",
+     "en": "Attention compares every token with every token:"
+    },
+    {
+     "zh": "4 个 token 就有 4 × 4 = 16 个分数。",
+     "say": "4 个 token 就有 4 乘 4，等于 16 个分数。",
+     "en": "4 tokens give 4 × 4 = 16 scores."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一个样本当一个 token：30 秒 48 万个，分数 2.3 × 10¹¹ 个，存下来要 460 GB。",
+   "chunks": [
+    {
+     "zh": "一个样本当一个 token：30 秒 48 万个，",
+     "say": "如果一个样本当一个 token：30 秒就有 48 万个，",
+     "en": "One sample per token: 30 s is 480,000 tokens,"
+    },
+    {
+     "zh": "分数 2.3 × 10¹¹ 个，存下来要 460 GB。",
+     "say": "分数有二点三乘十的十一次方个，存下来要 460 G B。",
+     "en": "2.3 × 10¹¹ scores, taking 460 GB to store."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二个问题：单个样本几乎不带意义。看同一段声音，晚 20 个样本开始……",
+   "chunks": [
+    {
+     "zh": "第二个问题：单个样本几乎不带意义。看同一段声音，",
+     "say": "第二个问题：单个样本几乎不带意义。看同一段声音，",
+     "en": "Second problem: one sample carries almost no meaning. Take the same sound"
+    },
+    {
+     "zh": "晚 20 个样本开始……",
+     "say": "晚 20 个样本开始，",
+     "en": "starting 20 samples later..."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "逐点比，每个数都变了号，相关系数 −1.00；可耳朵听来一样，只晚了 1.25 毫秒。",
+   "chunks": [
+    {
+     "zh": "逐点比，每个数都变了号，相关系数 −1.00；",
+     "say": "逐点比，每个数都变了号，相关系数是负一点零零；",
+     "en": "Point by point, every value flips sign: correlation −1.00;"
+    },
+    {
+     "zh": "可耳朵听来一样，只晚了 1.25 毫秒。",
+     "say": "可耳朵听来一样，只晚了一点二五毫秒。",
+     "en": "yet to the ear it sounds the same, just 1.25 ms later."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真正没变的，是里面有哪些频率、各有多强：两段在这一点上完全相同。",
+   "chunks": [
+    {
+     "zh": "真正没变的，是里面有哪些频率、各有多强：",
+     "say": "真正没变的，是里面有哪些频率、各有多强：",
+     "en": "What truly stays the same is which frequencies are present and how strong:"
+    },
+    {
+     "zh": "两段在这一点上完全相同。",
+     "say": "两段在这一点上完全相同。",
+     "en": "on that, the two clips are identical."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结：原始样本的两个问题。",
+   "chunks": [
+    {
+     "zh": "小结：原始样本的两个问题。",
+     "say": "小结：原始样本的两个问题。",
+     "en": "Recap: the two problems with raw samples."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "频谱：一个声音里每个频率各有多强。就像棱镜把白光拆成一道道颜色。",
+   "chunks": [
+    {
+     "zh": "频谱：一个声音里每个频率各有多强。",
+     "say": "频谱，就是一个声音里每个频率各有多强。",
+     "en": "Spectrum: how strong each frequency is in a sound."
+    },
+    {
+     "zh": "就像棱镜把白光拆成一道道颜色。",
+     "say": "就像棱镜把白光拆成一道道颜色。",
+     "en": "Like a prism splitting white light into colors."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最小的例子，只有 8 个点：慢波起伏 1 次、振幅 1；快波起伏 2 次、振幅 0.5。",
+   "chunks": [
+    {
+     "zh": "最小的例子，只有 8 个点：慢波起伏 1 次、振幅 1；",
+     "say": "最小的例子，只有 8 个点：慢波起伏 1 次，振幅 1；",
+     "en": "Smallest example, just 8 points: a slow wave, 1 cycle, amplitude 1;"
+    },
+    {
+     "zh": "快波起伏 2 次、振幅 0.5。",
+     "say": "快波起伏 2 次，振幅零点五。",
+     "en": "a fast wave, 2 cycles, amplitude 0.5."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "逐点相加，比如第 2 个点 0.707 + 0.5 = 1.207，得到我们实际听到的这串数。",
+   "chunks": [
+    {
+     "zh": "逐点相加，比如第 2 个点 0.707 + 0.5 = 1.207，",
+     "say": "逐点相加，比如第 2 个点，零点七零七加零点五，等于一点二零七，",
+     "en": "Add point by point, e.g. point 2: 0.707 + 0.5 = 1.207,"
+    },
+    {
+     "zh": "得到我们实际听到的这串数。",
+     "say": "得到我们实际听到的这串数。",
+     "en": "giving the sequence we actually hear."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "只给这 8 个数，怎么找回两个波？拿一个测试波，和它逐点相乘，再全部加起来。",
+   "chunks": [
+    {
+     "zh": "只给这 8 个数，怎么找回两个波？拿一个测试波，",
+     "say": "只给这 8 个数，怎么找回两个波？拿一个测试波，",
+     "en": "Given only these 8 numbers, how do we recover the two waves? Take a test wave,"
+    },
+    {
+     "zh": "和它逐点相乘，再全部加起来。",
+     "say": "和它逐点相乘，再全部加起来。",
+     "en": "multiply point by point, then sum it all."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "乘积是 0、0.854、1、0.146……加起来正好是 4。两个波越像，这个和就越大。",
+   "chunks": [
+    {
+     "zh": "乘积是 0、0.854、1、0.146……加起来正好是 4。",
+     "say": "乘积是 0、零点八五四、1、零点一四六，等等，加起来正好是 4。",
+     "en": "The products are 0, 0.854, 1, 0.146... summing to exactly 4."
+    },
+    {
+     "zh": "两个波越像，这个和就越大。",
+     "say": "两个波越像，这个和就越大。",
+     "en": "The more alike the two waves, the bigger the sum."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "换不同快慢的测试波各算一次：起伏 1 次得 4，2 次得 2，3 次得 0，信号里没有它。",
+   "chunks": [
+    {
+     "zh": "换不同快慢的测试波各算一次：起伏 1 次得 4，",
+     "say": "换不同快慢的测试波各算一次：起伏 1 次得 4，",
+     "en": "Try test waves of different speeds: 1 cycle scores 4,"
+    },
+    {
+     "zh": "2 次得 2，3 次得 0，信号里没有它。",
+     "say": "2 次得 2，3 次得 0，说明信号里没有它。",
+     "en": "2 cycles score 2, 3 cycles score 0: it's not in the signal."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "得分 = 振幅 × 点数 ÷ 2：1 × 8 ÷ 2 = 4，0.5 × 8 ÷ 2 = 2。两个波找回来了。",
+   "chunks": [
+    {
+     "zh": "得分 = 振幅 × 点数 ÷ 2：1 × 8 ÷ 2 = 4，",
+     "say": "得分等于振幅乘以点数除以 2：1 乘 8 除以 2，等于 4，",
+     "en": "Score = amplitude × points ÷ 2: 1 × 8 ÷ 2 = 4,"
+    },
+    {
+     "zh": "0.5 × 8 ÷ 2 = 2。两个波找回来了。",
+     "say": "零点五乘 8 除以 2，等于 2。两个波就找回来了。",
+     "en": "0.5 × 8 ÷ 2 = 2. Both waves recovered."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真实的声音不一定从 0 起步，所以每个频率同时用正弦、余弦两种测试波。",
+   "chunks": [
+    {
+     "zh": "真实的声音不一定从 0 起步，",
+     "say": "真实的声音不一定从 0 起步，",
+     "en": "Real sounds don't necessarily start at 0,"
+    },
+    {
+     "zh": "所以每个频率同时用正弦、余弦两种测试波。",
+     "say": "所以每个频率同时用正弦、余弦两种测试波。",
+     "en": "so each frequency uses both a sine and a cosine test wave."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "信号晚 2 个点开始：正弦得分 4 → 0，余弦 0 → −4；强度 √(0² + (−4)²) 还是 4。",
+   "chunks": [
+    {
+     "zh": "信号晚 2 个点开始：正弦得分 4 → 0，",
+     "say": "信号晚 2 个点开始：正弦得分从 4 变成 0，",
+     "en": "Shift the signal by 2 points: the sine score goes 4 → 0,"
+    },
+    {
+     "zh": "余弦 0 → −4；强度 √(0² + (−4)²) 还是 4。",
+     "say": "余弦从 0 变成负 4；强度是根号下 0 的平方加负 4 的平方，还是 4。",
+     "en": "cosine 0 → −4; strength √(0² + (−4)²) is still 4."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "强度只看有哪些频率、各有多强，不管波从哪开始：正好解决上一节的问题。",
+   "chunks": [
+    {
+     "zh": "强度只看有哪些频率、各有多强，不管波从哪开始：",
+     "say": "强度只看有哪些频率、各有多强，不管波从哪开始：",
+     "en": "Strength reflects only which frequencies and how strong, not the start:"
+    },
+    {
+     "zh": "正好解决上一节的问题。",
+     "say": "正好解决上一节的问题。",
+     "en": "exactly the fix for the previous section's problem."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个频率都这样算一遍就是傅里叶变换，FFT 是快速算法；N 个点得 N ÷ 2 + 1 个频率。",
+   "chunks": [
+    {
+     "zh": "每个频率都这样算一遍就是傅里叶变换，",
+     "say": "每个频率都这样算一遍，就是傅里叶变换，",
+     "en": "Doing this for every frequency is the Fourier transform;"
+    },
+    {
+     "zh": "FFT 是快速算法；N 个点得 N ÷ 2 + 1 个频率。",
+     "say": "FFT 是它的快速算法；N 个点得到 N 除以 2 加 1 个频率。",
+     "en": "FFT is the fast algorithm; N points give N ÷ 2 + 1 frequencies."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结：傅里叶变换。",
+   "chunks": [
+    {
+     "zh": "小结：傅里叶变换。",
+     "say": "小结：傅里叶变换。",
+     "en": "Recap: the Fourier transform."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "整段做 FFT 不知道频率何时出现。所以切成 25 毫秒的短片段，叫帧，里面声音近似不变。",
+   "chunks": [
+    {
+     "zh": "整段做 FFT 不知道频率何时出现。",
+     "say": "整段做 FFT，不知道频率何时出现。",
+     "en": "An FFT over the whole clip can't tell when a frequency appears."
+    },
+    {
+     "zh": "所以切成 25 毫秒的短片段，叫帧，",
+     "say": "所以切成 25 毫秒的短片段，叫帧，",
+     "en": "So we cut it into 25 ms pieces called frames,"
+    },
+    {
+     "zh": "里面声音近似不变。",
+     "say": "里面的声音近似不变。",
+     "en": "within which the sound is roughly constant."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "帧长 25 毫秒 = 400 个样本，每次挪 10 毫秒 = 160 个，叫帧移；30 秒共 3000 帧。",
+   "chunks": [
+    {
+     "zh": "帧长 25 毫秒 = 400 个样本，",
+     "say": "帧长 25 毫秒，等于 400 个样本，",
+     "en": "Frame length 25 ms = 400 samples,"
+    },
+    {
+     "zh": "每次挪 10 毫秒 = 160 个，叫帧移；",
+     "say": "每次挪 10 毫秒，等于 160 个，叫帧移；",
+     "en": "each step moves 10 ms = 160 samples, the hop;"
+    },
+    {
+     "zh": "30 秒共 3000 帧。",
+     "say": "30 秒一共 3000 帧。",
+     "en": "30 s gives 3000 frames."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "取出第 60 帧。直接切下来，两头是突然断开的；FFT 会把断口当成很多假频率。",
+   "chunks": [
+    {
+     "zh": "取出第 60 帧。直接切下来，两头是突然断开的；",
+     "say": "取出第 60 帧。直接切下来，两头是突然断开的；",
+     "en": "Take frame 60. Cut out directly, its edges break off abruptly;"
+    },
+    {
+     "zh": "FFT 会把断口当成很多假频率。",
+     "say": "FFT 会把断口当成很多假频率。",
+     "en": "the FFT treats the cut as many fake frequencies."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以先乘一个窗函数。Hann 窗中间是 1，两头平滑地降到 0。",
+   "chunks": [
+    {
+     "zh": "所以先乘一个窗函数。Hann 窗中间是 1，",
+     "say": "所以先乘一个窗函数。Hann 窗中间是 1，",
+     "en": "So first multiply by a window function. The Hann window is 1 in the middle"
+    },
+    {
+     "zh": "两头平滑地降到 0。",
+     "say": "两头平滑地降到 0。",
+     "en": "and falls smoothly to 0 at both ends."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "能量漏到别的频率叫频谱泄漏：1010 Hz 不加窗漏掉 3.4%，加 Hann 窗只剩 0.006%。",
+   "chunks": [
+    {
+     "zh": "能量漏到别的频率叫频谱泄漏：",
+     "say": "能量漏到别的频率，叫频谱泄漏：",
+     "en": "Energy spilling into other frequencies is spectral leakage:"
+    },
+    {
+     "zh": "1010 Hz 不加窗漏掉 3.4%，",
+     "say": "1010 赫兹不加窗，漏掉百分之三点四，",
+     "en": "at 1010 Hz, 3.4% leaks without a window;"
+    },
+    {
+     "zh": "加 Hann 窗只剩 0.006%。",
+     "say": "加了 Hann 窗，只剩百分之零点零零六。",
+     "en": "with a Hann window, only 0.006%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "400 个数做 FFT：201 个频率格，每格 40 Hz；每格正弦² + 余弦² 就是功率。",
+   "chunks": [
+    {
+     "zh": "400 个数做 FFT：201 个频率格，每格 40 Hz；",
+     "say": "400 个数做 FFT：得到 201 个频率格，每格 40 赫兹；",
+     "en": "An FFT of 400 numbers: 201 frequency bins, 40 Hz each;"
+    },
+    {
+     "zh": "每格正弦² + 余弦² 就是功率。",
+     "say": "每格正弦的平方加余弦的平方，就是功率。",
+     "en": "sine² + cosine² in each bin is the power."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 60 帧：400 Hz 在第 10 格，功率 2500；2000 Hz 在第 50 格，功率 625。",
+   "chunks": [
+    {
+     "zh": "第 60 帧：400 Hz 在第 10 格，功率 2500；",
+     "say": "第 60 帧里：400 赫兹在第 10 格，功率 2500；",
+     "en": "Frame 60: 400 Hz is in bin 10, power 2500;"
+    },
+    {
+     "zh": "2000 Hz 在第 50 格，功率 625。",
+     "say": "2000 赫兹在第 50 格，功率 625。",
+     "en": "2000 Hz is in bin 50, power 625."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "能手算：振幅 0.5 × 窗的总和 200 ÷ 2 = 50，平方 2500；25² = 625 同理。",
+   "chunks": [
+    {
+     "zh": "能手算：振幅 0.5 × 窗的总和 200 ÷ 2 = 50，",
+     "say": "这能手算：振幅零点五乘以窗的总和 200，再除以 2，等于 50，",
+     "en": "It checks by hand: amplitude 0.5 × window sum 200 ÷ 2 = 50,"
+    },
+    {
+     "zh": "平方 2500；25² = 625 同理。",
+     "say": "平方就是 2500；25 的平方等于 625，同理。",
+     "en": "squared is 2500; likewise 25² = 625."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每一帧都这样算，按时间排起来，就是频谱图：横轴时间，纵轴频率，越亮越强。",
+   "chunks": [
+    {
+     "zh": "每一帧都这样算，按时间排起来，就是频谱图：",
+     "say": "每一帧都这样算，按时间排起来，就是频谱图：",
+     "en": "Do this for every frame and line them up in time: the spectrogram:"
+    },
+    {
+     "zh": "横轴时间，纵轴频率，越亮越强。",
+     "say": "横轴是时间，纵轴是频率，越亮越强。",
+     "en": "x-axis time, y-axis frequency, brighter means stronger."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "400 Hz 是一条贯穿的亮线，2000 Hz 从 0.5 秒才出现。30 秒就是 [201, 3000]。",
+   "chunks": [
+    {
+     "zh": "400 Hz 是一条贯穿的亮线，",
+     "say": "400 赫兹是一条贯穿始终的亮线，",
+     "en": "400 Hz is a bright line running throughout;"
+    },
+    {
+     "zh": "2000 Hz 从 0.5 秒才出现。",
+     "say": "2000 赫兹从零点五秒才出现。",
+     "en": "2000 Hz appears only from 0.5 s."
+    },
+    {
+     "zh": "30 秒就是 [201, 3000]。",
+     "say": "30 秒就是 201 乘 3000。",
+     "en": "30 s gives [201, 3000]."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结：频谱图。",
+   "chunks": [
+    {
+     "zh": "小结：频谱图。",
+     "say": "小结：频谱图。",
+     "en": "Recap: the spectrogram."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "人耳对低频的差别敏感、对高频迟钝；可频率格是等宽的，高频那边格子太多。",
+   "chunks": [
+    {
+     "zh": "人耳对低频的差别敏感、对高频迟钝；",
+     "say": "人耳对低频的差别敏感，对高频迟钝；",
+     "en": "Ears are sensitive to low-frequency differences, dull to high ones;"
+    },
+    {
+     "zh": "可频率格是等宽的，高频那边格子太多。",
+     "say": "可频率格是等宽的，高频那边格子太多。",
+     "en": "but bins are equally wide, so there are too many at high frequencies."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "mel 刻度按人耳的感觉重排频率：上面等距的点，落到 Hz 轴上低频密、高频疏。",
+   "chunks": [
+    {
+     "zh": "mel 刻度按人耳的感觉重排频率：上面等距的点，",
+     "say": "mel 刻度按人耳的感觉重排频率：上面等距的点，",
+     "en": "The mel scale reorders frequency by perception: points evenly spaced above"
+    },
+    {
+     "zh": "落到 Hz 轴上低频密、高频疏。",
+     "say": "落到赫兹轴上，就是低频密、高频疏。",
+     "en": "land on the Hz axis dense at low and sparse at high frequencies."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "mel 轴上等距放 80 个三角形滤波器：最窄的 74 Hz 只盖 1 格，最宽的 591 Hz 盖 14 格。",
+   "chunks": [
+    {
+     "zh": "mel 轴上等距放 80 个三角形滤波器：",
+     "say": "在 mel 轴上等距放 80 个三角形滤波器：",
+     "en": "Place 80 triangular filters evenly on the mel axis:"
+    },
+    {
+     "zh": "最窄的 74 Hz 只盖 1 格，",
+     "say": "最窄的 74 赫兹，只盖 1 格，",
+     "en": "the narrowest, 74 Hz, covers just 1 bin;"
+    },
+    {
+     "zh": "最宽的 591 Hz 盖 14 格。",
+     "say": "最宽的 591 赫兹，盖 14 格。",
+     "en": "the widest, 591 Hz, covers 14 bins."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个滤波器按三角形的高度给格子加权求和：0.0199 × 2500 + 0.0050 × 625 ≈ 52.9。",
+   "chunks": [
+    {
+     "zh": "每个滤波器按三角形的高度给格子加权求和：",
+     "say": "每个滤波器按三角形的高度，给格子加权求和：",
+     "en": "Each filter takes a weighted sum of bins by its triangle height:"
+    },
+    {
+     "zh": "0.0199 × 2500 + 0.0050 × 625 ≈ 52.9。",
+     "say": "零点零一九九乘 2500，加零点零零五零乘 625，约等于五十二点九。",
+     "en": "0.0199 × 2500 + 0.0050 × 625 ≈ 52.9."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "80 个滤波器排成一个固定的 [80, 201] 矩阵，乘上功率谱，201 个频率压成 80 个。",
+   "chunks": [
+    {
+     "zh": "80 个滤波器排成一个固定的 [80, 201] 矩阵，",
+     "say": "80 个滤波器排成一个固定的 80 乘 201 的矩阵，",
+     "en": "The 80 filters form a fixed [80, 201] matrix;"
+    },
+    {
+     "zh": "乘上功率谱，201 个频率压成 80 个。",
+     "say": "乘上功率谱，201 个频率就压成了 80 个。",
+     "en": "multiplied by the power spectrum, 201 frequencies shrink to 80."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这些能量从几乎 0 到几十，差好几个数量级。取 log₁₀ 把它们压到相近的范围。",
+   "chunks": [
+    {
+     "zh": "这些能量从几乎 0 到几十，差好几个数量级。",
+     "say": "这些能量从几乎 0 到几十，差好几个数量级。",
+     "en": "These energies range from near 0 to tens, orders of magnitude apart."
+    },
+    {
+     "zh": "取 log₁₀ 把它们压到相近的范围。",
+     "say": "取以 10 为底的 log，把它们压到相近的范围。",
+     "en": "Taking log₁₀ squeezes them into a similar range."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "好处：音量翻倍，功率 × 4，取对数后每个通道只是加 0.602，响度变成一个常数偏移。",
+   "chunks": [
+    {
+     "zh": "好处：音量翻倍，功率 × 4，",
+     "say": "好处是：音量翻倍，功率变成 4 倍，",
+     "en": "The benefit: doubling the volume multiplies power by 4;"
+    },
+    {
+     "zh": "取对数后每个通道只是加 0.602，",
+     "say": "取对数后，每个通道只是加零点六零二，",
+     "en": "after the log, each channel just gains 0.602,"
+    },
+    {
+     "zh": "响度变成一个常数偏移。",
+     "say": "响度变成了一个常数偏移。",
+     "en": "so loudness becomes a constant offset."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Whisper 再截平：比最大值小 8 以上的都抬到 −6.277；再 (x + 4) ÷ 4，落到 −1～1.5。",
+   "chunks": [
+    {
+     "zh": "Whisper 再截平：",
+     "say": "Whisper 再做截平：",
+     "en": "Whisper then clamps:"
+    },
+    {
+     "zh": "比最大值小 8 以上的都抬到 −6.277；",
+     "say": "比最大值小 8 以上的，都抬到负六点二七七；",
+     "en": "anything more than 8 below the max is raised to −6.277;"
+    },
+    {
+     "zh": "再 (x + 4) ÷ 4，落到 −1～1.5。",
+     "say": "再把 x 加 4 后除以 4，落到负 1 到一点五之间。",
+     "en": "then (x + 4) ÷ 4, landing in −1 to 1.5."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "1 秒得到 [80, 100]；Whisper 固定吃 30 秒，不够补 0：[80, 3000] 就是模型输入。",
+   "chunks": [
+    {
+     "zh": "1 秒得到 [80, 100]；Whisper 固定吃 30 秒，",
+     "say": "1 秒得到 80 乘 100；Whisper 固定吃 30 秒，",
+     "en": "1 s gives [80, 100]; Whisper always takes 30 s,"
+    },
+    {
+     "zh": "不够补 0：[80, 3000] 就是模型输入。",
+     "say": "不够就补 0：80 乘 3000 就是模型的输入。",
+     "en": "zero-padded: [80, 3000] is the model input."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：mel 频谱是模型的一部分。",
+   "chunks": [
+    {
+     "zh": "常见误解：mel 频谱是模型的一部分。",
+     "say": "常见误解：mel 频谱是模型的一部分。",
+     "en": "Common misconception: the mel spectrogram is part of the model."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结：log-mel。",
+   "chunks": [
+    {
+     "zh": "小结：log-mel。",
+     "say": "小结：log mel。",
+     "en": "Recap: log-mel."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "输入是一个张量，即多维数组，形状 [80, 3000]：3000 帧，每帧 80 个数，叫 80 个通道。",
+   "chunks": [
+    {
+     "zh": "输入是一个张量，即多维数组，形状 [80, 3000]：",
+     "say": "输入是一个张量，也就是多维数组，形状是 80 乘 3000：",
+     "en": "The input is a tensor, a multi-dim array, of shape [80, 3000]:"
+    },
+    {
+     "zh": "3000 帧，每帧 80 个数，叫 80 个通道。",
+     "say": "3000 帧，每帧 80 个数，叫 80 个通道。",
+     "en": "3000 frames, 80 numbers each, called 80 channels."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先看最小的例子：一行 6 个数，和一个宽 3 的小窗 [1, 2, 1]，这个小窗叫卷积核。",
+   "chunks": [
+    {
+     "zh": "先看最小的例子：一行 6 个数，",
+     "say": "先看最小的例子：一行 6 个数，",
+     "en": "Start with the smallest example: a row of 6 numbers"
+    },
+    {
+     "zh": "和一个宽 3 的小窗 [1, 2, 1]，这个小窗叫卷积核。",
+     "say": "和一个宽 3 的小窗，1、2、1，这个小窗叫卷积核。",
+     "en": "and a width-3 window [1, 2, 1], called the convolution kernel."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两头不够 3 个数，就各补一个 0，叫填充。小窗盖住 3 个数，对应相乘再相加。",
+   "chunks": [
+    {
+     "zh": "两头不够 3 个数，就各补一个 0，叫填充。",
+     "say": "两头不够 3 个数，就各补一个 0，叫填充。",
+     "en": "The ends lack 3 numbers, so pad a 0 on each side: padding."
+    },
+    {
+     "zh": "小窗盖住 3 个数，对应相乘再相加。",
+     "say": "小窗盖住 3 个数，对应相乘再相加。",
+     "en": "The window covers 3 numbers, multiplies element-wise, and sums."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "然后往右挪一格再算一次，6 个输入得到 6 个输出：4、3、5、8、5、1。",
+   "chunks": [
+    {
+     "zh": "然后往右挪一格再算一次，6 个输入得到 6 个输出：",
+     "say": "然后往右挪一格再算一次，6 个输入得到 6 个输出：",
+     "en": "Then shift right by one and repeat; 6 inputs give 6 outputs:"
+    },
+    {
+     "zh": "4、3、5、8、5、1。",
+     "say": "4、3、5、8、5、1。",
+     "en": "4, 3, 5, 8, 5, 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "步长 2：每次挪 2 格，只剩 4、5、5，长度减半。公式：⌊(6 + 2 − 3) ÷ 2⌋ + 1 = 3。",
+   "chunks": [
+    {
+     "zh": "步长 2：每次挪 2 格，只剩 4、5、5，长度减半。",
+     "say": "步长为 2：每次挪 2 格，只剩 4、5、5，长度减半。",
+     "en": "Stride 2: move 2 each time, leaving 4, 5, 5; the length halves."
+    },
+    {
+     "zh": "公式：⌊(6 + 2 − 3) ÷ 2⌋ + 1 = 3。",
+     "say": "公式是：6 加 2 减 3，除以 2 再向下取整，然后加 1，等于 3。",
+     "en": "Formula: ⌊(6 + 2 − 3) ÷ 2⌋ + 1 = 3."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真实的第一层：卷积核同时盖住 3 帧 × 80 个通道，也就是 240 个数，算出 1 个数。",
+   "chunks": [
+    {
+     "zh": "真实的第一层：卷积核同时盖住 3 帧 × 80 个通道，",
+     "say": "真实的第一层：卷积核同时盖住 3 帧乘 80 个通道，",
+     "en": "The real first layer: the kernel covers 3 frames × 80 channels at once,"
+    },
+    {
+     "zh": "也就是 240 个数，算出 1 个数。",
+     "say": "也就是 240 个数，算出 1 个数。",
+     "en": "that is 240 numbers in, 1 number out."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这样的卷积核有 768 个，每帧就得到 768 个数，长度不变：[768, 3000]。",
+   "chunks": [
+    {
+     "zh": "这样的卷积核有 768 个，每帧就得到 768 个数，",
+     "say": "这样的卷积核有 768 个，每帧就得到 768 个数，",
+     "en": "There are 768 such kernels, so each frame gets 768 numbers;"
+    },
+    {
+     "zh": "长度不变：[768, 3000]。",
+     "say": "长度不变：768 乘 3000。",
+     "en": "the length is unchanged: [768, 3000]."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二层 768 通道进、768 出，步长 2：用刚才的公式，长度 3000 → 1500。",
+   "chunks": [
+    {
+     "zh": "第二层 768 通道进、768 出，步长 2：",
+     "say": "第二层 768 通道进、768 通道出，步长为 2：",
+     "en": "Layer 2: 768 channels in, 768 out, stride 2:"
+    },
+    {
+     "zh": "用刚才的公式，长度 3000 → 1500。",
+     "say": "用刚才的公式，长度从 3000 变成 1500。",
+     "en": "by the same formula, length 3000 → 1500."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么减半？注意力分数是长度的平方：3000² 是 900 万，1500² 是 225 万。",
+   "chunks": [
+    {
+     "zh": "为什么减半？注意力分数是长度的平方：",
+     "say": "为什么减半？注意力分数是长度的平方：",
+     "en": "Why halve it? Attention scores grow with length squared:"
+    },
+    {
+     "zh": "3000² 是 900 万，1500² 是 225 万。",
+     "say": "3000 的平方是 900 万，1500 的平方是 225 万。",
+     "en": "3000² is 9 million, 1500² is 2.25 million."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个输出位置对应 2 帧 = 20 毫秒；顺着连线往回数，它一共看到 5 帧，约 65 毫秒。",
+   "chunks": [
+    {
+     "zh": "每个输出位置对应 2 帧 = 20 毫秒；顺着连线往回数，",
+     "say": "每个输出位置对应 2 帧，也就是 20 毫秒；顺着连线往回数，",
+     "en": "Each output position covers 2 frames = 20 ms; tracing the links back,"
+    },
+    {
+     "zh": "它一共看到 5 帧，约 65 毫秒。",
+     "say": "它一共看到 5 帧，约 65 毫秒。",
+     "en": "it sees 5 frames in total, about 65 ms."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结：卷积前端。",
+   "chunks": [
+    {
+     "zh": "小结：卷积前端。",
+     "say": "小结：卷积前端。",
+     "en": "Recap: the convolutional front end."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "卷积输出转置成 [1500, 768]：1500 个 token，每个是 768 维向量，即 768 个数。",
+   "chunks": [
+    {
+     "zh": "卷积输出转置成 [1500, 768]：1500 个 token，",
+     "say": "卷积输出转置成 1500 乘 768：就是 1500 个 token，",
+     "en": "Transpose the conv output to [1500, 768]: 1500 tokens,"
+    },
+    {
+     "zh": "每个是 768 维向量，即 768 个数。",
+     "say": "每个是 768 维向量，也就是 768 个数。",
+     "en": "each a 768-dim vector, i.e. 768 numbers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "注意力：每个 token 按相似度，从所有 token 那里取信息，再加权混合。",
+   "chunks": [
+    {
+     "zh": "注意力：每个 token 按相似度，",
+     "say": "注意力：每个 token 按相似度，",
+     "en": "Attention: each token, by similarity,"
+    },
+    {
+     "zh": "从所有 token 那里取信息，再加权混合。",
+     "say": "从所有 token 那里取信息，再加权混合。",
+     "en": "pulls information from all tokens and mixes it with weights."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可它不看顺序：把 token 打乱，每个 token 算出的结果都不变。所以要告诉它位置。",
+   "chunks": [
+    {
+     "zh": "可它不看顺序：把 token 打乱，",
+     "say": "可它不看顺序：把 token 打乱，",
+     "en": "But it ignores order: shuffle the tokens,"
+    },
+    {
+     "zh": "每个 token 算出的结果都不变。所以要告诉它位置。",
+     "say": "每个 token 算出的结果都不变。所以要告诉它位置。",
+     "en": "and each token's result is unchanged. So we must tell it positions."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "办法：给每个位置加一个固定的向量，叫正弦位置编码，形状也是 [1500, 768]。",
+   "chunks": [
+    {
+     "zh": "办法：给每个位置加一个固定的向量，叫正弦位置编码，",
+     "say": "办法是：给每个位置加一个固定的向量，叫正弦位置编码，",
+     "en": "The fix: add a fixed vector per position, the sinusoidal positional encoding,"
+    },
+    {
+     "zh": "形状也是 [1500, 768]。",
+     "say": "形状也是 1500 乘 768。",
+     "en": "also of shape [1500, 768]."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前 384 维是快慢不同的 sin，后 384 维是 cos；每个位置的组合都不同，像指纹。",
+   "chunks": [
+    {
+     "zh": "前 384 维是快慢不同的 sin，后 384 维是 cos；",
+     "say": "前 384 维是快慢不同的 sin，后 384 维是 cos；",
+     "en": "The first 384 dims are sines of varying speed, the last 384 cosines;"
+    },
+    {
+     "zh": "每个位置的组合都不同，像指纹。",
+     "say": "每个位置的组合都不同，像指纹一样。",
+     "en": "each position's combination is unique, like a fingerprint."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "把它和卷积输出逐个元素相加：[1500, 768] + [1500, 768]，形状不变。",
+   "chunks": [
+    {
+     "zh": "把它和卷积输出逐个元素相加：",
+     "say": "把它和卷积输出逐个元素相加：",
+     "en": "Add it element-wise to the conv output:"
+    },
+    {
+     "zh": "[1500, 768] + [1500, 768]，形状不变。",
+     "say": "1500 乘 768 加 1500 乘 768，形状不变。",
+     "en": "[1500, 768] + [1500, 768], shape unchanged."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "接着是 12 层 Transformer：每层自注意力 + MLP；12 个头各 64 维，MLP 中间 3072。",
+   "chunks": [
+    {
+     "zh": "接着是 12 层 Transformer：每层自注意力 + MLP；",
+     "say": "接着是 12 层 Transformer：每层是自注意力加 MLP；",
+     "en": "Next come 12 Transformer layers, each self-attention + MLP;"
+    },
+    {
+     "zh": "12 个头各 64 维，MLP 中间 3072。",
+     "say": "12 个头，各 64 维，MLP 中间层是 3072。",
+     "en": "12 heads of 64 dims each, MLP hidden size 3072."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "注意力是双向的：没有因果掩码，每个位置都看整段 30 秒；形状一直是 [1500, 768]。",
+   "chunks": [
+    {
+     "zh": "注意力是双向的：没有因果掩码，",
+     "say": "注意力是双向的：没有因果掩码，",
+     "en": "Attention is bidirectional: no causal mask,"
+    },
+    {
+     "zh": "每个位置都看整段 30 秒；形状一直是 [1500, 768]。",
+     "say": "每个位置都看整段 30 秒；形状一直是 1500 乘 768。",
+     "en": "every position sees the full 30 s; the shape stays [1500, 768]."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "小结：位置与编码器。",
+   "chunks": [
+    {
+     "zh": "小结：位置与编码器。",
+     "say": "小结：位置与编码器。",
+     "en": "Recap: positions and the encoder."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "编码器输出 [1500, 768]。比如第 30 行，对应 0.60 到 0.62 秒这 20 毫秒。",
+   "chunks": [
+    {
+     "zh": "编码器输出 [1500, 768]。比如第 30 行，",
+     "say": "编码器输出 1500 乘 768。比如第 30 行，",
+     "en": "The encoder outputs [1500, 768]. Take row 30:"
+    },
+    {
+     "zh": "对应 0.60 到 0.62 秒这 20 毫秒。",
+     "say": "对应零点六零到零点六二秒这 20 毫秒。",
+     "en": "it covers the 20 ms from 0.60 to 0.62 s."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一行的 768 个数描述这 20 毫秒在发什么音；经过注意力，也已经结合了前后的声音。",
+   "chunks": [
+    {
+     "zh": "这一行的 768 个数描述这 20 毫秒在发什么音；",
+     "say": "这一行的 768 个数，描述这 20 毫秒在发什么音；",
+     "en": "Its 768 numbers describe what sound is made in those 20 ms;"
+    },
+    {
+     "zh": "经过注意力，也已经结合了前后的声音。",
+     "say": "经过注意力，也已经结合了前后的声音。",
+     "en": "through attention, they already blend in the surrounding sound."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "但它不是一个字：普通语速一个汉字大约 0.2 秒，要跨 10 个左右的位置。",
+   "chunks": [
+    {
+     "zh": "但它不是一个字：普通语速一个汉字大约 0.2 秒，",
+     "say": "但它不是一个字：普通语速下，一个汉字大约零点二秒，",
+     "en": "But it isn't a character: at normal speed a Chinese character lasts ~0.2 s,"
+    },
+    {
+     "zh": "要跨 10 个左右的位置。",
+     "say": "要跨 10 个左右的位置。",
+     "en": "spanning about 10 positions."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "回顾整条路：48 万个样本 → 3000 帧 → 201 个频率 → 80 个 mel 通道。",
+   "chunks": [
+    {
+     "zh": "回顾整条路：",
+     "say": "回顾整条路：",
+     "en": "Recap the whole pipeline:"
+    },
+    {
+     "zh": "48 万个样本 → 3000 帧 →",
+     "say": "48 万个样本，变成 3000 帧，",
+     "en": "480,000 samples → 3000 frames →"
+    },
+    {
+     "zh": "201 个频率 → 80 个 mel 通道。",
+     "say": "再到 201 个频率，再到 80 个 mel 通道。",
+     "en": "201 frequencies → 80 mel channels."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再经过卷积、位置编码和 12 层 Transformer，变成 1500 个 768 维向量。",
+   "chunks": [
+    {
+     "zh": "再经过卷积、位置编码和 12 层 Transformer，",
+     "say": "再经过卷积、位置编码和 12 层 Transformer，",
+     "en": "Then through convolution, positional encoding and 12 Transformer layers,"
+    },
+    {
+     "zh": "变成 1500 个 768 维向量。",
+     "say": "变成 1500 个 768 维的向量。",
+     "en": "it becomes 1500 vectors of 768 dims."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "上面一行都是固定计算，没有可学的参数；从卷积开始才是要训练的模型。",
+   "chunks": [
+    {
+     "zh": "上面一行都是固定计算，没有可学的参数；",
+     "say": "上面一行都是固定计算，没有可学的参数；",
+     "en": "The top row is all fixed computation with no learnable parameters;"
+    },
+    {
+     "zh": "从卷积开始才是要训练的模型。",
+     "say": "从卷积开始，才是要训练的模型。",
+     "en": "the trainable model starts at the convolution."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "实际送进模型的是 [1, 80, 3000]：多出的第一维叫 batch，表示这一批有几条音频。",
+   "chunks": [
+    {
+     "zh": "实际送进模型的是 [1, 80, 3000]：",
+     "say": "实际送进模型的是 1 乘 80 乘 3000：",
+     "en": "What actually enters the model is [1, 80, 3000]:"
+    },
+    {
+     "zh": "多出的第一维叫 batch，表示这一批有几条音频。",
+     "say": "多出的第一维叫 batch，表示这一批有几条音频。",
+     "en": "the extra first dim is the batch: how many audio clips in it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答输入和编码器。",
+   "chunks": [
+    {
+     "zh": "面试这样答输入和编码器。",
+     "say": "面试时这样回答输入和编码器。",
+     "en": "How to answer on the input and encoder in an interview."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "下集讲这 1500 个向量怎么变成文字：CTC、Whisper 的解码器，以及怎么评测。",
+   "chunks": [
+    {
+     "zh": "下集讲这 1500 个向量怎么变成文字：",
+     "say": "下集讲这 1500 个向量怎么变成文字：",
+     "en": "Next episode: how these 1500 vectors become text:"
+    },
+    {
+     "zh": "CTC、Whisper 的解码器，以及怎么评测。",
+     "say": "CTC、Whisper 的解码器，以及怎么评测。",
+     "en": "CTC, Whisper's decoder, and how to evaluate."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "声音是气压的起伏；16 kHz 采样，每秒 16000 个数",
+   "chunks": [
+    {
+     "zh": "声音是气压的起伏；16 kHz 采样，每秒 16000 个数",
+     "say": "声音是气压的起伏；用 16 千赫兹采样，每秒 16000 个数。",
+     "en": "Sound is pressure fluctuation; 16 kHz sampling, 16,000 numbers per second"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "原始样本太长，单个样本也没意义，所以先拆成频率",
+   "chunks": [
+    {
+     "zh": "原始样本太长，单个样本也没意义，所以先拆成频率",
+     "say": "原始样本太长，单个样本也没意义，所以先拆成频率。",
+     "en": "Raw samples are too long and individually meaningless, so split into frequencies"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "傅里叶变换：和各个频率的正弦、余弦比像不像",
+   "chunks": [
+    {
+     "zh": "傅里叶变换：和各个频率的正弦、余弦比像不像",
+     "say": "傅里叶变换：就是和各个频率的正弦、余弦比像不像。",
+     "en": "Fourier transform: compare against sines and cosines of each frequency"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "25 ms 帧、10 ms 帧移、Hann 窗、FFT：每帧 201 个频率格",
+   "chunks": [
+    {
+     "zh": "25 ms 帧、10 ms 帧移、Hann 窗、FFT：",
+     "say": "25 毫秒的帧、10 毫秒的帧移、Hann 窗、FFT：",
+     "en": "25 ms frames, 10 ms hop, Hann window, FFT:"
+    },
+    {
+     "zh": "每帧 201 个频率格",
+     "say": "每帧 201 个频率格。",
+     "en": "201 frequency bins per frame"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "80 个 mel 滤波器 + log₁₀ + 归一化：30 秒 → [80, 3000]",
+   "chunks": [
+    {
+     "zh": "80 个 mel 滤波器 + log₁₀ + 归一化：",
+     "say": "80 个 mel 滤波器，加上以 10 为底的 log，再归一化：",
+     "en": "80 mel filters + log₁₀ + normalization:"
+    },
+    {
+     "zh": "30 秒 → [80, 3000]",
+     "say": "30 秒变成 80 乘 3000。",
+     "en": "30 s → [80, 3000]"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "卷积步长 2 → 1500 个位置，每个 20 ms；编码器输出 [1500, 768]",
+   "chunks": [
+    {
+     "zh": "卷积步长 2 → 1500 个位置，每个 20 ms；",
+     "say": "卷积步长为 2，得到 1500 个位置，每个 20 毫秒；",
+     "en": "Conv stride 2 → 1500 positions, 20 ms each;"
+    },
+    {
+     "zh": "编码器输出 [1500, 768]",
+     "say": "编码器输出 1500 乘 768。",
+     "en": "encoder output [1500, 768]"
+    }
+   ]
+  }
+ ]
+}

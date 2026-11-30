@@ -1,0 +1,516 @@
+1
+00:00:00,050 --> 00:00:05,670
+Attention: from one hand-computed row to MHA & GQA | Scaled dot product
+
+2
+00:00:05,690 --> 00:00:10,008
+Why divide by √d · causal mask · splitting & merging heads
+
+3
+00:00:10,028 --> 00:00:12,427
+repeat_kv
+
+4
+00:00:13,283 --> 00:00:17,307
+4 tokens: I, love, eat, apple. In this head,
+
+5
+00:00:17,327 --> 00:00:20,497
+each token has a 4-dim q and k.
+
+6
+00:00:20,517 --> 00:00:25,088
+Transpose K into Kᵀ; each column is one token.
+
+7
+00:00:25,108 --> 00:00:30,121
+Row i, column j of S equals qᵢ·kⱼ.
+
+8
+00:00:30,483 --> 00:00:35,010
+"Apple" asks, "eat" answers: multiply per dimension, then sum,
+
+9
+00:00:35,030 --> 00:00:43,678
+−0.03 + 2.38 + 2.28 − 1.39 = 3.24.
+
+10
+00:00:44,017 --> 00:00:50,685
+All 16 dot products at once give QKᵀ. Rows are the asking queries,
+
+11
+00:00:50,705 --> 00:00:55,154
+columns are the keys being asked; softmax runs along each row.
+
+12
+00:00:56,217 --> 00:00:59,690
+Interview: T tokens give T² scores,
+
+13
+00:00:59,710 --> 00:01:03,124
+so attention has quadratic complexity.
+
+14
+00:01:04,883 --> 00:01:10,497
+Take the "apple" row alone and compute from scores all the way to output.
+
+15
+00:01:10,517 --> 00:01:16,697
+Step 1, scale: d = 4, so divide each score by √4 = 2.
+
+16
+00:01:16,717 --> 00:01:22,194
+Step 2: subtract the row max 1.62, so the largest becomes 0,
+
+17
+00:01:22,214 --> 00:01:24,297
+and the rest are negative.
+
+18
+00:01:24,317 --> 00:01:31,243
+Subtracting a constant changes nothing: e^(−c) cancels top and bottom;
+
+19
+00:01:31,263 --> 00:01:36,892
+without it, e^12 already overflows in fp16.
+
+20
+00:01:37,250 --> 00:01:43,996
+Step 3, exponentiate: 0.077, 0.835, 1, 0.069,
+
+21
+00:01:44,016 --> 00:01:46,955
+summing to 1.981.
+
+22
+00:01:47,217 --> 00:01:49,031
+Step 4, divide by the sum:
+
+23
+00:01:49,051 --> 00:01:58,056
+weights 0.039, 0.421, 0.505, 0.035, summing to 1.
+
+24
+00:01:58,817 --> 00:02:03,600
+Finally, weight the 4 v's: each row times its own weight;
+
+25
+00:02:03,620 --> 00:02:08,019
+"eat" keeps about half, "I" and "apple" nearly vanish.
+
+26
+00:02:09,750 --> 00:02:14,116
+Summing the columns gives the output at "apple": still 4-dim,
+
+27
+00:02:14,136 --> 00:02:17,168
+a weighted average of the rows of V.
+
+28
+00:02:17,417 --> 00:02:25,140
+All 4 rows at once: O = softmax(QKᵀ/√d)·V,
+
+29
+00:02:25,160 --> 00:02:29,256
+and the output is [4, 4], same as the input.
+
+30
+00:02:29,517 --> 00:02:33,909
+Interview: softmax runs over the key dim; each row sums to 1;
+
+31
+00:02:33,929 --> 00:02:37,445
+in practice, subtract the row max first.
+
+32
+00:02:39,183 --> 00:02:42,110
+q·k is a sum of d products.
+
+33
+00:02:42,130 --> 00:02:46,147
+Assume each dimension is independent, with mean 0 and variance 1;
+
+34
+00:02:46,167 --> 00:02:50,912
+then each term has variance 1 × 1 = 1.
+
+35
+00:02:51,350 --> 00:02:57,389
+Independent terms add their variances: Var(q·k) = d,
+
+36
+00:02:57,409 --> 00:03:00,116
+so the standard deviation is √d.
+
+37
+00:03:00,350 --> 00:03:03,403
+Measured with 2000 queries × 64
+
+38
+00:03:03,423 --> 00:03:06,384
+keys, the standard deviation is almost exactly √d.
+
+39
+00:03:06,404 --> 00:03:10,455
+Dividing by √d brings the variance back to 1.
+
+40
+00:03:12,017 --> 00:03:16,056
+d = 128: one query against 5 keys,
+
+41
+00:03:16,076 --> 00:03:19,063
+with scores on the order of ±10.
+
+42
+00:03:19,083 --> 00:03:23,970
+Plain softmax puts 0.998 on a single key,
+
+43
+00:03:23,990 --> 00:03:26,230
+almost one-hot.
+
+44
+00:03:26,250 --> 00:03:32,090
+The gradient is multiplied by ∂pᵢ/∂sᵢ = pᵢ(1−pᵢ):
+
+45
+00:03:32,110 --> 00:03:39,900
+0.998 × 0.002 ≈ 0.002, so almost no gradient flows back.
+
+46
+00:03:40,450 --> 00:03:48,389
+Divide by √128 ≈ 11.31: scores return to ±1, weights spread out,
+
+47
+00:03:48,409 --> 00:03:52,094
+and p(1−p) reaches up to 0.24.
+
+48
+00:03:52,850 --> 00:03:59,500
+Why not divide by d? Variance becomes 1/d, scores crowd near 0,
+
+49
+00:03:59,520 --> 00:04:02,428
+and the weights become nearly uniform.
+
+50
+00:04:03,683 --> 00:04:08,308
+Common misconception: after training, q and k are no longer independent,
+
+51
+00:04:08,328 --> 00:04:11,257
+so does the derivation still hold?
+
+52
+00:04:13,017 --> 00:04:19,964
+Interview: the variance is d, so divide by √d; dividing by d is too much.
+
+53
+00:04:21,717 --> 00:04:27,152
+In training the whole sentence goes in at once; position i predicts the next word
+
+54
+00:04:27,172 --> 00:04:30,063
+and must not peek at the tokens after it.
+
+55
+00:04:30,083 --> 00:04:32,238
+So before softmax,
+
+56
+00:04:32,258 --> 00:04:38,097
+replace every score in the upper triangle, j > i, with −∞.
+
+57
+00:04:38,117 --> 00:04:42,669
+Then row-wise softmax: e^(−∞) = 0,
+
+58
+00:04:42,689 --> 00:04:48,266
+so each row is shared only among itself and earlier tokens, still summing to 1.
+
+59
+00:04:48,517 --> 00:04:55,125
+Mistake 1: fill with 0. But e⁰ = 1, so future tokens still take weight;
+
+60
+00:04:55,145 --> 00:04:57,768
+"I" gets only 0.42.
+
+61
+00:04:58,017 --> 00:05:02,230
+Mistake 2: softmax first, then multiply the future by 0.
+
+62
+00:05:02,250 --> 00:05:09,417
+The "eat" row keeps only 0.557, while the correct "I" weight is 0.981.
+
+63
+00:05:09,950 --> 00:05:13,113
+Worse, the denominator still contains the "apple" score:
+
+64
+00:05:13,133 --> 00:05:18,078
+change a future word and the current output changes too.
+
+65
+00:05:18,817 --> 00:05:23,461
+Sequences in a batch differ in length, so we pad. Generation often uses left padding:
+
+66
+00:05:23,481 --> 00:05:26,230
+this one has 2 pads in front.
+
+67
+00:05:26,250 --> 00:05:30,683
+A pad row may attend to nothing: the whole row is −∞,
+
+68
+00:05:30,703 --> 00:05:37,188
+so softmax gives 0/0 = NaN. Use the dtype's minimum instead,
+
+69
+00:05:37,208 --> 00:05:39,899
+or zero out such rows.
+
+70
+00:05:40,950 --> 00:05:45,450
+Common misconception: does it matter if the mask goes before or after softmax?
+
+71
+00:05:46,683 --> 00:05:52,368
+Interview: the causal mask fills −∞ and is applied before softmax.
+
+72
+00:05:54,117 --> 00:05:58,476
+In real code, x has shape [B, T, C]:
+
+73
+00:05:58,496 --> 00:06:05,130
+here B = 1, T = 4, C = 8; multiplying by W_Q gives Q.
+
+74
+00:06:05,150 --> 00:06:07,643
+view(1, 4, 2, 4):
+
+75
+00:06:07,663 --> 00:06:11,816
+splits the last dim of 8 into 2 heads × 4 dims,
+
+76
+00:06:11,836 --> 00:06:14,581
+without moving any data.
+
+77
+00:06:15,117 --> 00:06:20,702
+transpose(1, 2) moves the head dim forward: [1, 2, 4, 4],
+
+78
+00:06:20,722 --> 00:06:23,830
+one 4×4 Q per head.
+
+79
+00:06:23,850 --> 00:06:29,300
+K and V are split the same way. @ treats (B, head) as batch dims,
+
+80
+00:06:29,320 --> 00:06:32,314
+so each head computes its own attention.
+
+81
+00:06:33,050 --> 00:06:37,230
+The same "love": head 1 gives 0.866 to itself,
+
+82
+00:06:37,250 --> 00:06:43,753
+head 2 looks more at "I". That is what multi-head buys: h distributions.
+
+83
+00:06:44,683 --> 00:06:49,306
+Merging reverses it: transpose back to [1, 4, 2, 4],
+
+84
+00:06:49,326 --> 00:06:54,769
+then contiguous, view to [1, 4, 8], and apply o_proj.
+
+85
+00:06:57,617 --> 00:07:02,381
+The most common bug is a direct view(B, h, T, d).
+
+86
+00:07:02,401 --> 00:07:05,541
+Say 3 tokens with C = 4:
+
+87
+00:07:05,561 --> 00:07:10,476
+the correct head 0 gets 0 1, 4 5, 8 9.
+
+88
+00:07:11,017 --> 00:07:15,693
+With a direct view, head 0 gets 0 1, 2 3, 4 5,
+
+89
+00:07:15,713 --> 00:07:21,855
+mixing two tokens into one head. The shape is right, and nothing errors.
+
+90
+00:07:22,617 --> 00:07:27,053
+All four projections are C × C, so parameters don't depend on head count;
+
+91
+00:07:27,073 --> 00:07:34,825
+scoring compute h × T² × d = T² × C is the same too.
+
+92
+00:07:36,983 --> 00:07:41,303
+Common misconception: more heads means more parameters?
+
+93
+00:07:42,550 --> 00:07:45,569
+Interview: split heads with view + transpose,
+
+94
+00:07:45,589 --> 00:07:49,408
+merge with transpose + contiguous + view.
+
+95
+00:07:51,150 --> 00:07:54,936
+MiniMind: 8 Q heads, 96 dims each,
+
+96
+00:07:54,956 --> 00:07:57,092
+but only 4 KV heads,
+
+97
+00:07:57,112 --> 00:08:02,817
+so k_proj and v_proj project to only 384 dims.
+
+98
+00:08:03,250 --> 00:08:06,914
+Before attention, run repeat_kv:
+
+99
+00:08:06,934 --> 00:08:10,907
+each KV head is copied to 2 adjacent Q heads.
+
+100
+00:08:11,150 --> 00:08:15,776
+A small example: 2 KV heads, each copied 4 times.
+
+101
+00:08:15,796 --> 00:08:21,411
+Heads 0–3 are all 0 1 2; heads 4–7 are all 3 4 5.
+
+102
+00:08:21,650 --> 00:08:24,855
+expand then reshape is equivalent to repeat_interleave;
+
+103
+00:08:24,875 --> 00:08:29,971
+repeat would give 0 1 0 1, pairing the groups wrong.
+
+104
+00:08:30,717 --> 00:08:33,644
+What shrinks: K/V parameters,
+
+105
+00:08:33,664 --> 00:08:36,239
+the KV cache, and the bandwidth to read it;
+
+106
+00:08:36,259 --> 00:08:40,392
+not a single Q head is dropped, so FLOPs stay the same.
+
+107
+00:08:41,450 --> 00:08:50,649
+Parameters per layer: MHA 2,359,296; GQA 1,769,472,
+
+108
+00:08:50,669 --> 00:08:56,900
+25% fewer; MQA 1,327,104.
+
+109
+00:08:58,650 --> 00:09:05,634
+KV cache: 8 layers, 32K context: MHA needs 768 MB,
+
+110
+00:09:05,654 --> 00:09:11,715
+GQA 384 MB, and MQA only 96 MB.
+
+111
+00:09:13,550 --> 00:09:18,893
+The cost is expressiveness: the more sharing, the less K/V to go around.
+
+112
+00:09:18,913 --> 00:09:23,874
+MQA loses noticeable accuracy; GQA stays close to MHA.
+
+113
+00:09:24,117 --> 00:09:27,995
+Common misconception: does GQA make several heads share Q?
+
+114
+00:09:29,250 --> 00:09:34,903
+Interview: GQA saves KV cache and bandwidth, not FLOPs.
+
+115
+00:09:36,650 --> 00:09:41,694
+Does a larger weight mean more importance? The output is Σ aⱼvⱼ,
+
+116
+00:09:41,714 --> 00:09:47,144
+so the contribution depends on the length of aⱼvⱼ, not just aⱼ.
+
+117
+00:09:47,683 --> 00:09:52,219
+"Eat" has the top weight 0.505, but v_love is longer:
+
+118
+00:09:52,239 --> 00:09:58,080
+after multiplying, "love" is 0.960, overtaking "eat" at 0.949.
+
+119
+00:09:58,417 --> 00:10:03,163
+Besides, W_O, residuals, other heads and other layers come after,
+
+120
+00:10:03,183 --> 00:10:06,744
+so one weight map cannot explain the model.
+
+121
+00:10:06,983 --> 00:10:12,235
+Interview: attention weights are mixing coefficients, not explanations.
+
+122
+00:10:13,783 --> 00:10:15,630
+Key takeaways
+
+123
+00:10:15,650 --> 00:10:19,223
+Softmax runs over the key dim; each row sums to 1;
+
+124
+00:10:19,243 --> 00:10:22,063
+the output is a weighted average of V.
+
+125
+00:10:22,083 --> 00:10:28,830
+Var(q·k) = d; dividing by √d prevents softmax saturation.
+
+126
+00:10:28,850 --> 00:10:34,530
+Mask with −∞ before softmax; a fully masked row yields NaN.
+
+127
+00:10:34,550 --> 00:10:39,530
+Split heads with view + transpose; parameters and FLOPs stay the same.
+
+128
+00:10:39,550 --> 00:10:44,063
+GQA shares K/V: smaller cache, same FLOPs.
+
+129
+00:10:44,083 --> 00:10:48,384
+Attention weights are mixing coefficients, not importance.
+
