@@ -15,6 +15,8 @@ CUSTOM = {
     "minimind": "mini mind", "deltanet": "delta net", "smoothquant": "smooth quant",
     "pagedattention": "paged attention", "nvlink": "n v link", "rlhf": "r l h f",
     "logits": "lodge its", "logit": "lodge it", "prefill": "pre fill", "warmup": "warm up",
+    "mel": "梅尔", "whisperx": "whisper x", "fbank": "f bank", "embedding": "em bedding",
+    "embeddings": "em beddings", "tokenizer": "token izer",
 }
 
 
@@ -40,6 +42,8 @@ def _word(w):
     for part in re.findall(r"[a-z]+|[0-9]+", lw):
         if part.isdigit():
             out.append(part)
+        elif part in CUSTOM:
+            out.append(CUSTOM[part])
         elif part in _lex() and len(part) > 2:
             out.append(part)
         else:

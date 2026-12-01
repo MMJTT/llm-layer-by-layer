@@ -14,6 +14,12 @@ for c in d["chunks"]:
     s = int(round(c["t"] * SR))
     e = min(len(track), s + len(x))
     track[s:e] += x[: e - s]
+for c in d.get("clips", []):
+    x, sr = sf.read(c["wav"], dtype="float32")
+    assert sr == SR
+    s = int(round(c["t"] * SR))
+    e = min(len(track), s + len(x))
+    track[s:e] += x[: e - s]
 track = track[: int(dur * SR)]
 peak = np.abs(track).max() or 1.0
 track = track * (0.89 / peak)

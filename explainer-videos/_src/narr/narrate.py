@@ -22,6 +22,7 @@ def install(Explainer, T, INK, CAP_Y, reading_time):
         self.narr_items = []          # collect
         self.narr_queue = None        # render
         self.narr_log = []            # (start, wav, zh, en)
+        self.narr_clips = []          # (start, wav)
         if mode == "render":
             self.narr_queue = list(json.load(open(os.environ["NARR_JSON"], encoding="utf-8"))["items"])
 
@@ -192,8 +193,17 @@ def install(Explainer, T, INK, CAP_Y, reading_time):
         if self.narr_queue:
             raise RuntimeError(f"{len(self.narr_queue)} narration items were not used; first: {self.narr_queue[0]['zh']}")
         if out:
-            json.dump({"duration": self.renderer.time, "chunks": self.narr_log}, open(out, "w", encoding="utf-8"),
+            json.dump({"duration": self.renderer.time, "chunks": self.narr_log, "clips": self.narr_clips}, open(out, "w", encoding="utf-8"),
                       ensure_ascii=False, indent=1)
+
+    orig_clip = Explainer.play_clip
+
+    def _play_clip(self, wav, dur, *anims):
+        if mode == "render":
+            self.narr_clips.append({"t": self.renderer.time + 0.05, "wav": wav})
+        orig_clip(self, wav, dur, *anims)
+
+    Explainer.play_clip = _play_clip
 
     import common as _c
     global QC_, INK2_, BG_

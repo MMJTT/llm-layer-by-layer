@@ -196,6 +196,13 @@ class Explainer(Scene):
             self.play(FadeOut(self.sec), FadeIn(g, shift=RIGHT * 0.2), run_time=0.5)
         self.sec = g
 
+    def play_clip(self, wav, dur, *anims):
+        """Play a short audio clip (the narrated build mixes it in); visuals run during it."""
+        if anims:
+            self.play(*anims, run_time=dur)
+        else:
+            self.wait(dur)
+
     def wipe(self, keep=()):
         """Fade out everything except the section header, caption and `keep`."""
         keepset = set([self.sec, self.cap, *keep])
