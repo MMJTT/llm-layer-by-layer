@@ -1,0 +1,1922 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "Tokenizer 与解码采样｜BPE 怎么切词 · 温度与 top-p 怎么选词 · 投机解码怎么提速",
+   "chunks": [
+    {
+     "zh": "Tokenizer 与解码采样｜BPE 怎么切词",
+     "say": "Tokenizer 与解码采样，BPE 怎么切词，",
+     "en": "Tokenizers and decoding: how BPE splits text"
+    },
+    {
+     "zh": "温度与 top-p 怎么选词 · 投机解码怎么提速",
+     "say": "温度与 top p 怎么选词，投机解码怎么提速。",
+     "en": "how temperature and top-p pick words, and how speculative decoding speeds up"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "模型读不了文字，它只认识一串整数编号。",
+   "chunks": [
+    {
+     "zh": "模型读不了文字，它只认识一串整数编号。",
+     "say": "模型读不了文字，它只认识一串整数编号。",
+     "en": "A model can't read text; it only understands a sequence of integer IDs."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第一步是分词：把「今天天气很」切成 3 个 token。",
+   "chunks": [
+    {
+     "zh": "第一步是分词：把「今天天气很」切成 3 个 token。",
+     "say": "第一步是分词：把「今天天气很」切成三个 token。",
+     "en": "Step 1, tokenize: split \"today / weather / very\" into 3 tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个 token 查词表得到编号：5640、3660、1574。",
+   "chunks": [
+    {
+     "zh": "每个 token 查词表得到编号：5640、3660、1574。",
+     "say": "每个 token 查词表得到编号：五千六百四十、三千六百六十、一千五百七十四。",
+     "en": "Each token is looked up in the vocabulary: 5640, 3660, 1574."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这是 MiniMind 的真实分词器，词表一共 6400 个 token。",
+   "chunks": [
+    {
+     "zh": "这是 MiniMind 的真实分词器，",
+     "say": "这是 MiniMind 的真实分词器，",
+     "en": "This is MiniMind's real tokenizer,"
+    },
+    {
+     "zh": "词表一共 6400 个 token。",
+     "say": "词表一共六千四百个 token。",
+     "en": "with a vocabulary of 6400 tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "编号送进模型，出来的是 6400 个分数，叫 logits，每个 token 一个。",
+   "chunks": [
+    {
+     "zh": "编号送进模型，出来的是 6400 个分数，叫 logits，",
+     "say": "编号送进模型，出来的是六千四百个分数，叫 logits，",
+     "en": "Feed the IDs into the model and out come 6400 scores, called logits,"
+    },
+    {
+     "zh": "每个 token 一个。",
+     "say": "每个 token 一个。",
+     "en": "one per token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二步是解码：从这些分数里选出下一个 token。",
+   "chunks": [
+    {
+     "zh": "第二步是解码：从这些分数里选出下一个 token。",
+     "say": "第二步是解码：从这些分数里选出下一个 token。",
+     "en": "Step 2 is decoding: pick the next token from these scores."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "选中「好」，编号 658，接到句子后面，再跑下一轮。",
+   "chunks": [
+    {
+     "zh": "选中「好」，编号 658，接到句子后面，再跑下一轮。",
+     "say": "选中「好」，编号六百五十八，接到句子后面，再跑下一轮。",
+     "en": "It picks \"hao\" (good), ID 658, appends it, and runs the next round."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这集分三段：先讲怎么切，再讲怎么选，最后讲怎么选得更快。",
+   "chunks": [
+    {
+     "zh": "这集分三段：先讲怎么切，再讲怎么选，",
+     "say": "这集分三段：先讲怎么切，再讲怎么选，",
+     "en": "Three parts: first how to split, then how to choose,"
+    },
+    {
+     "zh": "最后讲怎么选得更快。",
+     "say": "最后讲怎么选得更快。",
+     "en": "and finally how to choose faster."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "词表该按什么单位来建？先看两种最直接的。",
+   "chunks": [
+    {
+     "zh": "词表该按什么单位来建？先看两种最直接的。",
+     "say": "词表该按什么单位来建？先看两种最直接的。",
+     "en": "What unit should the vocabulary use? First, the two most obvious options."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "按词切：常见词好办，可新词、人名、长单词一来，词表里就没有。",
+   "chunks": [
+    {
+     "zh": "按词切：常见词好办，可新词、人名、长单词一来，",
+     "say": "按词切：常见词好办，可新词、人名、长单词一来，",
+     "en": "Word-level: common words are fine, but new words, names, long words..."
+    },
+    {
+     "zh": "词表里就没有。",
+     "say": "词表里就没有。",
+     "en": "simply aren't in the vocabulary."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "没见过的词只能变成 UNK，信息直接丢了。",
+   "chunks": [
+    {
+     "zh": "没见过的词只能变成 UNK，信息直接丢了。",
+     "say": "没见过的词只能变成 UNK，信息直接丢了。",
+     "en": "Unseen words become UNK, and the information is lost."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "按字切：中文常用字几千个，再加上生僻字和各国文字，Unicode 有十几万个字符。",
+   "chunks": [
+    {
+     "zh": "按字切：中文常用字几千个，再加上生僻字和各国文字，",
+     "say": "按字切：中文常用字几千个，再加上生僻字和各国文字，",
+     "en": "Character-level: thousands of common hanzi, plus rare ones and other scripts,"
+    },
+    {
+     "zh": "Unicode 有十几万个字符。",
+     "say": "Unicode 有十几万个字符。",
+     "en": "Unicode has well over 100,000 characters."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "而且英文按字母切，同样一句话序列会长好几倍。",
+   "chunks": [
+    {
+     "zh": "而且英文按字母切，同样一句话序列会长好几倍。",
+     "say": "而且英文按字母切，同样一句话序列会长好几倍。",
+     "en": "And splitting English into letters makes sequences several times longer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "字节级 BPE 的做法：先把文字编码成 UTF-8 字节。",
+   "chunks": [
+    {
+     "zh": "字节级 BPE 的做法：先把文字编码成 UTF-8 字节。",
+     "say": "字节级 BPE 的做法：先把文字编码成 UTF 8 字节。",
+     "en": "Byte-level BPE first encodes text as UTF-8 bytes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "英文字母 1 个字节，汉字 3 个字节，表情 4 个字节。",
+   "chunks": [
+    {
+     "zh": "英文字母 1 个字节，汉字 3 个字节，表情 4 个字节。",
+     "say": "英文字母一个字节，汉字三个字节，表情四个字节。",
+     "en": "An English letter is 1 byte, a Chinese character 3, an emoji 4."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "字节一共只有 256 种，从 00 到 FF；任何文字都能写成一串字节。",
+   "chunks": [
+    {
+     "zh": "字节一共只有 256 种，从 00 到 FF；",
+     "say": "字节一共只有二百五十六种，从零零到 F F；",
+     "en": "There are only 256 possible bytes, from 00 to FF;"
+    },
+    {
+     "zh": "任何文字都能写成一串字节。",
+     "say": "任何文字都能写成一串字节。",
+     "en": "any text can be written as a sequence of bytes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以初始词表就是这 256 个字节，永远不会遇到不认识的字。",
+   "chunks": [
+    {
+     "zh": "所以初始词表就是这 256 个字节，",
+     "say": "所以初始词表就是这二百五十六个字节，",
+     "en": "So the initial vocabulary is just these 256 bytes,"
+    },
+    {
+     "zh": "永远不会遇到不认识的字。",
+     "say": "永远不会遇到不认识的字。",
+     "en": "and it never meets an unknown character."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可只用字节，一个汉字要占 3 个 token，太浪费了。",
+   "chunks": [
+    {
+     "zh": "可只用字节，一个汉字要占 3 个 token，太浪费了。",
+     "say": "可只用字节，一个汉字要占三个 token，太浪费了。",
+     "en": "But with bytes alone, one Chinese character takes 3 tokens. Wasteful."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "BPE 要做的，就是把经常挨在一起的字节合并成新 token。",
+   "chunks": [
+    {
+     "zh": "BPE 要做的，",
+     "say": "BPE 要做的，",
+     "en": "What BPE does"
+    },
+    {
+     "zh": "就是把经常挨在一起的字节合并成新 token。",
+     "say": "就是把经常挨在一起的字节合并成新 token。",
+     "en": "is merge bytes that often appear together into new tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "拿这段中英混合的小语料来训练。",
+   "chunks": [
+    {
+     "zh": "拿这段中英混合的小语料来训练。",
+     "say": "拿这段中英混合的小语料来训练。",
+     "en": "Let's train on this small mixed Chinese-English corpus."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先粗切：按标点和空格分开，空格跟着后面的英文词。合并只在这些小块内部发生。",
+   "chunks": [
+    {
+     "zh": "先粗切：按标点和空格分开，空格跟着后面的英文词。",
+     "say": "先粗切：按标点和空格分开，空格跟着后面的英文词。",
+     "en": "First pre-split at punctuation and spaces; a space sticks to the next English word."
+    },
+    {
+     "zh": "合并只在这些小块内部发生。",
+     "say": "合并只在这些小块内部发生。",
+     "en": "Merges only happen inside these pieces."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "相同的小块合在一起数次数：全角逗号和半角逗号各出现 3 次，其他都是 1 次。",
+   "chunks": [
+    {
+     "zh": "相同的小块合在一起数次数：",
+     "say": "相同的小块合在一起数次数：",
+     "en": "Identical pieces are grouped and counted:"
+    },
+    {
+     "zh": "全角逗号和半角逗号各出现 3 次，其他都是 1 次。",
+     "say": "全角逗号和半角逗号各出现三次，其他都是一次。",
+     "en": "the full-width and half-width commas appear 3 times each; the rest once."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个小块拆成字节：汉字的字节是橙色，每个字 3 个；英文字母和空格各 1 个，是灰色。",
+   "chunks": [
+    {
+     "zh": "每个小块拆成字节：汉字的字节是橙色，每个字 3 个；",
+     "say": "每个小块拆成字节：汉字的字节是橙色，每个字三个；",
+     "en": "Split each piece into bytes: Chinese bytes are orange, 3 per character;"
+    },
+    {
+     "zh": "英文字母和空格各 1 个，是灰色。",
+     "say": "英文字母和空格各一个，是灰色。",
+     "en": "English letters and spaces are 1 byte each, in gray."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第一轮：数所有相邻的字节对，每次出现都要乘上小块本身的次数。",
+   "chunks": [
+    {
+     "zh": "第一轮：数所有相邻的字节对，",
+     "say": "第一轮：数所有相邻的字节对，",
+     "en": "Round 1: count every adjacent byte pair,"
+    },
+    {
+     "zh": "每次出现都要乘上小块本身的次数。",
+     "say": "每次出现都要乘上小块本身的次数。",
+     "en": "weighting each occurrence by how often its piece appears."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最多的是 4 次，有 9 个对并列；这里规定并列时取最先出现的那个：E5 和 AD。",
+   "chunks": [
+    {
+     "zh": "最多的是 4 次，有 9 个对并列；",
+     "say": "最多的是四次，有九个对并列；",
+     "en": "The top count is 4, shared by 9 pairs;"
+    },
+    {
+     "zh": "这里规定并列时取最先出现的那个：E5 和 AD。",
+     "say": "这里规定并列时取最先出现的那个：E 5 和 A D。",
+     "en": "on a tie we take the first one seen: E5 and AD."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "把所有的 E5 AD 换成一个新 token，记进合并表第 1 条。",
+   "chunks": [
+    {
+     "zh": "把所有的 E5 AD 换成一个新 token，",
+     "say": "把所有的 E 5 A D 换成一个新 token，",
+     "en": "Replace every E5 AD with one new token"
+    },
+    {
+     "zh": "记进合并表第 1 条。",
+     "say": "记进合并表第一条。",
+     "en": "and record it as merge rule 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二轮重新数：新 token 和 A6 挨着出现 4 次，合并之后正好是一个完整的「学」。",
+   "chunks": [
+    {
+     "zh": "第二轮重新数：新 token 和 A6 挨着出现 4 次，",
+     "say": "第二轮重新数：新 token 和 A 6 挨着出现四次，",
+     "en": "Round 2, recount: the new token sits next to A6 4 times;"
+    },
+    {
+     "zh": "合并之后正好是一个完整的「学」。",
+     "say": "合并之后正好是一个完整的「学」。",
+     "en": "merged, it is exactly the whole character \"xue\" (learn)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "接着三轮：「学」先吞下「习」的第一个字节，再吞第二个、第三个。",
+   "chunks": [
+    {
+     "zh": "接着三轮：「学」先吞下「习」的第一个字节，",
+     "say": "接着三轮：「学」先吞下「习」的第一个字节，",
+     "en": "Next three rounds: \"xue\" swallows the first byte of \"xi\","
+    },
+    {
+     "zh": "再吞第二个、第三个。",
+     "say": "再吞第二个、第三个。",
+     "en": "then the second, then the third."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "「学习」成了一个 token。",
+   "chunks": [
+    {
+     "zh": "「学习」成了一个 token。",
+     "say": "「学习」成了一个 token。",
+     "en": "\"xuexi\" (study) is now a single token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "注意中间那两步：token 里只有一个半字。合并只看频率，从来不管字的边界。",
+   "chunks": [
+    {
+     "zh": "注意中间那两步：token 里只有一个半字。",
+     "say": "注意中间那两步：token 里只有一个半字。",
+     "en": "Note the two steps in between: a token holding one and a half characters."
+    },
+    {
+     "zh": "合并只看频率，从来不管字的边界。",
+     "say": "合并只看频率，从来不管字的边界。",
+     "en": "Merging only looks at frequency, never at character boundaries."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "英文这边：l 加 e，再依次加上 a、r、n，4 轮拼出 learn。",
+   "chunks": [
+    {
+     "zh": "英文这边：l 加 e，再依次加上 a、r、n，",
+     "say": "英文这边：l 加 e，再依次加上 a、r、n，",
+     "en": "On the English side: l plus e, then a, r, n in turn,"
+    },
+    {
+     "zh": "4 轮拼出 learn。",
+     "say": "四轮拼出 learn。",
+     "en": "4 rounds to build \"learn\"."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "全角逗号的 3 个字节出现了 3 次，两轮就合成了一个 token。",
+   "chunks": [
+    {
+     "zh": "全角逗号的 3 个字节出现了 3 次，",
+     "say": "全角逗号的三个字节出现了三次，",
+     "en": "The full-width comma's 3 bytes appear 3 times,"
+    },
+    {
+     "zh": "两轮就合成了一个 token。",
+     "say": "两轮就合成了一个 token。",
+     "en": "so two rounds turn it into one token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 12 轮：空格和 learn 挨着出现 2 次，合出带空格的 learn。",
+   "chunks": [
+    {
+     "zh": "第 12 轮：空格和 learn 挨着出现 2 次，",
+     "say": "第十二轮：空格和 learn 挨着出现两次，",
+     "en": "Round 12: a space next to \"learn\" appears twice,"
+    },
+    {
+     "zh": "合出带空格的 learn。",
+     "say": "合出带空格的 learn。",
+     "en": "giving \"learn\" with a leading space."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再往后，每个字节对都只出现 1 次，这个小例子就停在这里。",
+   "chunks": [
+    {
+     "zh": "再往后，每个字节对都只出现 1 次，",
+     "say": "再往后，每个字节对都只出现一次，",
+     "en": "After that, every pair appears only once,"
+    },
+    {
+     "zh": "这个小例子就停在这里。",
+     "say": "这个小例子就停在这里。",
+     "en": "so this toy example stops here."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "词表从 256 长到 268。真实训练会一直合并到目标大小：MiniMind 停在 6400，Qwen2.5 大约 15 万。",
+   "chunks": [
+    {
+     "zh": "词表从 256 长到 268。",
+     "say": "词表从二百五十六长到二百六十八。",
+     "en": "The vocabulary grows from 256 to 268."
+    },
+    {
+     "zh": "真实训练会一直合并到目标大小：",
+     "say": "真实训练会一直合并到目标大小：",
+     "en": "Real training keeps merging up to a target size:"
+    },
+    {
+     "zh": "MiniMind 停在 6400，Qwen2.5 大约 15 万。",
+     "say": "MiniMind 停在六千四百，千问二点五大约十五万。",
+     "en": "MiniMind stops at 6400, Qwen2.5 at about 150,000."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以 BPE 训练的产物只有两样：词表，和一张有先后顺序的合并表。",
+   "chunks": [
+    {
+     "zh": "所以 BPE 训练的产物只有两样：词表，",
+     "say": "所以 BPE 训练的产物只有两样：词表，",
+     "en": "So BPE training produces just two things: a vocabulary"
+    },
+    {
+     "zh": "和一张有先后顺序的合并表。",
+     "say": "和一张有先后顺序的合并表。",
+     "en": "and an ordered list of merge rules."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "用学到的合并表切一段新文字：「学习率 relearning」。先拆成字节。",
+   "chunks": [
+    {
+     "zh": "用学到的合并表切一段新文字：",
+     "say": "用学到的合并表切一段新文字：",
+     "en": "Now tokenize new text with the learned merges:"
+    },
+    {
+     "zh": "「学习率 relearning」。先拆成字节。",
+     "say": "「学习率 relearning」。先拆成字节。",
+     "en": "\"xuexilv\" (learning rate) plus \"relearning\". First, split into bytes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再按合并表的顺序一条条照做：第 1 条能用就全用上，再看第 2 条，一直到最后。",
+   "chunks": [
+    {
+     "zh": "再按合并表的顺序一条条照做：第 1 条能用就全用上，",
+     "say": "再按合并表的顺序一条条照做：第一条能用就全用上，",
+     "en": "Then apply the rules in order: use rule 1 everywhere it fits,"
+    },
+    {
+     "zh": "再看第 2 条，一直到最后。",
+     "say": "再看第二条，一直到最后。",
+     "en": "then rule 2, and so on to the end."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "结果：「学习」是一个 token；「率」训练时没见过，留成 3 个字节。",
+   "chunks": [
+    {
+     "zh": "结果：「学习」是一个 token；「率」训练时没见过，",
+     "say": "结果：「学习」是一个 token；「率」训练时没见过，",
+     "en": "Result: \"xuexi\" is one token; \"lv\" (rate) never appeared in training,"
+    },
+    {
+     "zh": "留成 3 个字节。",
+     "say": "留成三个字节。",
+     "en": "so it stays as 3 bytes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "relearning 也一样：拼出已有的 learn，剩下的空格、r、e、i、n、g 各占一个，共 7 个。",
+   "chunks": [
+    {
+     "zh": "relearning 也一样：拼出已有的 learn，",
+     "say": "relearning 也一样：拼出已有的 learn，",
+     "en": "Same for relearning: it builds the known \"learn\","
+    },
+    {
+     "zh": "剩下的空格、r、e、i、n、g 各占一个，共 7 个。",
+     "say": "剩下的空格、r、e、i、n、g 各占一个，共七个。",
+     "en": "and the space, r, e, i, n, g take one each: 7 in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再生僻的字，最差也就是多几个字节 token，永远不会变成 UNK。这是字节级 BPE 最大的好处。",
+   "chunks": [
+    {
+     "zh": "再生僻的字，最差也就是多几个字节 token，",
+     "say": "再生僻的字，最差也就是多几个字节 token，",
+     "en": "Even the rarest character costs at worst a few extra byte tokens;"
+    },
+    {
+     "zh": "永远不会变成 UNK。这是字节级 BPE 最大的好处。",
+     "say": "永远不会变成 UNK。这是字节级 BPE 最大的好处。",
+     "en": "it never becomes UNK. That's byte-level BPE's biggest win."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "换成 MiniMind 的真实分词器看看。",
+   "chunks": [
+    {
+     "zh": "换成 MiniMind 的真实分词器看看。",
+     "say": "换成 MiniMind 的真实分词器看看。",
+     "en": "Now try MiniMind's real tokenizer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常用的「今天」「天气」各算一个，「机器学习」四个字整个是一个 token。",
+   "chunks": [
+    {
+     "zh": "常用的「今天」「天气」各算一个，",
+     "say": "常用的「今天」「天气」各算一个，",
+     "en": "Common words like \"today\" and \"weather\" are one token each;"
+    },
+    {
+     "zh": "「机器学习」四个字整个是一个 token。",
+     "say": "「机器学习」四个字整个是一个 token。",
+     "en": "\"machine learning\", four characters, is a single token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "「鲸」被切成两段：E9 B2 一个，B8 一个；「魑魅魍魉」一共用了 8 个。",
+   "chunks": [
+    {
+     "zh": "「鲸」被切成两段：E9 B2 一个，B8 一个；",
+     "say": "「鲸」被切成两段：E 9 B 2 一个，B 8 一个；",
+     "en": "\"jing\" (whale) splits in two: E9 B2 as one, B8 as another;"
+    },
+    {
+     "zh": "「魑魅魍魉」一共用了 8 个。",
+     "say": "「魑魅魍魉」一共用了八个。",
+     "en": "the rare four-character idiom \"chimei wangliang\" takes 8."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "英文也有讲究：前面带空格的 learning 是 1 个 token，句首没空格的 learning 要切成 3 段。",
+   "chunks": [
+    {
+     "zh": "英文也有讲究：",
+     "say": "英文也有讲究：",
+     "en": "English has its own quirks:"
+    },
+    {
+     "zh": "前面带空格的 learning 是 1 个 token，",
+     "say": "前面带空格的 learning 是一个 token，",
+     "en": "\"learning\" with a leading space is 1 token,"
+    },
+    {
+     "zh": "句首没空格的 learning 要切成 3 段。",
+     "say": "句首没空格的 learning 要切成三段。",
+     "en": "but at the start of a sentence, without a space, it takes 3."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以中文常被切成多个 token：起点就是 3 个字节，合不合并，全看训练语料里它出现得多不多。",
+   "chunks": [
+    {
+     "zh": "所以中文常被切成多个 token：起点就是 3 个字节，",
+     "say": "所以中文常被切成多个 token：起点就是三个字节，",
+     "en": "So Chinese often costs several tokens: it starts from 3 bytes,"
+    },
+    {
+     "zh": "合不合并，全看训练语料里它出现得多不多。",
+     "say": "合不合并，全看训练语料里它出现得多不多。",
+     "en": "and whether they merge depends on how common it is in the training data."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "以英文为主训练的词表，中文合并得少，很多汉字要 2 到 3 个 token：更贵、更慢，上下文也装得少。",
+   "chunks": [
+    {
+     "zh": "以英文为主训练的词表，中文合并得少，",
+     "say": "以英文为主训练的词表，中文合并得少，",
+     "en": "A vocabulary trained mostly on English merges little Chinese;"
+    },
+    {
+     "zh": "很多汉字要 2 到 3 个 token：更贵、更慢，",
+     "say": "很多汉字要两到三个 token：更贵、更慢，",
+     "en": "many characters need 2 to 3 tokens: more cost, more latency,"
+    },
+    {
+     "zh": "上下文也装得少。",
+     "say": "上下文也装得少。",
+     "en": "and less fits in the context."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这也影响流式输出：只收到「鲸」的前两个字节时，解码出来是替换符。",
+   "chunks": [
+    {
+     "zh": "这也影响流式输出：只收到「鲸」的前两个字节时，",
+     "say": "这也影响流式输出：只收到「鲸」的前两个字节时，",
+     "en": "It affects streaming too: with only the first two bytes of \"jing\","
+    },
+    {
+     "zh": "解码出来是替换符。",
+     "say": "解码出来是替换符。",
+     "en": "decoding gives the replacement character."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以流式输出要先攒着：字节凑齐一个完整的字，再显示出来。",
+   "chunks": [
+    {
+     "zh": "所以流式输出要先攒着：字节凑齐一个完整的字，",
+     "say": "所以流式输出要先攒着：字节凑齐一个完整的字，",
+     "en": "So streaming must buffer: once the bytes form a whole character,"
+    },
+    {
+     "zh": "再显示出来。",
+     "say": "再显示出来。",
+     "en": "then show it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "词表也不是越大越好：embedding 和输出层，各有「词表大小乘隐藏维度」这么多参数。",
+   "chunks": [
+    {
+     "zh": "词表也不是越大越好：embedding 和输出层，",
+     "say": "词表也不是越大越好：embedding 和输出层，",
+     "en": "Bigger isn't always better: the embedding and output layers"
+    },
+    {
+     "zh": "各有「词表大小乘隐藏维度」这么多参数。",
+     "say": "各有「词表大小乘隐藏维度」这么多参数。",
+     "en": "each have vocab size times hidden size parameters."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "以后微调时如果要加新的特殊 token，词表和这两层都要跟着一起扩。",
+   "chunks": [
+    {
+     "zh": "以后微调时如果要加新的特殊 token，",
+     "say": "以后微调时如果要加新的特殊 token，",
+     "en": "If you add new special tokens when fine-tuning later,"
+    },
+    {
+     "zh": "词表和这两层都要跟着一起扩。",
+     "say": "词表和这两层都要跟着一起扩。",
+     "en": "the vocabulary and both layers must be resized together."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "下半场：模型给出 logits 之后，怎么选下一个 token。",
+   "chunks": [
+    {
+     "zh": "下半场：模型给出 logits 之后，",
+     "say": "下半场：模型给出 logits 之后，",
+     "en": "Second half: once the model outputs logits,"
+    },
+    {
+     "zh": "怎么选下一个 token。",
+     "say": "怎么选下一个 token。",
+     "en": "how do we choose the next token?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "假设「今天天气很」后面只剩这 6 个候选，logits 分别是 3.0、2.2、1.8、1.2、0.6、0.1。",
+   "chunks": [
+    {
+     "zh": "假设「今天天气很」后面只剩这 6 个候选，",
+     "say": "假设「今天天气很」后面只剩这六个候选，",
+     "en": "Suppose only these 6 candidates follow \"today's weather is very\","
+    },
+    {
+     "zh": "logits 分别是 3.0、2.2、1.8、1.2、0.6、0.1。",
+     "say": "logits 分别是三点零、二点二、一点八、一点二、零点六、零点一。",
+     "en": "with logits 3.0, 2.2, 1.8, 1.2, 0.6, 0.1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "softmax：每个数取指数，再除以它们的总和，变成加起来等于 1 的概率。",
+   "chunks": [
+    {
+     "zh": "softmax：每个数取指数，再除以它们的总和，",
+     "say": "softmax：每个数取指数，再除以它们的总和，",
+     "en": "Softmax: exponentiate each, then divide by their sum,"
+    },
+    {
+     "zh": "变成加起来等于 1 的概率。",
+     "say": "变成加起来等于一的概率。",
+     "en": "giving probabilities that add up to 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "「好」占 48.5%，「热」21.8%，「冷」14.6%，后面越来越小。",
+   "chunks": [
+    {
+     "zh": "「好」占 48.5%，「热」21.8%，「冷」14.6%，",
+     "say": "「好」占百分之四十八点五，「热」百分之二十一点八，「冷」百分之十四点六，",
+     "en": "\"good\" gets 48.5%, \"hot\" 21.8%, \"cold\" 14.6%,"
+    },
+    {
+     "zh": "后面越来越小。",
+     "say": "后面越来越小。",
+     "en": "and the rest get smaller."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最简单的选法叫 greedy：永远挑概率最大的那个。",
+   "chunks": [
+    {
+     "zh": "最简单的选法叫 greedy：永远挑概率最大的那个。",
+     "say": "最简单的选法叫 greedy：永远挑概率最大的那个。",
+     "en": "The simplest rule is greedy: always take the most likely one."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "greedy 每次结果都一样，长文本里容易兜圈子，反复说同一段话。",
+   "chunks": [
+    {
+     "zh": "greedy 每次结果都一样，长文本里容易兜圈子，",
+     "say": "greedy 每次结果都一样，长文本里容易兜圈子，",
+     "en": "Greedy gives the same result every time and tends to loop in long text,"
+    },
+    {
+     "zh": "反复说同一段话。",
+     "say": "反复说同一段话。",
+     "en": "repeating the same passage."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "另一种是按概率抽签：把 0 到 1 的区间按概率切成几段。",
+   "chunks": [
+    {
+     "zh": "另一种是按概率抽签：",
+     "say": "另一种是按概率抽签：",
+     "en": "The other way is to sample by probability:"
+    },
+    {
+     "zh": "把 0 到 1 的区间按概率切成几段。",
+     "say": "把零到一的区间按概率切成几段。",
+     "en": "cut the interval from 0 to 1 into segments by probability."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "随机落一个点，落在哪段就选哪个：「好」被抽中的机会是 48.5%，「闷」只有 2.7%。",
+   "chunks": [
+    {
+     "zh": "随机落一个点，落在哪段就选哪个：",
+     "say": "随机落一个点，落在哪段就选哪个：",
+     "en": "Drop a random point; whichever segment it lands in wins:"
+    },
+    {
+     "zh": "「好」被抽中的机会是 48.5%，「闷」只有 2.7%。",
+     "say": "「好」被抽中的机会是百分之四十八点五，「闷」只有百分之二点七。",
+     "en": "\"good\" has a 48.5% chance, \"muggy\" only 2.7%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "温度 T 改变分布的形状：做 softmax 之前，先把每个 logit 除以 T。",
+   "chunks": [
+    {
+     "zh": "温度 T 改变分布的形状：做 softmax 之前，",
+     "say": "温度 T 改变分布的形状：做 softmax 之前，",
+     "en": "Temperature T reshapes the distribution: before softmax,"
+    },
+    {
+     "zh": "先把每个 logit 除以 T。",
+     "say": "先把每个 logit 除以 T。",
+     "en": "divide every logit by T."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "T 调到 0.5：差距被放大，「好」涨到 75.1%。",
+   "chunks": [
+    {
+     "zh": "T 调到 0.5：差距被放大，「好」涨到 75.1%。",
+     "say": "T 调到零点五：差距被放大，「好」涨到百分之七十五点一。",
+     "en": "At T = 0.5 the gaps widen: \"good\" rises to 75.1%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "T 再降到 0.2：几乎只剩「好」，98.0%。T 趋近 0，就等于 greedy。",
+   "chunks": [
+    {
+     "zh": "T 再降到 0.2：几乎只剩「好」，98.0%。T 趋近 0，",
+     "say": "T 再降到零点二：几乎只剩「好」，百分之九十八。T 趋近零，",
+     "en": "At T = 0.2 it's almost all \"good\", 98.0%. As T goes to 0,"
+    },
+    {
+     "zh": "就等于 greedy。",
+     "say": "就等于 greedy。",
+     "en": "it becomes greedy."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "T 调到 2：差距被压扁，「好」只剩 31.6%，冷门词的机会变大。",
+   "chunks": [
+    {
+     "zh": "T 调到 2：差距被压扁，「好」只剩 31.6%，",
+     "say": "T 调到二：差距被压扁，「好」只剩百分之三十一点六，",
+     "en": "At T = 2 the gaps flatten: \"good\" drops to 31.6%,"
+    },
+    {
+     "zh": "冷门词的机会变大。",
+     "say": "冷门词的机会变大。",
+     "en": "and rare words get more chances."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么？任意两个词的概率之比，等于 e 的「logit 差值除以 T」次方。",
+   "chunks": [
+    {
+     "zh": "为什么？任意两个词的概率之比，",
+     "say": "为什么？任意两个词的概率之比，",
+     "en": "Why? The probability ratio of any two words"
+    },
+    {
+     "zh": "等于 e 的「logit 差值除以 T」次方。",
+     "say": "等于 e 的「logit 差值除以 T」次方。",
+     "en": "equals e to the power of (logit difference divided by T)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "「好」比「热」高 0.8：T 是 1 时概率差 2.23 倍，T 是 0.5 时 4.95 倍，T 是 2 时 1.49 倍。",
+   "chunks": [
+    {
+     "zh": "「好」比「热」高 0.8：T 是 1 时概率差 2.23 倍，",
+     "say": "「好」比「热」高零点八：T 是一时概率差二点二三倍，",
+     "en": "\"good\" beats \"hot\" by 0.8: at T = 1 that's 2.23 times,"
+    },
+    {
+     "zh": "T 是 0.5 时 4.95 倍，T 是 2 时 1.49 倍。",
+     "say": "T 是零点五时四点九五倍，T 是二时一点四九倍。",
+     "en": "4.95 times at T = 0.5, and 1.49 times at T = 2."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "T 越大越接近均匀分布，更有创意，也更容易胡说；T 越小越保守。",
+   "chunks": [
+    {
+     "zh": "T 越大越接近均匀分布，更有创意，也更容易胡说；",
+     "say": "T 越大越接近均匀分布，更有创意，也更容易胡说；",
+     "en": "Higher T approaches uniform: more creative, more prone to nonsense;"
+    },
+    {
+     "zh": "T 越小越保守。",
+     "say": "T 越小越保守。",
+     "en": "lower T is more conservative."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：温度会改变排序。不会，最可能的词永远最可能，变的只是差距。",
+   "chunks": [
+    {
+     "zh": "常见误解：温度会改变排序。不会，",
+     "say": "常见误解：温度会改变排序。不会，",
+     "en": "A common myth: temperature changes the ranking. It doesn't;"
+    },
+    {
+     "zh": "最可能的词永远最可能，变的只是差距。",
+     "say": "最可能的词永远最可能，变的只是差距。",
+     "en": "the most likely word stays most likely; only the gaps change."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真实词表有几千上万个冷门词：每个概率都很小，加起来却不小，抽签时总有机会抽到离谱的词。",
+   "chunks": [
+    {
+     "zh": "真实词表有几千上万个冷门词：每个概率都很小，",
+     "say": "真实词表有几千上万个冷门词：每个概率都很小，",
+     "en": "A real vocabulary has thousands of rare words, each with tiny probability,"
+    },
+    {
+     "zh": "加起来却不小，抽签时总有机会抽到离谱的词。",
+     "say": "加起来却不小，抽签时总有机会抽到离谱的词。",
+     "en": "but together they add up, so sampling sometimes picks something absurd."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "top-k：只留概率最高的 k 个，其余清零，再重新归一化。",
+   "chunks": [
+    {
+     "zh": "top-k：只留概率最高的 k 个，其余清零，",
+     "say": "top k：只留概率最高的 k 个，其余清零，",
+     "en": "Top-k: keep only the k most likely tokens, zero out the rest,"
+    },
+    {
+     "zh": "再重新归一化。",
+     "say": "再重新归一化。",
+     "en": "then renormalize."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "k 取 3：留下好、热、冷，合计 84.9%；各自除以它，变成 57.1%、25.7%、17.2%。",
+   "chunks": [
+    {
+     "zh": "k 取 3：留下好、热、冷，合计 84.9%；各自除以它，",
+     "say": "k 取三：留下好、热、冷，合计百分之八十四点九；各自除以它，",
+     "en": "With k = 3: keep good, hot, cold, totaling 84.9%; divide each by that,"
+    },
+    {
+     "zh": "变成 57.1%、25.7%、17.2%。",
+     "say": "变成百分之五十七点一、百分之二十五点七、百分之十七点二。",
+     "en": "giving 57.1%, 25.7%, 17.2%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可 k 是写死的：分布很尖时 k 太大，分布很平时 k 又太小。",
+   "chunks": [
+    {
+     "zh": "可 k 是写死的：分布很尖时 k 太大，",
+     "say": "可 k 是写死的：分布很尖时 k 太大，",
+     "en": "But k is fixed: too big when the distribution is sharp,"
+    },
+    {
+     "zh": "分布很平时 k 又太小。",
+     "say": "分布很平时 k 又太小。",
+     "en": "too small when it is flat."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "看两个分布：「中华人民共和」后面几乎只能是「国」，95%；「我最喜欢的颜色是」后面却有很多合理选择。",
+   "chunks": [
+    {
+     "zh": "看两个分布：「中华人民共和」后面几乎只能是「国」，",
+     "say": "看两个分布：「中华人民共和」后面几乎只能是「国」，",
+     "en": "Two cases: \"People's Republic of ...\" is almost surely followed by \"China\","
+    },
+    {
+     "zh": "95%；「我最喜欢的颜色是」后面却有很多合理选择。",
+     "say": "百分之九十五；「我最喜欢的颜色是」后面却有很多合理选择。",
+     "en": "95%; but \"My favorite color is\" has many reasonable continuations."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "top-p：按概率从大到小累加，到刚好达到 p 为止，只留这一小撮。",
+   "chunks": [
+    {
+     "zh": "top-p：按概率从大到小累加，到刚好达到 p 为止，",
+     "say": "top p：按概率从大到小累加，到刚好达到 p 为止，",
+     "en": "Top-p: add probabilities from largest down until reaching p,"
+    },
+    {
+     "zh": "只留这一小撮。",
+     "say": "只留这一小撮。",
+     "en": "and keep just that small set."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "p 取 0.9：第一个分布只留「国」一个；第二个要累加到第 5 个才到 91%，留 5 个。",
+   "chunks": [
+    {
+     "zh": "p 取 0.9：第一个分布只留「国」一个；",
+     "say": "p 取零点九：第一个分布只留「国」一个；",
+     "en": "With p = 0.9, the first keeps only \"China\";"
+    },
+    {
+     "zh": "第二个要累加到第 5 个才到 91%，留 5 个。",
+     "say": "第二个要累加到第五个才到百分之九十一，留五个。",
+     "en": "the second reaches 91% only at the 5th, so it keeps 5."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "留几个由分布自己决定，这就是 top-p，也叫核采样。",
+   "chunks": [
+    {
+     "zh": "留几个由分布自己决定，这就是 top-p，也叫核采样。",
+     "say": "留几个由分布自己决定，这就是 top p，也叫核采样。",
+     "en": "The distribution decides how many stay: that's top-p, aka nucleus sampling."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "回到「天气很」：累加起来是 48.5%、70.3%、84.9%、92.9%，top-p 取 0.9 留下前 4 个。",
+   "chunks": [
+    {
+     "zh": "回到「天气很」：",
+     "say": "回到「天气很」：",
+     "en": "Back to \"weather is very\":"
+    },
+    {
+     "zh": "累加起来是 48.5%、70.3%、84.9%、92.9%，",
+     "say": "累加起来是百分之四十八点五、百分之七十点三、百分之八十四点九、百分之九十二点九，",
+     "en": "the running totals are 48.5%, 70.3%, 84.9%, 92.9%,"
+    },
+    {
+     "zh": "top-p 取 0.9 留下前 4 个。",
+     "say": "top p 取零点九，留下前四个。",
+     "en": "so top-p 0.9 keeps the first 4."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "重复惩罚：已经出现过的 token，把它的 logit 往下压。",
+   "chunks": [
+    {
+     "zh": "重复惩罚：已经出现过的 token，",
+     "say": "重复惩罚：已经出现过的 token，",
+     "en": "Repetition penalty: for tokens that already appeared,"
+    },
+    {
+     "zh": "把它的 logit 往下压。",
+     "say": "把它的 logit 往下压。",
+     "en": "push their logits down."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Hugging Face 的写法：logit 是正数就除以惩罚系数 θ，是负数就乘以 θ。",
+   "chunks": [
+    {
+     "zh": "Hugging Face 的写法：",
+     "say": "Hugging Face 的写法：",
+     "en": "Hugging Face's rule:"
+    },
+    {
+     "zh": "logit 是正数就除以惩罚系数 θ，是负数就乘以 θ。",
+     "say": "logit 是正数就除以惩罚系数西塔，是负数就乘以西塔。",
+     "en": "divide a positive logit by the penalty θ, multiply a negative one by θ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "「好」已经说过，θ 取 1.3：3.0 除以 1.3 变成 2.31，概率从 48.5% 降到 32.0%。",
+   "chunks": [
+    {
+     "zh": "「好」已经说过，θ 取 1.3：",
+     "say": "「好」已经说过，西塔取一点三：",
+     "en": "\"good\" was already said; with θ = 1.3:"
+    },
+    {
+     "zh": "3.0 除以 1.3 变成 2.31，",
+     "say": "三点零除以一点三，变成二点三一，",
+     "en": "3.0 divided by 1.3 becomes 2.31,"
+    },
+    {
+     "zh": "概率从 48.5% 降到 32.0%。",
+     "say": "概率从百分之四十八点五降到百分之三十二。",
+     "en": "and its probability falls from 48.5% to 32.0%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么要分正负：负数如果也去除以 θ，比如 −2 变成 −1.54，反而变大了，被罚的词更容易出现。",
+   "chunks": [
+    {
+     "zh": "为什么要分正负：负数如果也去除以 θ，",
+     "say": "为什么要分正负：负数如果也去除以西塔，",
+     "en": "Why split by sign? If a negative logit were also divided by θ,"
+    },
+    {
+     "zh": "比如 −2 变成 −1.54，反而变大了，",
+     "say": "比如负二变成负一点五四，反而变大了，",
+     "en": "say -2 becomes -1.54, it would go up,"
+    },
+    {
+     "zh": "被罚的词更容易出现。",
+     "say": "被罚的词更容易出现。",
+     "en": "making the penalized word more likely."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见实现的顺序：先重复惩罚，再除温度，再做 top-k 和 top-p，最后抽签。",
+   "chunks": [
+    {
+     "zh": "常见实现的顺序：先重复惩罚，再除温度，",
+     "say": "常见实现的顺序：先重复惩罚，再除温度，",
+     "en": "The usual order: repetition penalty first, then temperature,"
+    },
+    {
+     "zh": "再做 top-k 和 top-p，最后抽签。",
+     "say": "再做 top k 和 top p，最后抽签。",
+     "en": "then top-k and top-p, and finally sample."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答：温度改形状，top-k 和 top-p 砍长尾，惩罚管重复。",
+   "chunks": [
+    {
+     "zh": "面试这样答：温度改形状，top-k 和 top-p 砍长尾，",
+     "say": "面试这样答：温度改形状，top k 和 top p 砍长尾，",
+     "en": "Interview answer: temperature reshapes, top-k and top-p cut the long tail,"
+    },
+    {
+     "zh": "惩罚管重复。",
+     "say": "惩罚管重复。",
+     "en": "and the penalty handles repetition."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最后一个问题：怎么选得更快。",
+   "chunks": [
+    {
+     "zh": "最后一个问题：怎么选得更快。",
+     "say": "最后一个问题：怎么选得更快。",
+     "en": "Last question: how do we choose faster?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "KV cache 那集讲过：decode 每步只算一个 token，时间几乎都花在把权重从显存搬出来。",
+   "chunks": [
+    {
+     "zh": "KV cache 那集讲过：decode 每步只算一个 token，",
+     "say": "KV cache 那集讲过：decode 每步只算一个 token，",
+     "en": "From the KV cache episode: each decode step computes just one token,"
+    },
+    {
+     "zh": "时间几乎都花在把权重从显存搬出来。",
+     "say": "时间几乎都花在把权重从显存搬出来。",
+     "en": "and almost all the time goes to moving weights out of GPU memory."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以一次喂 5 个 token 做验证，耗时和喂 1 个差不多。",
+   "chunks": [
+    {
+     "zh": "所以一次喂 5 个 token 做验证，",
+     "say": "所以一次喂五个 token 做验证，",
+     "en": "So feeding 5 tokens at once for verification"
+    },
+    {
+     "zh": "耗时和喂 1 个差不多。",
+     "say": "耗时和喂一个差不多。",
+     "en": "takes about as long as feeding 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "投机解码：找一个小得多的草稿模型 q，先快速往后猜 γ 个 token。",
+   "chunks": [
+    {
+     "zh": "投机解码：找一个小得多的草稿模型 q，",
+     "say": "投机解码：找一个小得多的草稿模型 q，",
+     "en": "Speculative decoding: take a much smaller draft model q,"
+    },
+    {
+     "zh": "先快速往后猜 γ 个 token。",
+     "say": "先快速往后猜伽马个 token。",
+     "en": "and quickly guess γ tokens ahead."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "比如 γ 取 4：草稿模型接着「今天天气很」，一个接一个猜出「好」「，」「适合」「出门」。",
+   "chunks": [
+    {
+     "zh": "比如 γ 取 4：草稿模型接着「今天天气很」，",
+     "say": "比如伽马取四：草稿模型接着「今天天气很」，",
+     "en": "Say γ = 4: continuing \"today's weather is very\", the draft model"
+    },
+    {
+     "zh": "一个接一个猜出「好」「，」「适合」「出门」。",
+     "say": "一个接一个猜出「好」、逗号、「适合」、「出门」。",
+     "en": "guesses \"good\", \",\", \"suitable for\", \"going out\" one by one."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "大模型 p 把这 4 个一起读进去，一次前向就得到 5 个位置的概率。",
+   "chunks": [
+    {
+     "zh": "大模型 p 把这 4 个一起读进去，",
+     "say": "大模型 p 把这四个一起读进去，",
+     "en": "The big model p reads all 4 together"
+    },
+    {
+     "zh": "一次前向就得到 5 个位置的概率。",
+     "say": "一次前向就得到五个位置的概率。",
+     "en": "and gets probabilities for 5 positions in one forward pass."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "然后从左往右逐个检查：草稿 token x 被接受的概率，是 p(x) 除以 q(x)，最多为 1。",
+   "chunks": [
+    {
+     "zh": "然后从左往右逐个检查：草稿 token x 被接受的概率，",
+     "say": "然后从左往右逐个检查：草稿 token x 被接受的概率，",
+     "en": "Then check left to right: a draft token x is accepted with probability"
+    },
+    {
+     "zh": "是 p(x) 除以 q(x)，最多为 1。",
+     "say": "是 p x 除以 q x，最多为一。",
+     "en": "p(x) divided by q(x), capped at 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "「好」：大模型给 0.485，草稿只给 0.40，p 比 q 大，直接接受。",
+   "chunks": [
+    {
+     "zh": "「好」：大模型给 0.485，草稿只给 0.40，",
+     "say": "「好」：大模型给零点四八五，草稿只给零点四，",
+     "en": "\"good\": the big model gives 0.485, the draft only 0.40;"
+    },
+    {
+     "zh": "p 比 q 大，直接接受。",
+     "say": "p 比 q 大，直接接受。",
+     "en": "p is larger than q, so accept outright."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "「，」：p 是 0.45，q 是 0.60，以 0.75 的概率接受；随机数抽到 0.31，小于 0.75，接受。",
+   "chunks": [
+    {
+     "zh": "「，」：p 是 0.45，q 是 0.60，",
+     "say": "逗号：p 是零点四五，q 是零点六，",
+     "en": "The comma: p is 0.45, q is 0.60,"
+    },
+    {
+     "zh": "以 0.75 的概率接受；随机数抽到 0.31，小于 0.75，",
+     "say": "以零点七五的概率接受；随机数抽到零点三一，小于零点七五，",
+     "en": "so accept with probability 0.75; the random draw is 0.31, below 0.75,"
+    },
+    {
+     "zh": "接受。",
+     "say": "接受。",
+     "en": "accepted."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "「适合」：p 是 0.20，q 是 0.50，接受概率 0.40；抽到 0.72，拒绝。",
+   "chunks": [
+    {
+     "zh": "「适合」：p 是 0.20，q 是 0.50，接受概率 0.40；",
+     "say": "「适合」：p 是零点二，q 是零点五，接受概率零点四；",
+     "en": "\"suitable\": p is 0.20, q is 0.50, acceptance probability 0.40;"
+    },
+    {
+     "zh": "抽到 0.72，拒绝。",
+     "say": "抽到零点七二，拒绝。",
+     "en": "the draw is 0.72: rejected."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一旦拒绝，后面的草稿全部作废，在这个位置从修正过的分布里重抽一个：抽到「我们」。",
+   "chunks": [
+    {
+     "zh": "一旦拒绝，后面的草稿全部作废，",
+     "say": "一旦拒绝，后面的草稿全部作废，",
+     "en": "Once rejected, all later drafts are discarded,"
+    },
+    {
+     "zh": "在这个位置从修正过的分布里重抽一个：抽到「我们」。",
+     "say": "在这个位置从修正过的分布里重抽一个：抽到「我们」。",
+     "en": "and this position is resampled from a corrected distribution: we get \"we\"."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一轮大模型只跑了一次，却一下产出 3 个 token。",
+   "chunks": [
+    {
+     "zh": "这一轮大模型只跑了一次，却一下产出 3 个 token。",
+     "say": "这一轮大模型只跑了一次，却一下产出三个 token。",
+     "en": "This round the big model ran once, yet produced 3 tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "如果 4 个全被接受，还能用第 5 个位置的概率白送一个，所以一轮最多 γ 加 1 个。",
+   "chunks": [
+    {
+     "zh": "如果 4 个全被接受，",
+     "say": "如果四个全被接受，",
+     "en": "If all 4 are accepted,"
+    },
+    {
+     "zh": "还能用第 5 个位置的概率白送一个，",
+     "say": "还能用第五个位置的概率白送一个，",
+     "en": "the 5th position's probabilities give one more for free,"
+    },
+    {
+     "zh": "所以一轮最多 γ 加 1 个。",
+     "say": "所以一轮最多伽马加一个。",
+     "en": "so one round yields at most γ + 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "关键问题：这样抽出来的，真的和只用大模型一样吗？",
+   "chunks": [
+    {
+     "zh": "关键问题：这样抽出来的，真的和只用大模型一样吗？",
+     "say": "关键问题：这样抽出来的，真的和只用大模型一样吗？",
+     "en": "Key question: is this really the same as sampling from the big model alone?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "用 4 个 token 的小例子：大模型 p 是 0.5、0.3、0.15、0.05。",
+   "chunks": [
+    {
+     "zh": "用 4 个 token 的小例子：",
+     "say": "用四个 token 的小例子：",
+     "en": "A tiny example with 4 tokens:"
+    },
+    {
+     "zh": "大模型 p 是 0.5、0.3、0.15、0.05。",
+     "say": "大模型 p 是零点五、零点三、零点一五、零点零五。",
+     "en": "the big model p is 0.5, 0.3, 0.15, 0.05."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "草稿模型 q 是 0.3、0.5、0.1、0.1。实心的是 p，虚线框是 q。",
+   "chunks": [
+    {
+     "zh": "草稿模型 q 是 0.3、0.5、0.1、0.1。实心的是 p，",
+     "say": "草稿模型 q 是零点三、零点五、零点一、零点一。实心的是 p，",
+     "en": "The draft q is 0.3, 0.5, 0.1, 0.1. Solid bars are p,"
+    },
+    {
+     "zh": "虚线框是 q。",
+     "say": "虚线框是 q。",
+     "en": "dashed outlines are q."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第一条路：先按 q 抽到 x，再以 min(1, p 除以 q) 的概率接受。",
+   "chunks": [
+    {
+     "zh": "第一条路：先按 q 抽到 x，",
+     "say": "第一条路：先按 q 抽到 x，",
+     "en": "Path one: draw x from q,"
+    },
+    {
+     "zh": "再以 min(1, p 除以 q) 的概率接受。",
+     "say": "再以「p 除以 q 和一取较小值」的概率接受。",
+     "en": "then accept it with probability min(1, p/q)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "走这条路得到 x 的概率，是 q 乘以 min(1, p 除以 q)，化简就是 min(p, q)。",
+   "chunks": [
+    {
+     "zh": "走这条路得到 x 的概率，",
+     "say": "走这条路得到 x 的概率，",
+     "en": "The chance of getting x this way"
+    },
+    {
+     "zh": "是 q 乘以 min(1, p 除以 q)，",
+     "say": "是 q 乘以这个接受概率，",
+     "en": "is q times min(1, p/q),"
+    },
+    {
+     "zh": "化简就是 min(p, q)。",
+     "say": "化简就是 p 和 q 里较小的那个。",
+     "en": "which simplifies to min(p, q)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "绿色就是两个分布重叠的部分：0.3、0.3、0.1、0.05，加起来 0.75，正好是接受率 α。",
+   "chunks": [
+    {
+     "zh": "绿色就是两个分布重叠的部分：",
+     "say": "绿色就是两个分布重叠的部分：",
+     "en": "The green is where the two distributions overlap:"
+    },
+    {
+     "zh": "0.3、0.3、0.1、0.05，加起来 0.75，",
+     "say": "零点三、零点三、零点一、零点零五，加起来零点七五，",
+     "en": "0.3, 0.3, 0.1, 0.05, summing to 0.75,"
+    },
+    {
+     "zh": "正好是接受率 α。",
+     "say": "正好是接受率阿尔法。",
+     "en": "which is exactly the acceptance rate α."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二条路：被拒绝。拒绝的概率是 1 减 0.75，等于 0.25。",
+   "chunks": [
+    {
+     "zh": "第二条路：被拒绝。拒绝的概率是 1 减 0.75，",
+     "say": "第二条路：被拒绝。拒绝的概率是一减零点七五，",
+     "en": "Path two: rejection. Its probability is 1 minus 0.75,"
+    },
+    {
+     "zh": "等于 0.25。",
+     "say": "等于零点二五。",
+     "en": "which is 0.25."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "重抽用的修正分布，是 p 减 q 里大于 0 的部分再归一化：橙色这两块，0.2 和 0.05。",
+   "chunks": [
+    {
+     "zh": "重抽用的修正分布，",
+     "say": "重抽用的修正分布，",
+     "en": "The corrected distribution used for resampling"
+    },
+    {
+     "zh": "是 p 减 q 里大于 0 的部分再归一化：橙色这两块，",
+     "say": "是 p 减 q 里大于零的部分再归一化：橙色这两块，",
+     "en": "is the positive part of p minus q, renormalized: these two orange blocks,"
+    },
+    {
+     "zh": "0.2 和 0.05。",
+     "say": "零点二和零点零五。",
+     "en": "0.2 and 0.05."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这两块的总量也是 0.25：因为 p 和 q 各自加起来都是 1，p 减 q 的正部之和，就是 1 减重叠部分。",
+   "chunks": [
+    {
+     "zh": "这两块的总量也是 0.25：",
+     "say": "这两块的总量也是零点二五：",
+     "en": "Together they also total 0.25:"
+    },
+    {
+     "zh": "因为 p 和 q 各自加起来都是 1，",
+     "say": "因为 p 和 q 各自加起来都是一，",
+     "en": "since p and q each sum to 1,"
+    },
+    {
+     "zh": "p 减 q 的正部之和，就是 1 减重叠部分。",
+     "say": "p 减 q 的正部之和，就是一减重叠部分。",
+     "en": "the positive part of p minus q sums to 1 minus the overlap."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "拒绝的概率 0.25，乘上归一化后的修正分布，得到 x 的概率正好就是 (p − q)⁺ 本身。",
+   "chunks": [
+    {
+     "zh": "拒绝的概率 0.25，乘上归一化后的修正分布，",
+     "say": "拒绝的概率零点二五，乘上归一化后的修正分布，",
+     "en": "Rejection probability 0.25 times the normalized corrected distribution"
+    },
+    {
+     "zh": "得到 x 的概率正好就是 (p − q)⁺ 本身。",
+     "say": "得到 x 的概率正好就是 p 减 q 的正部本身。",
+     "en": "gives exactly the positive part of p minus q for x."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两条路相加：min(p, q) 加 (p − q)⁺ 等于 p。绿色加橙色，恰好拼回整根蓝柱。",
+   "chunks": [
+    {
+     "zh": "两条路相加：min(p, q) 加 (p − q)⁺ 等于 p。",
+     "say": "两条路相加：p 和 q 的较小值，加上 p 减 q 的正部，等于 p。",
+     "en": "Add the two paths: min(p, q) plus (p - q)+ equals p."
+    },
+    {
+     "zh": "绿色加橙色，恰好拼回整根蓝柱。",
+     "say": "绿色加橙色，恰好拼回整根蓝柱。",
+     "en": "Green plus orange rebuilds each full blue bar."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "模拟 10 万次：投机解码抽出来是 0.498、0.302、0.149、0.050，和 p 一致；只用草稿会是 0.30 和 0.50。",
+   "chunks": [
+    {
+     "zh": "模拟 10 万次：",
+     "say": "模拟十万次：",
+     "en": "Simulating 100,000 draws:"
+    },
+    {
+     "zh": "投机解码抽出来是 0.498、0.302、0.149、0.050，",
+     "say": "投机解码抽出来是零点四九八、零点三零二、零点一四九、零点零五零，",
+     "en": "speculative decoding gives 0.498, 0.302, 0.149, 0.050,"
+    },
+    {
+     "zh": "和 p 一致；只用草稿会是 0.30 和 0.50。",
+     "say": "和 p 一致；只用草稿会是零点三和零点五。",
+     "en": "matching p; the draft alone would give 0.30 and 0.50."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以投机解码是无损的：草稿再差，也只会让它变慢，不会让结果变差。",
+   "chunks": [
+    {
+     "zh": "所以投机解码是无损的：草稿再差，也只会让它变慢，",
+     "say": "所以投机解码是无损的：草稿再差，也只会让它变慢，",
+     "en": "So speculative decoding is lossless: a bad draft only makes it slower,"
+    },
+    {
+     "zh": "不会让结果变差。",
+     "say": "不会让结果变差。",
+     "en": "never worse."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "加速多少，看接受率 α。假设每个位置都以 α 的概率被接受，一轮期望产出的 token 数，就是右上角这个式子。",
+   "chunks": [
+    {
+     "zh": "加速多少，看接受率 α。",
+     "say": "加速多少，看接受率阿尔法。",
+     "en": "How much faster depends on the acceptance rate α."
+    },
+    {
+     "zh": "假设每个位置都以 α 的概率被接受，",
+     "say": "假设每个位置都以阿尔法的概率被接受，",
+     "en": "If each position is accepted with probability α,"
+    },
+    {
+     "zh": "一轮期望产出的 token 数，就是右上角这个式子。",
+     "say": "一轮期望产出的 token 数，就是右上角这个式子。",
+     "en": "the expected tokens per round is the formula at the top right."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "α 是 0.8、γ 是 4：期望 3.36 个。草稿每次的成本按大模型的 5% 算，总加速约 2.8 倍。",
+   "chunks": [
+    {
+     "zh": "α 是 0.8、γ 是 4：期望 3.36 个。",
+     "say": "阿尔法是零点八、伽马是四：期望三点三六个。",
+     "en": "With α = 0.8 and γ = 4: 3.36 tokens expected."
+    },
+    {
+     "zh": "草稿每次的成本按大模型的 5% 算，总加速约 2.8 倍。",
+     "say": "草稿每次的成本按大模型的百分之五算，总加速约二点八倍。",
+     "en": "If a draft step costs 5% of the big model, the speedup is about 2.8x."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "γ 也不是越大越好：越往后越容易被拒绝，曲线很快就走平了。",
+   "chunks": [
+    {
+     "zh": "γ 也不是越大越好：越往后越容易被拒绝，",
+     "say": "伽马也不是越大越好：越往后越容易被拒绝，",
+     "en": "Bigger γ isn't always better: later tokens are more likely rejected,"
+    },
+    {
+     "zh": "曲线很快就走平了。",
+     "say": "曲线很快就走平了。",
+     "en": "so the curve flattens quickly."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "原论文在 T5-XXL 上实测，比标准实现快 2 到 3 倍，输出完全相同。",
+   "chunks": [
+    {
+     "zh": "原论文在 T5-XXL 上实测，比标准实现快 2 到 3 倍，",
+     "say": "原论文在 T5 XXL 上实测，比标准实现快两到三倍，",
+     "en": "The original paper measured 2 to 3x speedups on T5-XXL,"
+    },
+    {
+     "zh": "输出完全相同。",
+     "say": "输出完全相同。",
+     "en": "with identical outputs."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "温度等于 0 时规则更简单：草稿 token 等于大模型的 argmax 就接受，否则就换成 argmax。",
+   "chunks": [
+    {
+     "zh": "温度等于 0 时规则更简单：",
+     "say": "温度等于零时规则更简单：",
+     "en": "At temperature 0 the rule is simpler:"
+    },
+    {
+     "zh": "草稿 token 等于大模型的 argmax 就接受，",
+     "say": "草稿 token 等于大模型的 arg max 就接受，",
+     "en": "accept the draft token if it equals the big model's argmax,"
+    },
+    {
+     "zh": "否则就换成 argmax。",
+     "say": "否则就换成 arg max。",
+     "en": "otherwise replace it with the argmax."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "草稿也可以来自模型自己：MTP 那集讲过的多 token 预测头，在 DeepSeek-V3 上第 2 个 token 的接受率是 85% 到 90%。",
+   "chunks": [
+    {
+     "zh": "草稿也可以来自模型自己：",
+     "say": "草稿也可以来自模型自己：",
+     "en": "The draft can also come from the model itself:"
+    },
+    {
+     "zh": "MTP 那集讲过的多 token 预测头，",
+     "say": "MTP 那集讲过的多 token 预测头，",
+     "en": "the multi-token prediction heads from the MTP episode;"
+    },
+    {
+     "zh": "在 DeepSeek-V3 上第 2 个",
+     "say": "在 DeepSeek V3 上第二个",
+     "en": "on DeepSeek-V3, the 2nd"
+    },
+    {
+     "zh": "token 的接受率是 85% 到 90%。",
+     "say": "token 的接受率是百分之八十五到九十。",
+     "en": "token's acceptance rate is 85% to 90%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样答：小模型起草，大模型一次验证；接受-拒绝采样保证分布不变；加速多少看接受率。",
+   "chunks": [
+    {
+     "zh": "面试这样答：小模型起草，大模型一次验证；",
+     "say": "面试这样答：小模型起草，大模型一次验证；",
+     "en": "Interview answer: a small model drafts, the big model verifies in one pass;"
+    },
+    {
+     "zh": "接受-拒绝采样保证分布不变；加速多少看接受率。",
+     "say": "接受拒绝采样保证分布不变；加速多少看接受率。",
+     "en": "accept-reject sampling keeps the distribution; speedup depends on acceptance."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "BPE 从 256 个字节出发，反复合并最常见的相邻对",
+   "chunks": [
+    {
+     "zh": "BPE 从 256 个字节出发，反复合并最常见的相邻对",
+     "say": "BPE 从二百五十六个字节出发，反复合并最常见的相邻对。",
+     "en": "BPE starts from 256 bytes and keeps merging the most frequent adjacent pair"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "字节级 BPE 永远没有 UNK，生僻字只是多几个 token",
+   "chunks": [
+    {
+     "zh": "字节级 BPE 永远没有 UNK，生僻字只是多几个 token",
+     "say": "字节级 BPE 永远没有 UNK，生僻字只是多几个 token。",
+     "en": "Byte-level BPE never needs UNK; rare characters just cost a few more tokens"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "中文费 token：起点是 3 个字节，合不合并全看语料",
+   "chunks": [
+    {
+     "zh": "中文费 token：起点是 3 个字节，合不合并全看语料",
+     "say": "中文费 token：起点是三个字节，合不合并全看语料。",
+     "en": "Chinese costs tokens: it starts at 3 bytes, and merging depends on the corpus"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "温度改形状不改排序；top-k、top-p 砍掉长尾",
+   "chunks": [
+    {
+     "zh": "温度改形状不改排序；top-k、top-p 砍掉长尾",
+     "say": "温度改形状不改排序；top k 和 top p 砍掉长尾。",
+     "en": "Temperature changes shape, not ranking; top-k and top-p cut the long tail"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "投机解码：min(p, q) 加 (p − q)⁺ 正好等于 p",
+   "chunks": [
+    {
+     "zh": "投机解码：min(p, q) 加 (p − q)⁺ 正好等于 p",
+     "say": "投机解码：p 和 q 的较小值，加上 p 减 q 的正部，正好等于 p。",
+     "en": "Speculative decoding: min(p, q) plus (p - q)+ equals exactly p"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "加速看接受率 α：草稿越像大模型，每轮收获越多",
+   "chunks": [
+    {
+     "zh": "加速看接受率 α：草稿越像大模型，每轮收获越多",
+     "say": "加速看接受率阿尔法：草稿越像大模型，每轮收获越多。",
+     "en": "Speedup depends on α: the closer the draft is to the big model, the more per round"
+    }
+   ]
+  }
+ ]
+}

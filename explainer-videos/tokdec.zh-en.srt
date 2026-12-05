@@ -1,0 +1,1180 @@
+1
+00:00:00,050 --> 00:00:04,066
+Tokenizer 与解码采样｜BPE 怎么切词
+Tokenizers and decoding: how BPE splits text
+
+2
+00:00:04,086 --> 00:00:09,200
+温度与 top-p 怎么选词 · 投机解码怎么提速
+how temperature and top-p pick words, and how speculative decoding speeds up
+
+3
+00:00:10,050 --> 00:00:14,930
+模型读不了文字，它只认识一串整数编号。
+A model can't read text; it only understands a sequence of integer IDs.
+
+4
+00:00:14,950 --> 00:00:20,263
+第一步是分词：把「今天天气很」切成 3 个 token。
+Step 1, tokenize: split "today / weather / very" into 3 tokens.
+
+5
+00:00:20,283 --> 00:00:29,263
+每个 token 查词表得到编号：5640、3660、1574。
+Each token is looked up in the vocabulary: 5640, 3660, 1574.
+
+6
+00:00:29,283 --> 00:00:31,870
+这是 MiniMind 的真实分词器，
+This is MiniMind's real tokenizer,
+
+7
+00:00:31,890 --> 00:00:34,997
+词表一共 6400 个 token。
+with a vocabulary of 6400 tokens.
+
+8
+00:00:35,017 --> 00:00:40,905
+编号送进模型，出来的是 6400 个分数，叫 logits，
+Feed the IDs into the model and out come 6400 scores, called logits,
+
+9
+00:00:40,925 --> 00:00:42,963
+每个 token 一个。
+one per token.
+
+10
+00:00:42,983 --> 00:00:48,097
+第二步是解码：从这些分数里选出下一个 token。
+Step 2 is decoding: pick the next token from these scores.
+
+11
+00:00:48,117 --> 00:00:55,371
+选中「好」，编号 658，接到句子后面，再跑下一轮。
+It picks "hao" (good), ID 658, appends it, and runs the next round.
+
+12
+00:00:55,617 --> 00:01:00,358
+这集分三段：先讲怎么切，再讲怎么选，
+Three parts: first how to split, then how to choose,
+
+13
+00:01:00,378 --> 00:01:03,339
+最后讲怎么选得更快。
+and finally how to choose faster.
+
+14
+00:01:04,083 --> 00:01:09,230
+词表该按什么单位来建？先看两种最直接的。
+What unit should the vocabulary use? First, the two most obvious options.
+
+15
+00:01:09,250 --> 00:01:14,683
+按词切：常见词好办，可新词、人名、长单词一来，
+Word-level: common words are fine, but new words, names, long words...
+
+16
+00:01:14,703 --> 00:01:16,830
+词表里就没有。
+simply aren't in the vocabulary.
+
+17
+00:01:16,850 --> 00:01:21,963
+没见过的词只能变成 UNK，信息直接丢了。
+Unseen words become UNK, and the information is lost.
+
+18
+00:01:21,983 --> 00:01:27,709
+按字切：中文常用字几千个，再加上生僻字和各国文字，
+Character-level: thousands of common hanzi, plus rare ones and other scripts,
+
+19
+00:01:27,729 --> 00:01:30,563
+Unicode 有十几万个字符。
+Unicode has well over 100,000 characters.
+
+20
+00:01:30,583 --> 00:01:36,209
+而且英文按字母切，同样一句话序列会长好几倍。
+And splitting English into letters makes sequences several times longer.
+
+21
+00:01:36,550 --> 00:01:42,530
+字节级 BPE 的做法：先把文字编码成 UTF-8 字节。
+Byte-level BPE first encodes text as UTF-8 bytes.
+
+22
+00:01:42,550 --> 00:01:48,841
+英文字母 1 个字节，汉字 3 个字节，表情 4 个字节。
+An English letter is 1 byte, a Chinese character 3, an emoji 4.
+
+23
+00:01:49,083 --> 00:01:53,861
+字节一共只有 256 种，从 00 到 FF；
+There are only 256 possible bytes, from 00 to FF;
+
+24
+00:01:53,881 --> 00:01:57,230
+任何文字都能写成一串字节。
+any text can be written as a sequence of bytes.
+
+25
+00:01:57,250 --> 00:02:00,797
+所以初始词表就是这 256 个字节，
+So the initial vocabulary is just these 256 bytes,
+
+26
+00:02:00,817 --> 00:02:03,730
+永远不会遇到不认识的字。
+and it never meets an unknown character.
+
+27
+00:02:03,750 --> 00:02:09,797
+可只用字节，一个汉字要占 3 个 token，太浪费了。
+But with bytes alone, one Chinese character takes 3 tokens. Wasteful.
+
+28
+00:02:09,817 --> 00:02:11,515
+BPE 要做的，
+What BPE does
+
+29
+00:02:11,535 --> 00:02:16,196
+就是把经常挨在一起的字节合并成新 token。
+is merge bytes that often appear together into new tokens.
+
+30
+00:02:16,950 --> 00:02:20,497
+拿这段中英混合的小语料来训练。
+Let's train on this small mixed Chinese-English corpus.
+
+31
+00:02:20,517 --> 00:02:26,030
+先粗切：按标点和空格分开，空格跟着后面的英文词。
+First pre-split at punctuation and spaces; a space sticks to the next English word.
+
+32
+00:02:26,050 --> 00:02:29,743
+合并只在这些小块内部发生。
+Merges only happen inside these pieces.
+
+33
+00:02:29,983 --> 00:02:32,970
+相同的小块合在一起数次数：
+Identical pieces are grouped and counted:
+
+34
+00:02:32,990 --> 00:02:38,563
+全角逗号和半角逗号各出现 3 次，其他都是 1 次。
+the full-width and half-width commas appear 3 times each; the rest once.
+
+35
+00:02:38,583 --> 00:02:44,604
+每个小块拆成字节：汉字的字节是橙色，每个字 3 个；
+Split each piece into bytes: Chinese bytes are orange, 3 per character;
+
+36
+00:02:44,624 --> 00:02:48,763
+英文字母和空格各 1 个，是灰色。
+English letters and spaces are 1 byte each, in gray.
+
+37
+00:02:48,783 --> 00:02:51,480
+第一轮：数所有相邻的字节对，
+Round 1: count every adjacent byte pair,
+
+38
+00:02:51,500 --> 00:02:55,263
+每次出现都要乘上小块本身的次数。
+weighting each occurrence by how often its piece appears.
+
+39
+00:02:55,283 --> 00:02:58,721
+最多的是 4 次，有 9 个对并列；
+The top count is 4, shared by 9 pairs;
+
+40
+00:02:58,741 --> 00:03:03,997
+这里规定并列时取最先出现的那个：E5 和 AD。
+on a tie we take the first one seen: E5 and AD.
+
+41
+00:03:04,017 --> 00:03:07,180
+把所有的 E5 AD 换成一个新 token，
+Replace every E5 AD with one new token
+
+42
+00:03:07,200 --> 00:03:09,763
+记进合并表第 1 条。
+and record it as merge rule 1.
+
+43
+00:03:09,783 --> 00:03:14,573
+第二轮重新数：新 token 和 A6 挨着出现 4 次，
+Round 2, recount: the new token sits next to A6 4 times;
+
+44
+00:03:14,593 --> 00:03:17,930
+合并之后正好是一个完整的「学」。
+merged, it is exactly the whole character "xue" (learn).
+
+45
+00:03:17,950 --> 00:03:21,239
+接着三轮：「学」先吞下「习」的第一个字节，
+Next three rounds: "xue" swallows the first byte of "xi",
+
+46
+00:03:21,259 --> 00:03:24,631
+再吞第二个、第三个。
+then the second, then the third.
+
+47
+00:03:25,283 --> 00:03:27,697
+「学习」成了一个 token。
+"xuexi" (study) is now a single token.
+
+48
+00:03:27,717 --> 00:03:31,848
+注意中间那两步：token 里只有一个半字。
+Note the two steps in between: a token holding one and a half characters.
+
+49
+00:03:31,868 --> 00:03:36,297
+合并只看频率，从来不管字的边界。
+Merging only looks at frequency, never at character boundaries.
+
+50
+00:03:36,317 --> 00:03:41,100
+英文这边：l 加 e，再依次加上 a、r、n，
+On the English side: l plus e, then a, r, n in turn,
+
+51
+00:03:41,120 --> 00:03:43,537
+4 轮拼出 learn。
+4 rounds to build "learn".
+
+52
+00:03:45,483 --> 00:03:48,644
+全角逗号的 3 个字节出现了 3 次，
+The full-width comma's 3 bytes appear 3 times,
+
+53
+00:03:48,664 --> 00:03:51,859
+两轮就合成了一个 token。
+so two rounds turn it into one token.
+
+54
+00:03:52,417 --> 00:03:55,637
+第 12 轮：空格和 learn 挨着出现 2 次，
+Round 12: a space next to "learn" appears twice,
+
+55
+00:03:55,657 --> 00:03:58,063
+合出带空格的 learn。
+giving "learn" with a leading space.
+
+56
+00:03:58,083 --> 00:04:01,247
+再往后，每个字节对都只出现 1 次，
+After that, every pair appears only once,
+
+57
+00:04:01,267 --> 00:04:04,427
+这个小例子就停在这里。
+so this toy example stops here.
+
+58
+00:04:04,683 --> 00:04:07,968
+词表从 256 长到 268。
+The vocabulary grows from 256 to 268.
+
+59
+00:04:07,988 --> 00:04:11,322
+真实训练会一直合并到目标大小：
+Real training keeps merging up to a target size:
+
+60
+00:04:11,342 --> 00:04:16,563
+MiniMind 停在 6400，Qwen2.5 大约 15 万。
+MiniMind stops at 6400, Qwen2.5 at about 150,000.
+
+61
+00:04:16,583 --> 00:04:20,816
+所以 BPE 训练的产物只有两样：词表，
+So BPE training produces just two things: a vocabulary
+
+62
+00:04:20,836 --> 00:04:24,354
+和一张有先后顺序的合并表。
+and an ordered list of merge rules.
+
+63
+00:04:25,117 --> 00:04:28,207
+用学到的合并表切一段新文字：
+Now tokenize new text with the learned merges:
+
+64
+00:04:28,227 --> 00:04:32,030
+「学习率 relearning」。先拆成字节。
+"xuexilv" (learning rate) plus "relearning". First, split into bytes.
+
+65
+00:04:32,050 --> 00:04:37,574
+再按合并表的顺序一条条照做：第 1 条能用就全用上，
+Then apply the rules in order: use rule 1 everywhere it fits,
+
+66
+00:04:37,594 --> 00:04:41,362
+再看第 2 条，一直到最后。
+then rule 2, and so on to the end.
+
+67
+00:04:46,550 --> 00:04:50,860
+结果：「学习」是一个 token；「率」训练时没见过，
+Result: "xuexi" is one token; "lv" (rate) never appeared in training,
+
+68
+00:04:50,880 --> 00:04:53,063
+留成 3 个字节。
+so it stays as 3 bytes.
+
+69
+00:04:53,083 --> 00:04:55,767
+relearning 也一样：拼出已有的 learn，
+Same for relearning: it builds the known "learn",
+
+70
+00:04:55,787 --> 00:05:01,463
+剩下的空格、r、e、i、n、g 各占一个，共 7 个。
+and the space, r, e, i, n, g take one each: 7 in total.
+
+71
+00:05:01,483 --> 00:05:05,905
+再生僻的字，最差也就是多几个字节 token，
+Even the rarest character costs at worst a few extra byte tokens;
+
+72
+00:05:05,925 --> 00:05:11,895
+永远不会变成 UNK。这是字节级 BPE 最大的好处。
+it never becomes UNK. That's byte-level BPE's biggest win.
+
+73
+00:05:12,150 --> 00:05:15,530
+换成 MiniMind 的真实分词器看看。
+Now try MiniMind's real tokenizer.
+
+74
+00:05:15,550 --> 00:05:18,197
+常用的「今天」「天气」各算一个，
+Common words like "today" and "weather" are one token each;
+
+75
+00:05:18,217 --> 00:05:21,730
+「机器学习」四个字整个是一个 token。
+"machine learning", four characters, is a single token.
+
+76
+00:05:21,750 --> 00:05:26,599
+「鲸」被切成两段：E9 B2 一个，B8 一个；
+"jing" (whale) splits in two: E9 B2 as one, B8 as another;
+
+77
+00:05:26,619 --> 00:05:29,430
+「魑魅魍魉」一共用了 8 个。
+the rare four-character idiom "chimei wangliang" takes 8.
+
+78
+00:05:29,450 --> 00:05:31,049
+英文也有讲究：
+English has its own quirks:
+
+79
+00:05:31,069 --> 00:05:34,036
+前面带空格的 learning 是 1 个 token，
+"learning" with a leading space is 1 token,
+
+80
+00:05:34,056 --> 00:05:37,856
+句首没空格的 learning 要切成 3 段。
+but at the start of a sentence, without a space, it takes 3.
+
+81
+00:05:38,117 --> 00:05:43,413
+所以中文常被切成多个 token：起点就是 3 个字节，
+So Chinese often costs several tokens: it starts from 3 bytes,
+
+82
+00:05:43,433 --> 00:05:47,530
+合不合并，全看训练语料里它出现得多不多。
+and whether they merge depends on how common it is in the training data.
+
+83
+00:05:47,550 --> 00:05:51,747
+以英文为主训练的词表，中文合并得少，
+A vocabulary trained mostly on English merges little Chinese;
+
+84
+00:05:51,767 --> 00:05:55,946
+很多汉字要 2 到 3 个 token：更贵、更慢，
+many characters need 2 to 3 tokens: more cost, more latency,
+
+85
+00:05:55,966 --> 00:05:58,650
+上下文也装得少。
+and less fits in the context.
+
+86
+00:05:58,883 --> 00:06:03,902
+这也影响流式输出：只收到「鲸」的前两个字节时，
+It affects streaming too: with only the first two bytes of "jing",
+
+87
+00:06:03,922 --> 00:06:06,497
+解码出来是替换符。
+decoding gives the replacement character.
+
+88
+00:06:06,517 --> 00:06:11,514
+所以流式输出要先攒着：字节凑齐一个完整的字，
+So streaming must buffer: once the bytes form a whole character,
+
+89
+00:06:11,534 --> 00:06:13,497
+再显示出来。
+then show it.
+
+90
+00:06:13,517 --> 00:06:17,907
+词表也不是越大越好：embedding 和输出层，
+Bigger isn't always better: the embedding and output layers
+
+91
+00:06:17,927 --> 00:06:21,763
+各有「词表大小乘隐藏维度」这么多参数。
+each have vocab size times hidden size parameters.
+
+92
+00:06:21,783 --> 00:06:25,087
+以后微调时如果要加新的特殊 token，
+If you add new special tokens when fine-tuning later,
+
+93
+00:06:25,107 --> 00:06:28,791
+词表和这两层都要跟着一起扩。
+the vocabulary and both layers must be resized together.
+
+94
+00:06:29,550 --> 00:06:32,379
+下半场：模型给出 logits 之后，
+Second half: once the model outputs logits,
+
+95
+00:06:32,399 --> 00:06:34,830
+怎么选下一个 token。
+how do we choose the next token?
+
+96
+00:06:34,850 --> 00:06:38,414
+假设「今天天气很」后面只剩这 6 个候选，
+Suppose only these 6 candidates follow "today's weather is very",
+
+97
+00:06:38,434 --> 00:06:45,863
+logits 分别是 3.0、2.2、1.8、1.2、0.6、0.1。
+with logits 3.0, 2.2, 1.8, 1.2, 0.6, 0.1.
+
+98
+00:06:45,883 --> 00:06:50,361
+softmax：每个数取指数，再除以它们的总和，
+Softmax: exponentiate each, then divide by their sum,
+
+99
+00:06:50,381 --> 00:06:53,230
+变成加起来等于 1 的概率。
+giving probabilities that add up to 1.
+
+100
+00:06:53,250 --> 00:07:00,075
+「好」占 48.5%，「热」21.8%，「冷」14.6%，
+"good" gets 48.5%, "hot" 21.8%, "cold" 14.6%,
+
+101
+00:07:00,095 --> 00:07:02,263
+后面越来越小。
+and the rest get smaller.
+
+102
+00:07:02,283 --> 00:07:07,497
+最简单的选法叫 greedy：永远挑概率最大的那个。
+The simplest rule is greedy: always take the most likely one.
+
+103
+00:07:07,517 --> 00:07:12,144
+greedy 每次结果都一样，长文本里容易兜圈子，
+Greedy gives the same result every time and tends to loop in long text,
+
+104
+00:07:12,164 --> 00:07:14,773
+反复说同一段话。
+repeating the same passage.
+
+105
+00:07:15,217 --> 00:07:17,520
+另一种是按概率抽签：
+The other way is to sample by probability:
+
+106
+00:07:17,540 --> 00:07:20,963
+把 0 到 1 的区间按概率切成几段。
+cut the interval from 0 to 1 into segments by probability.
+
+107
+00:07:20,983 --> 00:07:24,911
+随机落一个点，落在哪段就选哪个：
+Drop a random point; whichever segment it lands in wins:
+
+108
+00:07:24,931 --> 00:07:31,552
+「好」被抽中的机会是 48.5%，「闷」只有 2.7%。
+"good" has a 48.5% chance, "muggy" only 2.7%.
+
+109
+00:07:31,683 --> 00:07:36,044
+温度 T 改变分布的形状：做 softmax 之前，
+Temperature T reshapes the distribution: before softmax,
+
+110
+00:07:36,064 --> 00:07:38,763
+先把每个 logit 除以 T。
+divide every logit by T.
+
+111
+00:07:38,783 --> 00:07:45,330
+T 调到 0.5：差距被放大，「好」涨到 75.1%。
+At T = 0.5 the gaps widen: "good" rises to 75.1%.
+
+112
+00:07:45,350 --> 00:07:52,050
+T 再降到 0.2：几乎只剩「好」，98.0%。T 趋近 0，
+At T = 0.2 it's almost all "good", 98.0%. As T goes to 0,
+
+113
+00:07:52,070 --> 00:07:53,963
+就等于 greedy。
+it becomes greedy.
+
+114
+00:07:53,983 --> 00:07:59,119
+T 调到 2：差距被压扁，「好」只剩 31.6%，
+At T = 2 the gaps flatten: "good" drops to 31.6%,
+
+115
+00:07:59,139 --> 00:08:01,951
+冷门词的机会变大。
+and rare words get more chances.
+
+116
+00:08:02,683 --> 00:08:05,484
+为什么？任意两个词的概率之比，
+Why? The probability ratio of any two words
+
+117
+00:08:05,504 --> 00:08:08,830
+等于 e 的「logit 差值除以 T」次方。
+equals e to the power of (logit difference divided by T).
+
+118
+00:08:08,850 --> 00:08:13,590
+「好」比「热」高 0.8：T 是 1 时概率差 2.23 倍，
+"good" beats "hot" by 0.8: at T = 1 that's 2.23 times,
+
+119
+00:08:13,610 --> 00:08:19,230
+T 是 0.5 时 4.95 倍，T 是 2 时 1.49 倍。
+4.95 times at T = 0.5, and 1.49 times at T = 2.
+
+120
+00:08:19,250 --> 00:08:24,483
+T 越大越接近均匀分布，更有创意，也更容易胡说；
+Higher T approaches uniform: more creative, more prone to nonsense;
+
+121
+00:08:24,503 --> 00:08:26,982
+T 越小越保守。
+lower T is more conservative.
+
+122
+00:08:27,717 --> 00:08:31,468
+常见误解：温度会改变排序。不会，
+A common myth: temperature changes the ranking. It doesn't;
+
+123
+00:08:31,488 --> 00:08:36,432
+最可能的词永远最可能，变的只是差距。
+the most likely word stays most likely; only the gaps change.
+
+124
+00:08:37,183 --> 00:08:42,239
+真实词表有几千上万个冷门词：每个概率都很小，
+A real vocabulary has thousands of rare words, each with tiny probability,
+
+125
+00:08:42,259 --> 00:08:47,921
+加起来却不小，抽签时总有机会抽到离谱的词。
+but together they add up, so sampling sometimes picks something absurd.
+
+126
+00:08:48,083 --> 00:08:52,310
+top-k：只留概率最高的 k 个，其余清零，
+Top-k: keep only the k most likely tokens, zero out the rest,
+
+127
+00:08:52,330 --> 00:08:54,530
+再重新归一化。
+then renormalize.
+
+128
+00:08:54,550 --> 00:09:00,934
+k 取 3：留下好、热、冷，合计 84.9%；各自除以它，
+With k = 3: keep good, hot, cold, totaling 84.9%; divide each by that,
+
+129
+00:09:00,954 --> 00:09:07,797
+变成 57.1%、25.7%、17.2%。
+giving 57.1%, 25.7%, 17.2%.
+
+130
+00:09:07,817 --> 00:09:11,907
+可 k 是写死的：分布很尖时 k 太大，
+But k is fixed: too big when the distribution is sharp,
+
+131
+00:09:11,927 --> 00:09:15,077
+分布很平时 k 又太小。
+too small when it is flat.
+
+132
+00:09:15,317 --> 00:09:20,073
+看两个分布：「中华人民共和」后面几乎只能是「国」，
+Two cases: "People's Republic of ..." is almost surely followed by "China",
+
+133
+00:09:20,093 --> 00:09:26,130
+95%；「我最喜欢的颜色是」后面却有很多合理选择。
+95%; but "My favorite color is" has many reasonable continuations.
+
+134
+00:09:26,150 --> 00:09:31,202
+top-p：按概率从大到小累加，到刚好达到 p 为止，
+Top-p: add probabilities from largest down until reaching p,
+
+135
+00:09:31,222 --> 00:09:33,330
+只留这一小撮。
+and keep just that small set.
+
+136
+00:09:33,350 --> 00:09:37,246
+p 取 0.9：第一个分布只留「国」一个；
+With p = 0.9, the first keeps only "China";
+
+137
+00:09:37,266 --> 00:09:42,497
+第二个要累加到第 5 个才到 91%，留 5 个。
+the second reaches 91% only at the 5th, so it keeps 5.
+
+138
+00:09:42,517 --> 00:09:48,764
+留几个由分布自己决定，这就是 top-p，也叫核采样。
+The distribution decides how many stay: that's top-p, aka nucleus sampling.
+
+139
+00:09:49,017 --> 00:09:50,486
+回到「天气很」：
+Back to "weather is very":
+
+140
+00:09:50,506 --> 00:10:00,136
+累加起来是 48.5%、70.3%、84.9%、92.9%，
+the running totals are 48.5%, 70.3%, 84.9%, 92.9%,
+
+141
+00:10:00,156 --> 00:10:04,179
+top-p 取 0.9 留下前 4 个。
+so top-p 0.9 keeps the first 4.
+
+142
+00:10:04,417 --> 00:10:07,422
+重复惩罚：已经出现过的 token，
+Repetition penalty: for tokens that already appeared,
+
+143
+00:10:07,442 --> 00:10:09,997
+把它的 logit 往下压。
+push their logits down.
+
+144
+00:10:10,017 --> 00:10:11,668
+Hugging Face 的写法：
+Hugging Face's rule:
+
+145
+00:10:11,688 --> 00:10:17,763
+logit 是正数就除以惩罚系数 θ，是负数就乘以 θ。
+divide a positive logit by the penalty θ, multiply a negative one by θ.
+
+146
+00:10:17,783 --> 00:10:21,038
+「好」已经说过，θ 取 1.3：
+"good" was already said; with θ = 1.3:
+
+147
+00:10:21,058 --> 00:10:24,961
+3.0 除以 1.3 变成 2.31，
+3.0 divided by 1.3 becomes 2.31,
+
+148
+00:10:24,981 --> 00:10:29,230
+概率从 48.5% 降到 32.0%。
+and its probability falls from 48.5% to 32.0%.
+
+149
+00:10:29,250 --> 00:10:33,600
+为什么要分正负：负数如果也去除以 θ，
+Why split by sign? If a negative logit were also divided by θ,
+
+150
+00:10:33,620 --> 00:10:37,714
+比如 −2 变成 −1.54，反而变大了，
+say -2 becomes -1.54, it would go up,
+
+151
+00:10:37,734 --> 00:10:40,659
+被罚的词更容易出现。
+making the penalized word more likely.
+
+152
+00:10:40,917 --> 00:10:45,946
+常见实现的顺序：先重复惩罚，再除温度，
+The usual order: repetition penalty first, then temperature,
+
+153
+00:10:45,966 --> 00:10:49,897
+再做 top-k 和 top-p，最后抽签。
+then top-k and top-p, and finally sample.
+
+154
+00:10:49,917 --> 00:10:55,349
+面试这样答：温度改形状，top-k 和 top-p 砍长尾，
+Interview answer: temperature reshapes, top-k and top-p cut the long tail,
+
+155
+00:10:55,369 --> 00:10:57,708
+惩罚管重复。
+and the penalty handles repetition.
+
+156
+00:10:58,450 --> 00:11:02,197
+最后一个问题：怎么选得更快。
+Last question: how do we choose faster?
+
+157
+00:11:02,217 --> 00:11:06,762
+KV cache 那集讲过：decode 每步只算一个 token，
+From the KV cache episode: each decode step computes just one token,
+
+158
+00:11:06,782 --> 00:11:10,897
+时间几乎都花在把权重从显存搬出来。
+and almost all the time goes to moving weights out of GPU memory.
+
+159
+00:11:10,917 --> 00:11:13,750
+所以一次喂 5 个 token 做验证，
+So feeding 5 tokens at once for verification
+
+160
+00:11:13,770 --> 00:11:16,710
+耗时和喂 1 个差不多。
+takes about as long as feeding 1.
+
+161
+00:11:16,950 --> 00:11:20,317
+投机解码：找一个小得多的草稿模型 q，
+Speculative decoding: take a much smaller draft model q,
+
+162
+00:11:20,337 --> 00:11:23,530
+先快速往后猜 γ 个 token。
+and quickly guess γ tokens ahead.
+
+163
+00:11:23,550 --> 00:11:28,192
+比如 γ 取 4：草稿模型接着「今天天气很」，
+Say γ = 4: continuing "today's weather is very", the draft model
+
+164
+00:11:28,212 --> 00:11:33,097
+一个接一个猜出「好」「，」「适合」「出门」。
+guesses "good", ",", "suitable for", "going out" one by one.
+
+165
+00:11:33,117 --> 00:11:36,083
+大模型 p 把这 4 个一起读进去，
+The big model p reads all 4 together
+
+166
+00:11:36,103 --> 00:11:39,663
+一次前向就得到 5 个位置的概率。
+and gets probabilities for 5 positions in one forward pass.
+
+167
+00:11:39,683 --> 00:11:45,163
+然后从左往右逐个检查：草稿 token x 被接受的概率，
+Then check left to right: a draft token x is accepted with probability
+
+168
+00:11:45,183 --> 00:11:49,130
+是 p(x) 除以 q(x)，最多为 1。
+p(x) divided by q(x), capped at 1.
+
+169
+00:11:49,150 --> 00:11:53,798
+「好」：大模型给 0.485，草稿只给 0.40，
+"good": the big model gives 0.485, the draft only 0.40;
+
+170
+00:11:53,818 --> 00:11:56,463
+p 比 q 大，直接接受。
+p is larger than q, so accept outright.
+
+171
+00:11:56,483 --> 00:12:00,294
+「，」：p 是 0.45，q 是 0.60，
+The comma: p is 0.45, q is 0.60,
+
+172
+00:12:00,314 --> 00:12:07,147
+以 0.75 的概率接受；随机数抽到 0.31，小于 0.75，
+so accept with probability 0.75; the random draw is 0.31, below 0.75,
+
+173
+00:12:07,167 --> 00:12:08,630
+接受。
+accepted.
+
+174
+00:12:08,650 --> 00:12:14,357
+「适合」：p 是 0.20，q 是 0.50，接受概率 0.40；
+"suitable": p is 0.20, q is 0.50, acceptance probability 0.40;
+
+175
+00:12:14,377 --> 00:12:17,597
+抽到 0.72，拒绝。
+the draw is 0.72: rejected.
+
+176
+00:12:17,617 --> 00:12:20,653
+一旦拒绝，后面的草稿全部作废，
+Once rejected, all later drafts are discarded,
+
+177
+00:12:20,673 --> 00:12:26,263
+在这个位置从修正过的分布里重抽一个：抽到「我们」。
+and this position is resampled from a corrected distribution: we get "we".
+
+178
+00:12:26,283 --> 00:12:32,025
+这一轮大模型只跑了一次，却一下产出 3 个 token。
+This round the big model ran once, yet produced 3 tokens.
+
+179
+00:12:32,083 --> 00:12:34,204
+如果 4 个全被接受，
+If all 4 are accepted,
+
+180
+00:12:34,224 --> 00:12:37,329
+还能用第 5 个位置的概率白送一个，
+the 5th position's probabilities give one more for free,
+
+181
+00:12:37,349 --> 00:12:40,624
+所以一轮最多 γ 加 1 个。
+so one round yields at most γ + 1.
+
+182
+00:12:41,383 --> 00:12:47,186
+关键问题：这样抽出来的，真的和只用大模型一样吗？
+Key question: is this really the same as sampling from the big model alone?
+
+183
+00:12:47,317 --> 00:12:49,534
+用 4 个 token 的小例子：
+A tiny example with 4 tokens:
+
+184
+00:12:49,554 --> 00:12:55,663
+大模型 p 是 0.5、0.3、0.15、0.05。
+the big model p is 0.5, 0.3, 0.15, 0.05.
+
+185
+00:12:55,683 --> 00:13:01,980
+草稿模型 q 是 0.3、0.5、0.1、0.1。实心的是 p，
+The draft q is 0.3, 0.5, 0.1, 0.1. Solid bars are p,
+
+186
+00:13:02,000 --> 00:13:04,130
+虚线框是 q。
+dashed outlines are q.
+
+187
+00:13:04,150 --> 00:13:06,641
+第一条路：先按 q 抽到 x，
+Path one: draw x from q,
+
+188
+00:13:06,661 --> 00:13:10,663
+再以 min(1, p 除以 q) 的概率接受。
+then accept it with probability min(1, p/q).
+
+189
+00:13:10,683 --> 00:13:13,064
+走这条路得到 x 的概率，
+The chance of getting x this way
+
+190
+00:13:13,084 --> 00:13:15,686
+是 q 乘以 min(1, p 除以 q)，
+is q times min(1, p/q),
+
+191
+00:13:15,706 --> 00:13:19,097
+化简就是 min(p, q)。
+which simplifies to min(p, q).
+
+192
+00:13:19,117 --> 00:13:22,124
+绿色就是两个分布重叠的部分：
+The green is where the two distributions overlap:
+
+193
+00:13:22,144 --> 00:13:28,023
+0.3、0.3、0.1、0.05，加起来 0.75，
+0.3, 0.3, 0.1, 0.05, summing to 0.75,
+
+194
+00:13:28,043 --> 00:13:30,797
+正好是接受率 α。
+which is exactly the acceptance rate α.
+
+195
+00:13:30,817 --> 00:13:35,559
+第二条路：被拒绝。拒绝的概率是 1 减 0.75，
+Path two: rejection. Its probability is 1 minus 0.75,
+
+196
+00:13:35,579 --> 00:13:37,630
+等于 0.25。
+which is 0.25.
+
+197
+00:13:37,650 --> 00:13:39,840
+重抽用的修正分布，
+The corrected distribution used for resampling
+
+198
+00:13:39,860 --> 00:13:44,776
+是 p 减 q 里大于 0 的部分再归一化：橙色这两块，
+is the positive part of p minus q, renormalized: these two orange blocks,
+
+199
+00:13:44,796 --> 00:13:47,363
+0.2 和 0.05。
+0.2 and 0.05.
+
+200
+00:13:47,383 --> 00:13:50,220
+这两块的总量也是 0.25：
+Together they also total 0.25:
+
+201
+00:13:50,240 --> 00:13:53,263
+因为 p 和 q 各自加起来都是 1，
+since p and q each sum to 1,
+
+202
+00:13:53,283 --> 00:13:58,063
+p 减 q 的正部之和，就是 1 减重叠部分。
+the positive part of p minus q sums to 1 minus the overlap.
+
+203
+00:13:58,083 --> 00:14:03,198
+拒绝的概率 0.25，乘上归一化后的修正分布，
+Rejection probability 0.25 times the normalized corrected distribution
+
+204
+00:14:03,218 --> 00:14:07,463
+得到 x 的概率正好就是 (p − q)⁺ 本身。
+gives exactly the positive part of p minus q for x.
+
+205
+00:14:07,483 --> 00:14:14,479
+两条路相加：min(p, q) 加 (p − q)⁺ 等于 p。
+Add the two paths: min(p, q) plus (p - q)+ equals p.
+
+206
+00:14:14,499 --> 00:14:18,998
+绿色加橙色，恰好拼回整根蓝柱。
+Green plus orange rebuilds each full blue bar.
+
+207
+00:14:19,250 --> 00:14:20,751
+模拟 10 万次：
+Simulating 100,000 draws:
+
+208
+00:14:20,771 --> 00:14:28,822
+投机解码抽出来是 0.498、0.302、0.149、0.050，
+speculative decoding gives 0.498, 0.302, 0.149, 0.050,
+
+209
+00:14:28,842 --> 00:14:32,830
+和 p 一致；只用草稿会是 0.30 和 0.50。
+matching p; the draft alone would give 0.30 and 0.50.
+
+210
+00:14:32,850 --> 00:14:38,459
+所以投机解码是无损的：草稿再差，也只会让它变慢，
+So speculative decoding is lossless: a bad draft only makes it slower,
+
+211
+00:14:38,479 --> 00:14:41,107
+不会让结果变差。
+never worse.
+
+212
+00:14:41,350 --> 00:14:43,985
+加速多少，看接受率 α。
+How much faster depends on the acceptance rate α.
+
+213
+00:14:44,005 --> 00:14:47,463
+假设每个位置都以 α 的概率被接受，
+If each position is accepted with probability α,
+
+214
+00:14:47,483 --> 00:14:52,763
+一轮期望产出的 token 数，就是右上角这个式子。
+the expected tokens per round is the formula at the top right.
+
+215
+00:14:52,783 --> 00:14:57,487
+α 是 0.8、γ 是 4：期望 3.36 个。
+With α = 0.8 and γ = 4: 3.36 tokens expected.
+
+216
+00:14:57,507 --> 00:15:03,963
+草稿每次的成本按大模型的 5% 算，总加速约 2.8 倍。
+If a draft step costs 5% of the big model, the speedup is about 2.8x.
+
+217
+00:15:03,983 --> 00:15:08,607
+γ 也不是越大越好：越往后越容易被拒绝，
+Bigger γ isn't always better: later tokens are more likely rejected,
+
+218
+00:15:08,627 --> 00:15:11,330
+曲线很快就走平了。
+so the curve flattens quickly.
+
+219
+00:15:11,350 --> 00:15:16,794
+原论文在 T5-XXL 上实测，比标准实现快 2 到 3 倍，
+The original paper measured 2 to 3x speedups on T5-XXL,
+
+220
+00:15:16,814 --> 00:15:19,364
+输出完全相同。
+with identical outputs.
+
+221
+00:15:19,617 --> 00:15:22,250
+温度等于 0 时规则更简单：
+At temperature 0 the rule is simpler:
+
+222
+00:15:22,270 --> 00:15:25,946
+草稿 token 等于大模型的 argmax 就接受，
+accept the draft token if it equals the big model's argmax,
+
+223
+00:15:25,966 --> 00:15:28,863
+否则就换成 argmax。
+otherwise replace it with the argmax.
+
+224
+00:15:28,883 --> 00:15:31,469
+草稿也可以来自模型自己：
+The draft can also come from the model itself:
+
+225
+00:15:31,489 --> 00:15:34,637
+MTP 那集讲过的多 token 预测头，
+the multi-token prediction heads from the MTP episode;
+
+226
+00:15:34,657 --> 00:15:36,969
+在 DeepSeek-V3 上第 2 个
+on DeepSeek-V3, the 2nd
+
+227
+00:15:36,989 --> 00:15:40,863
+token 的接受率是 85% 到 90%。
+token's acceptance rate is 85% to 90%.
+
+228
+00:15:40,883 --> 00:15:46,009
+面试这样答：小模型起草，大模型一次验证；
+Interview answer: a small model drafts, the big model verifies in one pass;
+
+229
+00:15:46,029 --> 00:15:52,024
+接受-拒绝采样保证分布不变；加速多少看接受率。
+accept-reject sampling keeps the distribution; speedup depends on acceptance.
+
+230
+00:15:52,583 --> 00:15:54,430
+记住这几点
+Key takeaways
+
+231
+00:15:54,450 --> 00:16:00,963
+BPE 从 256 个字节出发，反复合并最常见的相邻对
+BPE starts from 256 bytes and keeps merging the most frequent adjacent pair
+
+232
+00:16:00,983 --> 00:16:06,997
+字节级 BPE 永远没有 UNK，生僻字只是多几个 token
+Byte-level BPE never needs UNK; rare characters just cost a few more tokens
+
+233
+00:16:07,017 --> 00:16:12,697
+中文费 token：起点是 3 个字节，合不合并全看语料
+Chinese costs tokens: it starts at 3 bytes, and merging depends on the corpus
+
+234
+00:16:12,717 --> 00:16:18,030
+温度改形状不改排序；top-k、top-p 砍掉长尾
+Temperature changes shape, not ranking; top-k and top-p cut the long tail
+
+235
+00:16:18,050 --> 00:16:24,997
+投机解码：min(p, q) 加 (p − q)⁺ 正好等于 p
+Speculative decoding: min(p, q) plus (p - q)+ equals exactly p
+
+236
+00:16:25,017 --> 00:16:31,375
+加速看接受率 α：草稿越像大模型，每轮收获越多
+Speedup depends on α: the closer the draft is to the big model, the more per round
+

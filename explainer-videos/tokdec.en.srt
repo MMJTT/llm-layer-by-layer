@@ -1,0 +1,944 @@
+1
+00:00:00,050 --> 00:00:04,066
+Tokenizers and decoding: how BPE splits text
+
+2
+00:00:04,086 --> 00:00:09,200
+how temperature and top-p pick words, and how speculative decoding speeds up
+
+3
+00:00:10,050 --> 00:00:14,930
+A model can't read text; it only understands a sequence of integer IDs.
+
+4
+00:00:14,950 --> 00:00:20,263
+Step 1, tokenize: split "today / weather / very" into 3 tokens.
+
+5
+00:00:20,283 --> 00:00:29,263
+Each token is looked up in the vocabulary: 5640, 3660, 1574.
+
+6
+00:00:29,283 --> 00:00:31,870
+This is MiniMind's real tokenizer,
+
+7
+00:00:31,890 --> 00:00:34,997
+with a vocabulary of 6400 tokens.
+
+8
+00:00:35,017 --> 00:00:40,905
+Feed the IDs into the model and out come 6400 scores, called logits,
+
+9
+00:00:40,925 --> 00:00:42,963
+one per token.
+
+10
+00:00:42,983 --> 00:00:48,097
+Step 2 is decoding: pick the next token from these scores.
+
+11
+00:00:48,117 --> 00:00:55,371
+It picks "hao" (good), ID 658, appends it, and runs the next round.
+
+12
+00:00:55,617 --> 00:01:00,358
+Three parts: first how to split, then how to choose,
+
+13
+00:01:00,378 --> 00:01:03,339
+and finally how to choose faster.
+
+14
+00:01:04,083 --> 00:01:09,230
+What unit should the vocabulary use? First, the two most obvious options.
+
+15
+00:01:09,250 --> 00:01:14,683
+Word-level: common words are fine, but new words, names, long words...
+
+16
+00:01:14,703 --> 00:01:16,830
+simply aren't in the vocabulary.
+
+17
+00:01:16,850 --> 00:01:21,963
+Unseen words become UNK, and the information is lost.
+
+18
+00:01:21,983 --> 00:01:27,709
+Character-level: thousands of common hanzi, plus rare ones and other scripts,
+
+19
+00:01:27,729 --> 00:01:30,563
+Unicode has well over 100,000 characters.
+
+20
+00:01:30,583 --> 00:01:36,209
+And splitting English into letters makes sequences several times longer.
+
+21
+00:01:36,550 --> 00:01:42,530
+Byte-level BPE first encodes text as UTF-8 bytes.
+
+22
+00:01:42,550 --> 00:01:48,841
+An English letter is 1 byte, a Chinese character 3, an emoji 4.
+
+23
+00:01:49,083 --> 00:01:53,861
+There are only 256 possible bytes, from 00 to FF;
+
+24
+00:01:53,881 --> 00:01:57,230
+any text can be written as a sequence of bytes.
+
+25
+00:01:57,250 --> 00:02:00,797
+So the initial vocabulary is just these 256 bytes,
+
+26
+00:02:00,817 --> 00:02:03,730
+and it never meets an unknown character.
+
+27
+00:02:03,750 --> 00:02:09,797
+But with bytes alone, one Chinese character takes 3 tokens. Wasteful.
+
+28
+00:02:09,817 --> 00:02:11,515
+What BPE does
+
+29
+00:02:11,535 --> 00:02:16,196
+is merge bytes that often appear together into new tokens.
+
+30
+00:02:16,950 --> 00:02:20,497
+Let's train on this small mixed Chinese-English corpus.
+
+31
+00:02:20,517 --> 00:02:26,030
+First pre-split at punctuation and spaces; a space sticks to the next English word.
+
+32
+00:02:26,050 --> 00:02:29,743
+Merges only happen inside these pieces.
+
+33
+00:02:29,983 --> 00:02:32,970
+Identical pieces are grouped and counted:
+
+34
+00:02:32,990 --> 00:02:38,563
+the full-width and half-width commas appear 3 times each; the rest once.
+
+35
+00:02:38,583 --> 00:02:44,604
+Split each piece into bytes: Chinese bytes are orange, 3 per character;
+
+36
+00:02:44,624 --> 00:02:48,763
+English letters and spaces are 1 byte each, in gray.
+
+37
+00:02:48,783 --> 00:02:51,480
+Round 1: count every adjacent byte pair,
+
+38
+00:02:51,500 --> 00:02:55,263
+weighting each occurrence by how often its piece appears.
+
+39
+00:02:55,283 --> 00:02:58,721
+The top count is 4, shared by 9 pairs;
+
+40
+00:02:58,741 --> 00:03:03,997
+on a tie we take the first one seen: E5 and AD.
+
+41
+00:03:04,017 --> 00:03:07,180
+Replace every E5 AD with one new token
+
+42
+00:03:07,200 --> 00:03:09,763
+and record it as merge rule 1.
+
+43
+00:03:09,783 --> 00:03:14,573
+Round 2, recount: the new token sits next to A6 4 times;
+
+44
+00:03:14,593 --> 00:03:17,930
+merged, it is exactly the whole character "xue" (learn).
+
+45
+00:03:17,950 --> 00:03:21,239
+Next three rounds: "xue" swallows the first byte of "xi",
+
+46
+00:03:21,259 --> 00:03:24,631
+then the second, then the third.
+
+47
+00:03:25,283 --> 00:03:27,697
+"xuexi" (study) is now a single token.
+
+48
+00:03:27,717 --> 00:03:31,848
+Note the two steps in between: a token holding one and a half characters.
+
+49
+00:03:31,868 --> 00:03:36,297
+Merging only looks at frequency, never at character boundaries.
+
+50
+00:03:36,317 --> 00:03:41,100
+On the English side: l plus e, then a, r, n in turn,
+
+51
+00:03:41,120 --> 00:03:43,537
+4 rounds to build "learn".
+
+52
+00:03:45,483 --> 00:03:48,644
+The full-width comma's 3 bytes appear 3 times,
+
+53
+00:03:48,664 --> 00:03:51,859
+so two rounds turn it into one token.
+
+54
+00:03:52,417 --> 00:03:55,637
+Round 12: a space next to "learn" appears twice,
+
+55
+00:03:55,657 --> 00:03:58,063
+giving "learn" with a leading space.
+
+56
+00:03:58,083 --> 00:04:01,247
+After that, every pair appears only once,
+
+57
+00:04:01,267 --> 00:04:04,427
+so this toy example stops here.
+
+58
+00:04:04,683 --> 00:04:07,968
+The vocabulary grows from 256 to 268.
+
+59
+00:04:07,988 --> 00:04:11,322
+Real training keeps merging up to a target size:
+
+60
+00:04:11,342 --> 00:04:16,563
+MiniMind stops at 6400, Qwen2.5 at about 150,000.
+
+61
+00:04:16,583 --> 00:04:20,816
+So BPE training produces just two things: a vocabulary
+
+62
+00:04:20,836 --> 00:04:24,354
+and an ordered list of merge rules.
+
+63
+00:04:25,117 --> 00:04:28,207
+Now tokenize new text with the learned merges:
+
+64
+00:04:28,227 --> 00:04:32,030
+"xuexilv" (learning rate) plus "relearning". First, split into bytes.
+
+65
+00:04:32,050 --> 00:04:37,574
+Then apply the rules in order: use rule 1 everywhere it fits,
+
+66
+00:04:37,594 --> 00:04:41,362
+then rule 2, and so on to the end.
+
+67
+00:04:46,550 --> 00:04:50,860
+Result: "xuexi" is one token; "lv" (rate) never appeared in training,
+
+68
+00:04:50,880 --> 00:04:53,063
+so it stays as 3 bytes.
+
+69
+00:04:53,083 --> 00:04:55,767
+Same for relearning: it builds the known "learn",
+
+70
+00:04:55,787 --> 00:05:01,463
+and the space, r, e, i, n, g take one each: 7 in total.
+
+71
+00:05:01,483 --> 00:05:05,905
+Even the rarest character costs at worst a few extra byte tokens;
+
+72
+00:05:05,925 --> 00:05:11,895
+it never becomes UNK. That's byte-level BPE's biggest win.
+
+73
+00:05:12,150 --> 00:05:15,530
+Now try MiniMind's real tokenizer.
+
+74
+00:05:15,550 --> 00:05:18,197
+Common words like "today" and "weather" are one token each;
+
+75
+00:05:18,217 --> 00:05:21,730
+"machine learning", four characters, is a single token.
+
+76
+00:05:21,750 --> 00:05:26,599
+"jing" (whale) splits in two: E9 B2 as one, B8 as another;
+
+77
+00:05:26,619 --> 00:05:29,430
+the rare four-character idiom "chimei wangliang" takes 8.
+
+78
+00:05:29,450 --> 00:05:31,049
+English has its own quirks:
+
+79
+00:05:31,069 --> 00:05:34,036
+"learning" with a leading space is 1 token,
+
+80
+00:05:34,056 --> 00:05:37,856
+but at the start of a sentence, without a space, it takes 3.
+
+81
+00:05:38,117 --> 00:05:43,413
+So Chinese often costs several tokens: it starts from 3 bytes,
+
+82
+00:05:43,433 --> 00:05:47,530
+and whether they merge depends on how common it is in the training data.
+
+83
+00:05:47,550 --> 00:05:51,747
+A vocabulary trained mostly on English merges little Chinese;
+
+84
+00:05:51,767 --> 00:05:55,946
+many characters need 2 to 3 tokens: more cost, more latency,
+
+85
+00:05:55,966 --> 00:05:58,650
+and less fits in the context.
+
+86
+00:05:58,883 --> 00:06:03,902
+It affects streaming too: with only the first two bytes of "jing",
+
+87
+00:06:03,922 --> 00:06:06,497
+decoding gives the replacement character.
+
+88
+00:06:06,517 --> 00:06:11,514
+So streaming must buffer: once the bytes form a whole character,
+
+89
+00:06:11,534 --> 00:06:13,497
+then show it.
+
+90
+00:06:13,517 --> 00:06:17,907
+Bigger isn't always better: the embedding and output layers
+
+91
+00:06:17,927 --> 00:06:21,763
+each have vocab size times hidden size parameters.
+
+92
+00:06:21,783 --> 00:06:25,087
+If you add new special tokens when fine-tuning later,
+
+93
+00:06:25,107 --> 00:06:28,791
+the vocabulary and both layers must be resized together.
+
+94
+00:06:29,550 --> 00:06:32,379
+Second half: once the model outputs logits,
+
+95
+00:06:32,399 --> 00:06:34,830
+how do we choose the next token?
+
+96
+00:06:34,850 --> 00:06:38,414
+Suppose only these 6 candidates follow "today's weather is very",
+
+97
+00:06:38,434 --> 00:06:45,863
+with logits 3.0, 2.2, 1.8, 1.2, 0.6, 0.1.
+
+98
+00:06:45,883 --> 00:06:50,361
+Softmax: exponentiate each, then divide by their sum,
+
+99
+00:06:50,381 --> 00:06:53,230
+giving probabilities that add up to 1.
+
+100
+00:06:53,250 --> 00:07:00,075
+"good" gets 48.5%, "hot" 21.8%, "cold" 14.6%,
+
+101
+00:07:00,095 --> 00:07:02,263
+and the rest get smaller.
+
+102
+00:07:02,283 --> 00:07:07,497
+The simplest rule is greedy: always take the most likely one.
+
+103
+00:07:07,517 --> 00:07:12,144
+Greedy gives the same result every time and tends to loop in long text,
+
+104
+00:07:12,164 --> 00:07:14,773
+repeating the same passage.
+
+105
+00:07:15,217 --> 00:07:17,520
+The other way is to sample by probability:
+
+106
+00:07:17,540 --> 00:07:20,963
+cut the interval from 0 to 1 into segments by probability.
+
+107
+00:07:20,983 --> 00:07:24,911
+Drop a random point; whichever segment it lands in wins:
+
+108
+00:07:24,931 --> 00:07:31,552
+"good" has a 48.5% chance, "muggy" only 2.7%.
+
+109
+00:07:31,683 --> 00:07:36,044
+Temperature T reshapes the distribution: before softmax,
+
+110
+00:07:36,064 --> 00:07:38,763
+divide every logit by T.
+
+111
+00:07:38,783 --> 00:07:45,330
+At T = 0.5 the gaps widen: "good" rises to 75.1%.
+
+112
+00:07:45,350 --> 00:07:52,050
+At T = 0.2 it's almost all "good", 98.0%. As T goes to 0,
+
+113
+00:07:52,070 --> 00:07:53,963
+it becomes greedy.
+
+114
+00:07:53,983 --> 00:07:59,119
+At T = 2 the gaps flatten: "good" drops to 31.6%,
+
+115
+00:07:59,139 --> 00:08:01,951
+and rare words get more chances.
+
+116
+00:08:02,683 --> 00:08:05,484
+Why? The probability ratio of any two words
+
+117
+00:08:05,504 --> 00:08:08,830
+equals e to the power of (logit difference divided by T).
+
+118
+00:08:08,850 --> 00:08:13,590
+"good" beats "hot" by 0.8: at T = 1 that's 2.23 times,
+
+119
+00:08:13,610 --> 00:08:19,230
+4.95 times at T = 0.5, and 1.49 times at T = 2.
+
+120
+00:08:19,250 --> 00:08:24,483
+Higher T approaches uniform: more creative, more prone to nonsense;
+
+121
+00:08:24,503 --> 00:08:26,982
+lower T is more conservative.
+
+122
+00:08:27,717 --> 00:08:31,468
+A common myth: temperature changes the ranking. It doesn't;
+
+123
+00:08:31,488 --> 00:08:36,432
+the most likely word stays most likely; only the gaps change.
+
+124
+00:08:37,183 --> 00:08:42,239
+A real vocabulary has thousands of rare words, each with tiny probability,
+
+125
+00:08:42,259 --> 00:08:47,921
+but together they add up, so sampling sometimes picks something absurd.
+
+126
+00:08:48,083 --> 00:08:52,310
+Top-k: keep only the k most likely tokens, zero out the rest,
+
+127
+00:08:52,330 --> 00:08:54,530
+then renormalize.
+
+128
+00:08:54,550 --> 00:09:00,934
+With k = 3: keep good, hot, cold, totaling 84.9%; divide each by that,
+
+129
+00:09:00,954 --> 00:09:07,797
+giving 57.1%, 25.7%, 17.2%.
+
+130
+00:09:07,817 --> 00:09:11,907
+But k is fixed: too big when the distribution is sharp,
+
+131
+00:09:11,927 --> 00:09:15,077
+too small when it is flat.
+
+132
+00:09:15,317 --> 00:09:20,073
+Two cases: "People's Republic of ..." is almost surely followed by "China",
+
+133
+00:09:20,093 --> 00:09:26,130
+95%; but "My favorite color is" has many reasonable continuations.
+
+134
+00:09:26,150 --> 00:09:31,202
+Top-p: add probabilities from largest down until reaching p,
+
+135
+00:09:31,222 --> 00:09:33,330
+and keep just that small set.
+
+136
+00:09:33,350 --> 00:09:37,246
+With p = 0.9, the first keeps only "China";
+
+137
+00:09:37,266 --> 00:09:42,497
+the second reaches 91% only at the 5th, so it keeps 5.
+
+138
+00:09:42,517 --> 00:09:48,764
+The distribution decides how many stay: that's top-p, aka nucleus sampling.
+
+139
+00:09:49,017 --> 00:09:50,486
+Back to "weather is very":
+
+140
+00:09:50,506 --> 00:10:00,136
+the running totals are 48.5%, 70.3%, 84.9%, 92.9%,
+
+141
+00:10:00,156 --> 00:10:04,179
+so top-p 0.9 keeps the first 4.
+
+142
+00:10:04,417 --> 00:10:07,422
+Repetition penalty: for tokens that already appeared,
+
+143
+00:10:07,442 --> 00:10:09,997
+push their logits down.
+
+144
+00:10:10,017 --> 00:10:11,668
+Hugging Face's rule:
+
+145
+00:10:11,688 --> 00:10:17,763
+divide a positive logit by the penalty θ, multiply a negative one by θ.
+
+146
+00:10:17,783 --> 00:10:21,038
+"good" was already said; with θ = 1.3:
+
+147
+00:10:21,058 --> 00:10:24,961
+3.0 divided by 1.3 becomes 2.31,
+
+148
+00:10:24,981 --> 00:10:29,230
+and its probability falls from 48.5% to 32.0%.
+
+149
+00:10:29,250 --> 00:10:33,600
+Why split by sign? If a negative logit were also divided by θ,
+
+150
+00:10:33,620 --> 00:10:37,714
+say -2 becomes -1.54, it would go up,
+
+151
+00:10:37,734 --> 00:10:40,659
+making the penalized word more likely.
+
+152
+00:10:40,917 --> 00:10:45,946
+The usual order: repetition penalty first, then temperature,
+
+153
+00:10:45,966 --> 00:10:49,897
+then top-k and top-p, and finally sample.
+
+154
+00:10:49,917 --> 00:10:55,349
+Interview answer: temperature reshapes, top-k and top-p cut the long tail,
+
+155
+00:10:55,369 --> 00:10:57,708
+and the penalty handles repetition.
+
+156
+00:10:58,450 --> 00:11:02,197
+Last question: how do we choose faster?
+
+157
+00:11:02,217 --> 00:11:06,762
+From the KV cache episode: each decode step computes just one token,
+
+158
+00:11:06,782 --> 00:11:10,897
+and almost all the time goes to moving weights out of GPU memory.
+
+159
+00:11:10,917 --> 00:11:13,750
+So feeding 5 tokens at once for verification
+
+160
+00:11:13,770 --> 00:11:16,710
+takes about as long as feeding 1.
+
+161
+00:11:16,950 --> 00:11:20,317
+Speculative decoding: take a much smaller draft model q,
+
+162
+00:11:20,337 --> 00:11:23,530
+and quickly guess γ tokens ahead.
+
+163
+00:11:23,550 --> 00:11:28,192
+Say γ = 4: continuing "today's weather is very", the draft model
+
+164
+00:11:28,212 --> 00:11:33,097
+guesses "good", ",", "suitable for", "going out" one by one.
+
+165
+00:11:33,117 --> 00:11:36,083
+The big model p reads all 4 together
+
+166
+00:11:36,103 --> 00:11:39,663
+and gets probabilities for 5 positions in one forward pass.
+
+167
+00:11:39,683 --> 00:11:45,163
+Then check left to right: a draft token x is accepted with probability
+
+168
+00:11:45,183 --> 00:11:49,130
+p(x) divided by q(x), capped at 1.
+
+169
+00:11:49,150 --> 00:11:53,798
+"good": the big model gives 0.485, the draft only 0.40;
+
+170
+00:11:53,818 --> 00:11:56,463
+p is larger than q, so accept outright.
+
+171
+00:11:56,483 --> 00:12:00,294
+The comma: p is 0.45, q is 0.60,
+
+172
+00:12:00,314 --> 00:12:07,147
+so accept with probability 0.75; the random draw is 0.31, below 0.75,
+
+173
+00:12:07,167 --> 00:12:08,630
+accepted.
+
+174
+00:12:08,650 --> 00:12:14,357
+"suitable": p is 0.20, q is 0.50, acceptance probability 0.40;
+
+175
+00:12:14,377 --> 00:12:17,597
+the draw is 0.72: rejected.
+
+176
+00:12:17,617 --> 00:12:20,653
+Once rejected, all later drafts are discarded,
+
+177
+00:12:20,673 --> 00:12:26,263
+and this position is resampled from a corrected distribution: we get "we".
+
+178
+00:12:26,283 --> 00:12:32,025
+This round the big model ran once, yet produced 3 tokens.
+
+179
+00:12:32,083 --> 00:12:34,204
+If all 4 are accepted,
+
+180
+00:12:34,224 --> 00:12:37,329
+the 5th position's probabilities give one more for free,
+
+181
+00:12:37,349 --> 00:12:40,624
+so one round yields at most γ + 1.
+
+182
+00:12:41,383 --> 00:12:47,186
+Key question: is this really the same as sampling from the big model alone?
+
+183
+00:12:47,317 --> 00:12:49,534
+A tiny example with 4 tokens:
+
+184
+00:12:49,554 --> 00:12:55,663
+the big model p is 0.5, 0.3, 0.15, 0.05.
+
+185
+00:12:55,683 --> 00:13:01,980
+The draft q is 0.3, 0.5, 0.1, 0.1. Solid bars are p,
+
+186
+00:13:02,000 --> 00:13:04,130
+dashed outlines are q.
+
+187
+00:13:04,150 --> 00:13:06,641
+Path one: draw x from q,
+
+188
+00:13:06,661 --> 00:13:10,663
+then accept it with probability min(1, p/q).
+
+189
+00:13:10,683 --> 00:13:13,064
+The chance of getting x this way
+
+190
+00:13:13,084 --> 00:13:15,686
+is q times min(1, p/q),
+
+191
+00:13:15,706 --> 00:13:19,097
+which simplifies to min(p, q).
+
+192
+00:13:19,117 --> 00:13:22,124
+The green is where the two distributions overlap:
+
+193
+00:13:22,144 --> 00:13:28,023
+0.3, 0.3, 0.1, 0.05, summing to 0.75,
+
+194
+00:13:28,043 --> 00:13:30,797
+which is exactly the acceptance rate α.
+
+195
+00:13:30,817 --> 00:13:35,559
+Path two: rejection. Its probability is 1 minus 0.75,
+
+196
+00:13:35,579 --> 00:13:37,630
+which is 0.25.
+
+197
+00:13:37,650 --> 00:13:39,840
+The corrected distribution used for resampling
+
+198
+00:13:39,860 --> 00:13:44,776
+is the positive part of p minus q, renormalized: these two orange blocks,
+
+199
+00:13:44,796 --> 00:13:47,363
+0.2 and 0.05.
+
+200
+00:13:47,383 --> 00:13:50,220
+Together they also total 0.25:
+
+201
+00:13:50,240 --> 00:13:53,263
+since p and q each sum to 1,
+
+202
+00:13:53,283 --> 00:13:58,063
+the positive part of p minus q sums to 1 minus the overlap.
+
+203
+00:13:58,083 --> 00:14:03,198
+Rejection probability 0.25 times the normalized corrected distribution
+
+204
+00:14:03,218 --> 00:14:07,463
+gives exactly the positive part of p minus q for x.
+
+205
+00:14:07,483 --> 00:14:14,479
+Add the two paths: min(p, q) plus (p - q)+ equals p.
+
+206
+00:14:14,499 --> 00:14:18,998
+Green plus orange rebuilds each full blue bar.
+
+207
+00:14:19,250 --> 00:14:20,751
+Simulating 100,000 draws:
+
+208
+00:14:20,771 --> 00:14:28,822
+speculative decoding gives 0.498, 0.302, 0.149, 0.050,
+
+209
+00:14:28,842 --> 00:14:32,830
+matching p; the draft alone would give 0.30 and 0.50.
+
+210
+00:14:32,850 --> 00:14:38,459
+So speculative decoding is lossless: a bad draft only makes it slower,
+
+211
+00:14:38,479 --> 00:14:41,107
+never worse.
+
+212
+00:14:41,350 --> 00:14:43,985
+How much faster depends on the acceptance rate α.
+
+213
+00:14:44,005 --> 00:14:47,463
+If each position is accepted with probability α,
+
+214
+00:14:47,483 --> 00:14:52,763
+the expected tokens per round is the formula at the top right.
+
+215
+00:14:52,783 --> 00:14:57,487
+With α = 0.8 and γ = 4: 3.36 tokens expected.
+
+216
+00:14:57,507 --> 00:15:03,963
+If a draft step costs 5% of the big model, the speedup is about 2.8x.
+
+217
+00:15:03,983 --> 00:15:08,607
+Bigger γ isn't always better: later tokens are more likely rejected,
+
+218
+00:15:08,627 --> 00:15:11,330
+so the curve flattens quickly.
+
+219
+00:15:11,350 --> 00:15:16,794
+The original paper measured 2 to 3x speedups on T5-XXL,
+
+220
+00:15:16,814 --> 00:15:19,364
+with identical outputs.
+
+221
+00:15:19,617 --> 00:15:22,250
+At temperature 0 the rule is simpler:
+
+222
+00:15:22,270 --> 00:15:25,946
+accept the draft token if it equals the big model's argmax,
+
+223
+00:15:25,966 --> 00:15:28,863
+otherwise replace it with the argmax.
+
+224
+00:15:28,883 --> 00:15:31,469
+The draft can also come from the model itself:
+
+225
+00:15:31,489 --> 00:15:34,637
+the multi-token prediction heads from the MTP episode;
+
+226
+00:15:34,657 --> 00:15:36,969
+on DeepSeek-V3, the 2nd
+
+227
+00:15:36,989 --> 00:15:40,863
+token's acceptance rate is 85% to 90%.
+
+228
+00:15:40,883 --> 00:15:46,009
+Interview answer: a small model drafts, the big model verifies in one pass;
+
+229
+00:15:46,029 --> 00:15:52,024
+accept-reject sampling keeps the distribution; speedup depends on acceptance.
+
+230
+00:15:52,583 --> 00:15:54,430
+Key takeaways
+
+231
+00:15:54,450 --> 00:16:00,963
+BPE starts from 256 bytes and keeps merging the most frequent adjacent pair
+
+232
+00:16:00,983 --> 00:16:06,997
+Byte-level BPE never needs UNK; rare characters just cost a few more tokens
+
+233
+00:16:07,017 --> 00:16:12,697
+Chinese costs tokens: it starts at 3 bytes, and merging depends on the corpus
+
+234
+00:16:12,717 --> 00:16:18,030
+Temperature changes shape, not ranking; top-k and top-p cut the long tail
+
+235
+00:16:18,050 --> 00:16:24,997
+Speculative decoding: min(p, q) plus (p - q)+ equals exactly p
+
+236
+00:16:25,017 --> 00:16:31,375
+Speedup depends on α: the closer the draft is to the big model, the more per round
+
