@@ -1,0 +1,652 @@
+1
+00:00:00,050 --> 00:00:02,755
+How SFT data gets fed into a model
+
+2
+00:00:02,775 --> 00:00:07,492
+Templates, placeholders, loss masks, padding and packing
+
+3
+00:00:08,350 --> 00:00:13,030
+When you fine-tune a model, your data mostly looks like this:
+
+4
+00:00:13,050 --> 00:00:17,497
+conversations, each line tagged with who said it.
+
+5
+00:00:17,517 --> 00:00:22,197
+But a model takes only one kind of input: a row of integers.
+
+6
+00:00:22,217 --> 00:00:26,697
+What happens between the conversation and the integers?
+
+7
+00:00:26,717 --> 00:00:28,430
+It takes four steps.
+
+8
+00:00:28,450 --> 00:00:32,130
+One: a chat template lays it out as a single line of text.
+
+9
+00:00:32,150 --> 00:00:37,663
+Two: cut it into tokens and expand the image and audio placeholders.
+
+10
+00:00:37,683 --> 00:00:41,163
+Three: mark which positions count toward the loss.
+
+11
+00:00:41,183 --> 00:00:46,932
+Four: put many samples together into one batch for the GPU.
+
+12
+00:00:47,483 --> 00:00:50,797
+In the end the model receives three things:
+
+13
+00:00:50,817 --> 00:00:55,530
+input_ids, labels and attention_mask.
+
+14
+00:00:55,550 --> 00:00:59,863
+A multimodal model also receives image pixels and audio features.
+
+15
+00:00:59,883 --> 00:01:05,858
+This video walks through all four steps and ends on Qwen Omni.
+
+16
+00:01:06,617 --> 00:01:10,130
+Start with the simplest text-only sample.
+
+17
+00:01:10,150 --> 00:01:15,097
+Three messages: a system prompt, a user question, an assistant answer.
+
+18
+00:01:15,117 --> 00:01:18,397
+The template does the same thing to every message:
+
+19
+00:01:18,417 --> 00:01:23,063
+put <|im_start|> and the role name in front, then a line break,
+
+20
+00:01:23,083 --> 00:01:26,619
+and <|im_end|> plus a line break at the end.
+
+21
+00:01:28,350 --> 00:01:32,763
+Join the three messages end to end and you get one line of text.
+
+22
+00:01:32,783 --> 00:01:38,070
+What the model sees is one long string from start to end.
+
+23
+00:01:42,317 --> 00:01:45,930
+Note: this <|im_start|> is not ordinary text.
+
+24
+00:01:45,950 --> 00:01:50,563
+It is one special token that takes a single position,
+
+25
+00:01:50,583 --> 00:01:56,030
+with id 151644 in Qwen's vocabulary.
+
+26
+00:01:56,050 --> 00:02:02,063
+<|im_end|> is 151645, and it is also the model's end-of-sequence token.
+
+27
+00:02:02,083 --> 00:02:06,197
+Ordinary text is cut into several tokens by the tokenizer;
+
+28
+00:02:06,217 --> 00:02:10,832
+exactly how is the subject of the tokenizer episode.
+
+29
+00:02:10,983 --> 00:02:13,730
+At inference time there is no answer yet,
+
+30
+00:02:13,750 --> 00:02:17,963
+so the template ends with <|im_start|>assistant and a line break,
+
+31
+00:02:17,983 --> 00:02:21,130
+so the model carries on writing from there.
+
+32
+00:02:21,150 --> 00:02:26,672
+When the answer is done the model emits <|im_end|> itself, and generation stops.
+
+33
+00:02:27,017 --> 00:02:33,188
+It stops because in training every answer was followed by <|im_end|>.
+
+34
+00:02:33,450 --> 00:02:37,197
+So training and inference must use the same template.
+
+35
+00:02:37,217 --> 00:02:44,298
+Change the format and the model sees something unfamiliar; quality usually drops.
+
+36
+00:02:44,650 --> 00:02:51,097
+Omni adds one more: to make it speak, the docs require one fixed system prompt.
+
+37
+00:02:51,117 --> 00:02:57,106
+When you fine-tune Omni, copy that system prompt into the training data too.
+
+38
+00:02:57,250 --> 00:03:01,597
+Multi-turn chats work the same way, one turn after another,
+
+39
+00:03:01,617 --> 00:03:06,095
+and the whole chat is still one line, one sample.
+
+40
+00:03:06,350 --> 00:03:12,532
+Interview line: the template sets the format; training and inference must match.
+
+41
+00:03:14,283 --> 00:03:19,597
+Now an Omni sample: the user sends a 2-second recording.
+
+42
+00:03:19,617 --> 00:03:23,930
+content is no longer one string but a list:
+
+43
+00:03:23,950 --> 00:03:27,863
+first an audio clip, then a question.
+
+44
+00:03:27,883 --> 00:03:31,763
+The template turns the audio item into three special tokens:
+
+45
+00:03:31,783 --> 00:03:35,797
+<|audio_bos|>, <|AUDIO|>, <|audio_eos|>.
+
+46
+00:03:35,817 --> 00:03:41,363
+The two ends mark start and end; the one in the middle is a placeholder.
+
+47
+00:03:41,383 --> 00:03:47,597
+An image becomes <|vision_bos|>, <|IMAGE|>, <|vision_eos|> in the same way.
+
+48
+00:03:47,617 --> 00:03:53,963
+Here is the catch: audio comes out of the encoder as more than one vector.
+
+49
+00:03:53,983 --> 00:03:59,797
+Two seconds at 16 kHz first becomes a mel spectrogram, 100 frames per second,
+
+50
+00:03:59,817 --> 00:04:01,697
+200 frames in all.
+
+51
+00:04:01,717 --> 00:04:05,430
+Inside the encoder it is downsampled twice with stride 2:
+
+52
+00:04:05,450 --> 00:04:07,830
+200 frames become 100,
+
+53
+00:04:07,850 --> 00:04:09,830
+then 50.
+
+54
+00:04:09,850 --> 00:04:15,030
+So the recording ends up as 50 vectors, 25 per second.
+
+55
+00:04:15,050 --> 00:04:21,174
+The processor works out this number up front and copies <|AUDIO|> 50 times.
+
+56
+00:04:21,417 --> 00:04:26,057
+One placeholder per vector: one slot for each.
+
+57
+00:04:26,317 --> 00:04:32,097
+Images work the same way. Take a 224 by 224 image.
+
+58
+00:04:32,117 --> 00:04:36,530
+The vision encoder cuts it into 14 by 14 pixel patches,
+
+59
+00:04:36,550 --> 00:04:40,863
+16 across and 16 down: 256 patches.
+
+60
+00:04:40,883 --> 00:04:47,763
+Before reaching the language model, each 2 by 2 group merges into one: 64 left.
+
+61
+00:04:47,783 --> 00:04:54,597
+So <|IMAGE|> is copied 64 times, each covering 28 by 28 pixels.
+
+62
+00:04:54,617 --> 00:05:00,481
+Bigger images get more placeholders: the token count follows the resolution.
+
+63
+00:05:00,717 --> 00:05:05,663
+Inside the model, each id is first looked up in the embedding table,
+
+64
+00:05:05,683 --> 00:05:08,563
+and every token becomes a vector.
+
+65
+00:05:08,583 --> 00:05:14,930
+In Qwen2.5-Omni-7B each vector has 3584 dimensions.
+
+66
+00:05:14,950 --> 00:05:20,163
+The vectors looked up for placeholders mean nothing; they are about to be replaced.
+
+67
+00:05:20,183 --> 00:05:23,497
+The 50 vectors from the audio encoder
+
+68
+00:05:23,517 --> 00:05:26,563
+are written into those 50 slots in order.
+
+69
+00:05:26,583 --> 00:05:32,597
+In code it is one masked_scatter: fill in order wherever the mask is 1.
+
+70
+00:05:32,617 --> 00:05:39,009
+So the number of placeholders must exactly equal the number of encoder vectors.
+
+71
+00:05:39,250 --> 00:05:42,663
+A common trap: the truncation length is too short,
+
+72
+00:05:42,683 --> 00:05:45,951
+and it cuts a run of placeholders in half.
+
+73
+00:05:46,283 --> 00:05:52,497
+31 slots for 50 vectors: the counts don't match and the forward pass errors out.
+
+74
+00:05:52,517 --> 00:05:59,681
+Count the multimodal length before truncating: drop the sample or raise the limit.
+
+75
+00:05:59,917 --> 00:06:06,930
+Qwen3-Omni renames them: audio_start, audio_pad, audio_end for audio,
+
+76
+00:06:06,950 --> 00:06:11,030
+and vision_start, image_pad, vision_end for images.
+
+77
+00:06:11,050 --> 00:06:18,430
+The counts differ too: 13 audio tokens per second, 32 by 32 pixels per image token.
+
+78
+00:06:18,450 --> 00:06:24,632
+But the recipe is identical: hold a place, expand it, replace it in the forward pass.
+
+79
+00:06:26,183 --> 00:06:31,630
+Draw that sample as a row of boxes, leaving out the system prompt for now.
+
+80
+00:06:31,650 --> 00:06:36,834
+Suppose the question is 3 tokens and the answer 4.
+
+81
+00:06:36,983 --> 00:06:42,497
+A language model is trained so that each position predicts the next token.
+
+82
+00:06:42,517 --> 00:06:47,463
+labels is as long as input_ids and lined up with it,
+
+83
+00:06:47,483 --> 00:06:54,597
+the model shifts it by one inside: output i is scored against label i+1.
+
+84
+00:06:54,617 --> 00:07:00,530
+If every position counted, the model would also learn to guess the user's question,
+
+85
+00:07:00,550 --> 00:07:04,097
+and even a run of meaningless placeholders.
+
+86
+00:07:04,117 --> 00:07:10,045
+That's not what we want it to learn, and it dilutes the gradient on the answer.
+
+87
+00:07:10,283 --> 00:07:15,663
+The fix is simple: labels starts as a copy of input_ids,
+
+88
+00:07:15,683 --> 00:07:20,230
+then every position that isn't the answer is set to -100.
+
+89
+00:07:20,250 --> 00:07:26,397
+Cross-entropy's default ignore_index is -100, so those positions are skipped.
+
+90
+00:07:26,417 --> 00:07:32,030
+What remains: the 4 answer tokens plus the <|im_end|> at the end.
+
+91
+00:07:32,050 --> 00:07:38,163
+<|im_end|> must be included: that is where the model learns when to stop.
+
+92
+00:07:38,183 --> 00:07:44,819
+But <|im_start|>assistant is given by the template at inference, so it isn't learned.
+
+93
+00:07:45,350 --> 00:07:51,997
+Look at those 5 positions. Say the model gives the right token these probabilities,
+
+94
+00:07:52,017 --> 00:07:57,430
+each position's loss is the negative log: lower probability, bigger loss.
+
+95
+00:07:57,450 --> 00:08:02,530
+Add them and divide by 5: this sample's loss is 0.52.
+
+96
+00:08:02,550 --> 00:08:08,121
+The denominator counts only labelled positions, not the whole sequence length.
+
+97
+00:08:08,383 --> 00:08:13,763
+A common misconception: does the model stop seeing the -100 positions?
+
+98
+00:08:13,783 --> 00:08:19,130
+No. While answering, the model still attends to the question and the audio.
+
+99
+00:08:19,150 --> 00:08:25,144
+-100 only affects the loss; what is visible is attention_mask's job.
+
+100
+00:08:25,383 --> 00:08:30,597
+In multi-turn data the usual choice is to train on every turn's answer,
+
+101
+00:08:30,617 --> 00:08:36,029
+or only the last turn, treating earlier ones as context.
+
+102
+00:08:36,783 --> 00:08:43,482
+Interview line: compute loss only on the answer; -100 does not mean invisible.
+
+103
+00:08:45,217 --> 00:08:51,030
+Training feeds a batch, not one sample at a time. Take three samples:
+
+104
+00:08:51,050 --> 00:08:54,497
+lengths 9, 6 and 4.
+
+105
+00:08:54,517 --> 00:08:58,630
+But a tensor on the GPU must be a neat rectangle,
+
+106
+00:08:58,650 --> 00:09:02,897
+so the short ones are filled up at the end: padding.
+
+107
+00:09:02,917 --> 00:09:09,730
+Qwen pads with <|endoftext|>, id 151643.
+
+108
+00:09:09,750 --> 00:09:14,830
+Alongside goes an attention_mask: 1 for real tokens, 0 for padding.
+
+109
+00:09:14,850 --> 00:09:20,988
+In labels the padded positions are -100 too: no loss.
+
+110
+00:09:21,150 --> 00:09:27,450
+Look at the third sample's attention: lower-triangular, only looking back.
+
+111
+00:09:28,383 --> 00:09:34,163
+With the mask, the 5 padded positions are blanked out in whole rows and columns.
+
+112
+00:09:34,183 --> 00:09:40,748
+Here 8 of 27 cells are wasted work: about 30 percent.
+
+113
+00:09:40,983 --> 00:09:43,730
+In training, padding usually goes on the right.
+
+114
+00:09:43,750 --> 00:09:50,364
+For batched generation it goes on the left, so new tokens follow the real text directly.
+
+115
+00:09:51,217 --> 00:09:55,897
+Multimodal data makes it worse: lengths vary enormously.
+
+116
+00:09:55,917 --> 00:10:01,130
+A 30-second clip alone brings 750 placeholders;
+
+117
+00:10:01,150 --> 00:10:05,397
+a plain text Q and A may be only a few dozen tokens.
+
+118
+00:10:05,417 --> 00:10:10,263
+Put both in one batch and the short one is almost all padding.
+
+119
+00:10:10,283 --> 00:10:16,686
+Could we skip padding and just join samples end to end? That is packing.
+
+120
+00:10:18,017 --> 00:10:21,330
+Same three samples: 9, 6 and 4.
+
+121
+00:10:21,350 --> 00:10:27,297
+Drop the padding and join the three end to end: one row of 19.
+
+122
+00:10:27,317 --> 00:10:29,397
+Not one cell is wasted.
+
+123
+00:10:29,417 --> 00:10:33,897
+But naive joining has three problems. One at a time.
+
+124
+00:10:33,917 --> 00:10:37,697
+Problem one: an ordinary causal mask is one big triangle.
+
+125
+00:10:37,717 --> 00:10:41,430
+so tokens of sample two can see sample one,
+
+126
+00:10:41,450 --> 00:10:44,763
+and two unrelated conversations bleed into each other.
+
+127
+00:10:44,783 --> 00:10:50,397
+The fix is a block-diagonal mask: each sample looks only inside its own block.
+
+128
+00:10:50,417 --> 00:10:56,473
+Then every sample's result is exactly what it would be on its own.
+
+129
+00:10:57,017 --> 00:11:00,797
+Problem two: position ids must restart from 0 for each sample.
+
+130
+00:11:00,817 --> 00:11:07,097
+Otherwise sample three thinks it starts at position 15, and its positions are all wrong.
+
+131
+00:11:07,117 --> 00:11:11,497
+And the framework finds each sample's boundary exactly where the ids reset,
+
+132
+00:11:11,517 --> 00:11:17,963
+FlashAttention writes the boundaries as cu_seqlens and handles each variable-length piece.
+
+133
+00:11:17,983 --> 00:11:23,530
+Without FlashAttention, these boundaries are used to build the block-diagonal mask.
+
+134
+00:11:23,550 --> 00:11:30,608
+Omni's positions are multi-dimensional and time-aligned: compute per sample, then join.
+
+135
+00:11:30,850 --> 00:11:37,130
+Problem three: the last position of sample one would predict sample two's first token.
+
+136
+00:11:37,150 --> 00:11:42,130
+That's the seam between two chats; there is nothing to learn there.
+
+137
+00:11:42,150 --> 00:11:48,363
+The fix: set the label of each sample's first token to -100, and that link is cut.
+
+138
+00:11:48,383 --> 00:11:52,663
+transformers' DataCollatorWithFlattening does exactly this:
+
+139
+00:11:52,683 --> 00:11:58,817
+one row, positions restarting per sample, and -100 at the start of each sample's labels.
+
+140
+00:11:59,050 --> 00:12:04,118
+Compare: pretraining often joins documents with only an end token between them,
+
+141
+00:12:04,138 --> 00:12:06,730
+and seeing across them does little harm;
+
+142
+00:12:06,750 --> 00:12:12,030
+in SFT each sample is its own conversation, so they are usually kept strictly apart.
+
+143
+00:12:12,050 --> 00:12:20,064
+Another common way: pack samples into fixed-length bins, overflow goes to the next row.
+
+144
+00:12:20,317 --> 00:12:26,570
+Interview line: packing saves compute, but cut attention and prediction across samples.
+
+145
+00:12:28,317 --> 00:12:35,863
+Let's run the whole path once. An Omni sample starts as conversation JSON,
+
+146
+00:12:35,883 --> 00:12:39,630
+the template turns it into one line with special tokens;
+
+147
+00:12:39,650 --> 00:12:46,163
+the processor expands placeholders to match audio length and image size;
+
+148
+00:12:46,183 --> 00:12:52,297
+labels keep only the answer and the closing <|im_end|>; the rest is -100;
+
+149
+00:12:52,317 --> 00:12:57,697
+samples are packed into a batch, with attention and positions kept apart;
+
+150
+00:12:57,717 --> 00:13:03,130
+the forward pass embeds tokens, then fills encoder vectors into the placeholders;
+
+151
+00:13:03,150 --> 00:13:06,737
+and cross-entropy is computed only on the answer.
+
+152
+00:13:06,983 --> 00:13:12,730
+Before fine-tuning Omni yourself, check four things first.
+
+153
+00:13:12,750 --> 00:13:18,397
+One: use the official processor and template; don't hand-build strings.
+
+154
+00:13:18,417 --> 00:13:25,797
+Two: print one sample and decode input_ids and labels side by side.
+
+155
+00:13:25,817 --> 00:13:30,697
+You'll see at a glance whether the right text is in the loss.
+
+156
+00:13:30,717 --> 00:13:33,930
+Three: truncation must not cut through placeholders.
+
+157
+00:13:33,950 --> 00:13:39,290
+Four: when packing, confirm attention and positions are separated per sample.
+
+158
+00:13:40,650 --> 00:13:42,530
+Remember these
+
+159
+00:13:42,550 --> 00:13:48,830
+A chat template lays a conversation out as one line; train and infer with the same one.
+
+160
+00:13:48,850 --> 00:13:54,530
+Images and audio get a placeholder, expanded to the encoder's output count.
+
+161
+00:13:54,550 --> 00:13:58,963
+In the forward pass, encoder vectors fill the placeholder slots in order.
+
+162
+00:13:58,983 --> 00:14:05,697
+Label non-answer positions -100: no loss, but still visible as context.
+
+163
+00:14:05,717 --> 00:14:10,744
+Padding is hidden by attention_mask; packing must block attention across samples.
+

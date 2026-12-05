@@ -1,0 +1,1785 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "SFT 数据怎么喂进模型｜chat template · 多模态占位符 · loss mask · padding · packing",
+   "chunks": [
+    {
+     "zh": "SFT 数据怎么喂进模型",
+     "en": "How SFT data gets fed into a model",
+     "say": "SFT 数据怎么喂进模型"
+    },
+    {
+     "zh": "模板、占位符、loss mask、padding 和 packing",
+     "en": "Templates, placeholders, loss masks, padding and packing",
+     "say": "对话模板，占位符，loss mask，padding 和 packing"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "微调一个模型，你手里的数据大多长这样：",
+   "chunks": [
+    {
+     "zh": "微调一个模型，你手里的数据大多长这样：",
+     "en": "When you fine-tune a model, your data mostly looks like this:",
+     "say": "微调一个模型，你手里的数据大多长这样："
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一条条对话，每句话都标着是谁说的。",
+   "chunks": [
+    {
+     "zh": "一条条对话，每句话都标着是谁说的。",
+     "en": "conversations, each line tagged with who said it.",
+     "say": "一条条对话，每句话都标着是谁说的。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可模型的输入只有一种东西：一串整数。",
+   "chunks": [
+    {
+     "zh": "可模型的输入只有一种东西：一串整数。",
+     "en": "But a model takes only one kind of input: a row of integers.",
+     "say": "可模型的输入只有一种东西：一串整数。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "从对话到整数，中间到底发生了什么？",
+   "chunks": [
+    {
+     "zh": "从对话到整数，中间到底发生了什么？",
+     "en": "What happens between the conversation and the integers?",
+     "say": "从对话到整数，中间到底发生了什么？"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一共四步。",
+   "chunks": [
+    {
+     "zh": "一共四步。",
+     "en": "It takes four steps.",
+     "say": "一共四步。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第一步，用对话模板把它铺成一行字。",
+   "chunks": [
+    {
+     "zh": "第一步，用对话模板把它铺成一行字。",
+     "en": "One: a chat template lays it out as a single line of text.",
+     "say": "第一步，用对话模板把它铺成一行字。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二步，切成 token，把图片和声音的占位符展开。",
+   "chunks": [
+    {
+     "zh": "第二步，切成 token，把图片和声音的占位符展开。",
+     "en": "Two: cut it into tokens and expand the image and audio placeholders.",
+     "say": "第二步，切成 token，把图片和声音的占位符展开。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第三步，标出哪些位置要算损失。",
+   "chunks": [
+    {
+     "zh": "第三步，标出哪些位置要算损失。",
+     "en": "Three: mark which positions count toward the loss.",
+     "say": "第三步，标出哪些位置要算损失。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第四步，把很多条样本拼成一个批次，送进 GPU。",
+   "chunks": [
+    {
+     "zh": "第四步，把很多条样本拼成一个批次，送进 GPU。",
+     "en": "Four: put many samples together into one batch for the GPU.",
+     "say": "第四步，把很多条样本拼成一个批次，送进 GPU。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最后模型拿到的是三样东西：",
+   "chunks": [
+    {
+     "zh": "最后模型拿到的是三样东西：",
+     "en": "In the end the model receives three things:",
+     "say": "最后模型拿到的是三样东西："
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "input_ids、labels 和 attention_mask。",
+   "chunks": [
+    {
+     "zh": "input_ids、labels 和 attention_mask。",
+     "en": "input_ids, labels and attention_mask.",
+     "say": "input ids，labels，和 attention mask。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "多模态模型还会多拿到图片像素和音频特征。",
+   "chunks": [
+    {
+     "zh": "多模态模型还会多拿到图片像素和音频特征。",
+     "en": "A multimodal model also receives image pixels and audio features.",
+     "say": "多模态模型还会多拿到图片像素和音频特征。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一集把四步挨个走一遍，最后落到 Qwen Omni 上。",
+   "chunks": [
+    {
+     "zh": "这一集把四步挨个走一遍，最后落到 Qwen Omni 上。",
+     "en": "This video walks through all four steps and ends on Qwen Omni.",
+     "say": "这一集把四步挨个走一遍，最后落到千问 Omni 上。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先看一条最简单的纯文字样本。",
+   "chunks": [
+    {
+     "zh": "先看一条最简单的纯文字样本。",
+     "en": "Start with the simplest text-only sample.",
+     "say": "先看一条最简单的纯文字样本。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "三条消息：系统提示、用户提问、助手回答。",
+   "chunks": [
+    {
+     "zh": "三条消息：系统提示、用户提问、助手回答。",
+     "en": "Three messages: a system prompt, a user question, an assistant answer.",
+     "say": "三条消息：系统提示、用户提问、助手回答。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "模板对每条消息做同一件事：",
+   "chunks": [
+    {
+     "zh": "模板对每条消息做同一件事：",
+     "en": "The template does the same thing to every message:",
+     "say": "模板对每条消息做同一件事："
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前面加上 <|im_start|> 和角色名，再换一行，",
+   "chunks": [
+    {
+     "zh": "前面加上 <|im_start|> 和角色名，再换一行，",
+     "en": "put <|im_start|> and the role name in front, then a line break,",
+     "say": "前面加上 i m start 和角色名，再换一行，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "后面加上 <|im_end|> 和一个换行。",
+   "chunks": [
+    {
+     "zh": "后面加上 <|im_end|> 和一个换行。",
+     "en": "and <|im_end|> plus a line break at the end.",
+     "say": "后面加上 i m end 和一个换行。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "三条消息首尾相接，就是一整行字。",
+   "chunks": [
+    {
+     "zh": "三条消息首尾相接，就是一整行字。",
+     "en": "Join the three messages end to end and you get one line of text.",
+     "say": "三条消息首尾相接，就是一整行字。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "模型看到的，就是这样一条从头到尾的长串。",
+   "chunks": [
+    {
+     "zh": "模型看到的，就是这样一条从头到尾的长串。",
+     "en": "What the model sees is one long string from start to end.",
+     "say": "模型看到的，就是这样一条从头到尾的长串。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "注意，这里的 <|im_start|> 不是普通文字。",
+   "chunks": [
+    {
+     "zh": "注意，这里的 <|im_start|> 不是普通文字。",
+     "en": "Note: this <|im_start|> is not ordinary text.",
+     "say": "注意，这里的 i m start 不是普通文字。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "它是一个特殊 token，整个只占一个位置，",
+   "chunks": [
+    {
+     "zh": "它是一个特殊 token，整个只占一个位置，",
+     "en": "It is one special token that takes a single position,",
+     "say": "它是一个特殊 token，整个只占一个位置，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "在 Qwen 的词表里，编号是 151644。",
+   "chunks": [
+    {
+     "zh": "在 Qwen 的词表里，编号是 151644。",
+     "en": "with id 151644 in Qwen's vocabulary.",
+     "say": "在千问的词表里，编号是十五万一千六百四十四。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "<|im_end|> 是 151645，它也是模型的结束符。",
+   "chunks": [
+    {
+     "zh": "<|im_end|> 是 151645，它也是模型的结束符。",
+     "en": "<|im_end|> is 151645, and it is also the model's end-of-sequence token.",
+     "say": "i m end 是十五万一千六百四十五，它也是模型的结束符。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "普通文字会被分词器切成若干个 token，",
+   "chunks": [
+    {
+     "zh": "普通文字会被分词器切成若干个 token，",
+     "en": "Ordinary text is cut into several tokens by the tokenizer;",
+     "say": "普通文字会被分词器切成若干个 token，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "具体怎么切，分词器那一集专门讲。",
+   "chunks": [
+    {
+     "zh": "具体怎么切，分词器那一集专门讲。",
+     "en": "exactly how is the subject of the tokenizer episode.",
+     "say": "具体怎么切，分词器那一集专门讲。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "推理的时候还没有回答，",
+   "chunks": [
+    {
+     "zh": "推理的时候还没有回答，",
+     "en": "At inference time there is no answer yet,",
+     "say": "推理的时候还没有回答，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "模板会在最后补上 <|im_start|>assistant 和换行，",
+   "chunks": [
+    {
+     "zh": "模板会在最后补上 <|im_start|>assistant 和换行，",
+     "en": "so the template ends with <|im_start|>assistant and a line break,",
+     "say": "模板会在最后补上 i m start assistant 和换行，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "让模型从这里接着往下写。",
+   "chunks": [
+    {
+     "zh": "让模型从这里接着往下写。",
+     "en": "so the model carries on writing from there.",
+     "say": "让模型从这里接着往下写。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "回答写完，模型会自己吐出 <|im_end|>，生成就停了。",
+   "chunks": [
+    {
+     "zh": "回答写完，模型会自己吐出 <|im_end|>，生成就停了。",
+     "en": "When the answer is done the model emits <|im_end|> itself, and generation stops.",
+     "say": "回答写完，模型会自己吐出 i m end，生成就停了。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "它会停，正是因为训练时每个回答后面都跟着 <|im_end|>。",
+   "chunks": [
+    {
+     "zh": "它会停，正是因为训练时每个回答后面都跟着 <|im_end|>。",
+     "en": "It stops because in training every answer was followed by <|im_end|>.",
+     "say": "它会停，正是因为训练时，每个回答后面都跟着 i m end。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以训练和推理必须用同一个模板。",
+   "chunks": [
+    {
+     "zh": "所以训练和推理必须用同一个模板。",
+     "en": "So training and inference must use the same template.",
+     "say": "所以训练和推理必须用同一个模板。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "换一个格式，模型看到的就是陌生的写法，效果往往变差。",
+   "chunks": [
+    {
+     "zh": "换一个格式，模型看到的就是陌生的写法，效果往往变差。",
+     "en": "Change the format and the model sees something unfamiliar; quality usually drops.",
+     "say": "换一个格式，模型看到的就是陌生的写法，效果往往变差。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Omni 还有一条：要它说话，官方要求系统提示用固定的那一句。",
+   "chunks": [
+    {
+     "zh": "Omni 还有一条：要它说话，官方要求系统提示用固定的那一句。",
+     "en": "Omni adds one more: to make it speak, the docs require one fixed system prompt.",
+     "say": "Omni 还有一条：要它说话，官方要求系统提示用固定的那一句。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "微调 Omni 时，这句系统提示也要照搬进训练数据。",
+   "chunks": [
+    {
+     "zh": "微调 Omni 时，这句系统提示也要照搬进训练数据。",
+     "en": "When you fine-tune Omni, copy that system prompt into the training data too.",
+     "say": "微调 Omni 时，这句系统提示也要照搬进训练数据。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "多轮对话也是一样，一轮一轮往后接，",
+   "chunks": [
+    {
+     "zh": "多轮对话也是一样，一轮一轮往后接，",
+     "en": "Multi-turn chats work the same way, one turn after another,",
+     "say": "多轮对话也是一样，一轮一轮往后接，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "整段对话仍然是一行字，一个样本。",
+   "chunks": [
+    {
+     "zh": "整段对话仍然是一行字，一个样本。",
+     "en": "and the whole chat is still one line, one sample.",
+     "say": "整段对话仍然是一行字，一个样本。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试一句话：模板决定格式，训练和推理要一致。",
+   "chunks": [
+    {
+     "zh": "面试一句话：模板决定格式，训练和推理要一致。",
+     "en": "Interview line: the template sets the format; training and inference must match.",
+     "say": "面试一句话：模板决定格式，训练和推理要一致。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "换成 Omni 的样本：用户发来一段 2 秒的录音。",
+   "chunks": [
+    {
+     "zh": "换成 Omni 的样本：用户发来一段 2 秒的录音。",
+     "en": "Now an Omni sample: the user sends a 2-second recording.",
+     "say": "换成 Omni 的样本：用户发来一段两秒的录音。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "content 不再是一句话，而是一个列表：",
+   "chunks": [
+    {
+     "zh": "content 不再是一句话，而是一个列表：",
+     "en": "content is no longer one string but a list:",
+     "say": "content 不再是一句话，而是一个列表："
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先是一段音频，再是一句问题。",
+   "chunks": [
+    {
+     "zh": "先是一段音频，再是一句问题。",
+     "en": "first an audio clip, then a question.",
+     "say": "先是一段音频，再是一句问题。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "模板把音频这一项换成三个特殊 token：",
+   "chunks": [
+    {
+     "zh": "模板把音频这一项换成三个特殊 token：",
+     "en": "The template turns the audio item into three special tokens:",
+     "say": "模板把音频这一项换成三个特殊 token："
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "<|audio_bos|>、<|AUDIO|>、<|audio_eos|>。",
+   "chunks": [
+    {
+     "zh": "<|audio_bos|>、<|AUDIO|>、<|audio_eos|>。",
+     "en": "<|audio_bos|>, <|AUDIO|>, <|audio_eos|>.",
+     "say": "audio b o s，audio，audio e o s。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两头是开始和结束的记号，中间那个是占位符。",
+   "chunks": [
+    {
+     "zh": "两头是开始和结束的记号，中间那个是占位符。",
+     "en": "The two ends mark start and end; the one in the middle is a placeholder.",
+     "say": "两头是开始和结束的记号，中间那个是占位符。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "图片也一样，变成 <|vision_bos|>、<|IMAGE|>、<|vision_eos|>。",
+   "chunks": [
+    {
+     "zh": "图片也一样，变成 <|vision_bos|>、<|IMAGE|>、<|vision_eos|>。",
+     "en": "An image becomes <|vision_bos|>, <|IMAGE|>, <|vision_eos|> in the same way.",
+     "say": "图片也一样，变成 vision b o s，image，vision e o s。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可问题来了：一段声音进了编码器，出来的不是一个向量。",
+   "chunks": [
+    {
+     "zh": "可问题来了：一段声音进了编码器，出来的不是一个向量。",
+     "en": "Here is the catch: audio comes out of the encoder as more than one vector.",
+     "say": "可问题来了：一段声音进了编码器，出来的不是一个向量。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "2 秒的 16 kHz 录音，先变成每秒 100 帧的梅尔频谱，",
+   "chunks": [
+    {
+     "zh": "2 秒的 16 kHz 录音，先变成每秒 100 帧的梅尔频谱，",
+     "en": "Two seconds at 16 kHz first becomes a mel spectrogram, 100 frames per second,",
+     "say": "两秒的十六千赫录音，先变成每秒一百帧的梅尔频谱，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一共 200 帧。",
+   "chunks": [
+    {
+     "zh": "一共 200 帧。",
+     "en": "200 frames in all.",
+     "say": "一共两百帧。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "编码器里有两次步长为 2 的降采样，",
+   "chunks": [
+    {
+     "zh": "编码器里有两次步长为 2 的降采样，",
+     "en": "Inside the encoder it is downsampled twice with stride 2:",
+     "say": "编码器里有两次步长为二的降采样，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "200 帧变成 100，",
+   "chunks": [
+    {
+     "zh": "200 帧变成 100，",
+     "en": "200 frames become 100,",
+     "say": "两百帧变成一百，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再变成 50。",
+   "chunks": [
+    {
+     "zh": "再变成 50。",
+     "en": "then 50.",
+     "say": "再变成五十。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这段录音最后就是 50 个向量，每秒 25 个。",
+   "chunks": [
+    {
+     "zh": "这段录音最后就是 50 个向量，每秒 25 个。",
+     "en": "So the recording ends up as 50 vectors, 25 per second.",
+     "say": "这段录音最后就是五十个向量，每秒二十五个。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "处理器提前算好这个数，把 <|AUDIO|> 复制成 50 份。",
+   "chunks": [
+    {
+     "zh": "处理器提前算好这个数，把 <|AUDIO|> 复制成 50 份。",
+     "en": "The processor works out this number up front and copies <|AUDIO|> 50 times.",
+     "say": "处理器提前算好这个数，把 audio 占位符复制成五十份。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一个占位对一个向量，一个萝卜一个坑。",
+   "chunks": [
+    {
+     "zh": "一个占位对一个向量，一个萝卜一个坑。",
+     "en": "One placeholder per vector: one slot for each.",
+     "say": "一个占位对一个向量，一个萝卜一个坑。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "图片同理。拿一张 224×224 的图来算一下。",
+   "chunks": [
+    {
+     "zh": "图片同理。拿一张 224×224 的图来算一下。",
+     "en": "Images work the same way. Take a 224 by 224 image.",
+     "say": "图片同理。拿一张二百二十四乘二百二十四的图来算一下。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "视觉编码器把它切成 14×14 像素的小块，",
+   "chunks": [
+    {
+     "zh": "视觉编码器把它切成 14×14 像素的小块，",
+     "en": "The vision encoder cuts it into 14 by 14 pixel patches,",
+     "say": "视觉编码器把它切成十四乘十四像素的小块，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "横竖各 16 块，一共 256 块。",
+   "chunks": [
+    {
+     "zh": "横竖各 16 块，一共 256 块。",
+     "en": "16 across and 16 down: 256 patches.",
+     "say": "横竖各十六块，一共二百五十六块。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "进大模型之前，相邻 2×2 块再合成一个，剩下 64 个。",
+   "chunks": [
+    {
+     "zh": "进大模型之前，相邻 2×2 块再合成一个，剩下 64 个。",
+     "en": "Before reaching the language model, each 2 by 2 group merges into one: 64 left.",
+     "say": "进大模型之前，相邻二乘二块再合成一个，剩下六十四个。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以 <|IMAGE|> 被复制成 64 份，每份管 28×28 个像素。",
+   "chunks": [
+    {
+     "zh": "所以 <|IMAGE|> 被复制成 64 份，每份管 28×28 个像素。",
+     "en": "So <|IMAGE|> is copied 64 times, each covering 28 by 28 pixels.",
+     "say": "所以 image 占位符被复制成六十四份，每份管二十八乘二十八个像素。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "图越大，占位符越多：图片的 token 数跟着分辨率走。",
+   "chunks": [
+    {
+     "zh": "图越大，占位符越多：图片的 token 数跟着分辨率走。",
+     "en": "Bigger images get more placeholders: the token count follows the resolution.",
+     "say": "图越大，占位符越多：图片的 token 数跟着分辨率走。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "进到模型里：先拿每个编号去查词嵌入表，",
+   "chunks": [
+    {
+     "zh": "进到模型里：先拿每个编号去查词嵌入表，",
+     "en": "Inside the model, each id is first looked up in the embedding table,",
+     "say": "进到模型里：先拿每个编号去查词嵌入表，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个 token 变成一个向量。",
+   "chunks": [
+    {
+     "zh": "每个 token 变成一个向量。",
+     "en": "and every token becomes a vector.",
+     "say": "每个 token 变成一个向量。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "在 Qwen2.5-Omni-7B 里，每个向量有 3584 维。",
+   "chunks": [
+    {
+     "zh": "在 Qwen2.5-Omni-7B 里，每个向量有 3584 维。",
+     "en": "In Qwen2.5-Omni-7B each vector has 3584 dimensions.",
+     "say": "在千问二点五 Omni 七 B 里，每个向量有三千五百八十四维。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "占位符查出来的向量没有意义，马上会被换掉。",
+   "chunks": [
+    {
+     "zh": "占位符查出来的向量没有意义，马上会被换掉。",
+     "en": "The vectors looked up for placeholders mean nothing; they are about to be replaced.",
+     "say": "占位符查出来的向量没有意义，马上会被换掉。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "音频编码器吐出的 50 个向量，",
+   "chunks": [
+    {
+     "zh": "音频编码器吐出的 50 个向量，",
+     "en": "The 50 vectors from the audio encoder",
+     "say": "音频编码器吐出的五十个向量，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "按顺序填进这 50 个位置。",
+   "chunks": [
+    {
+     "zh": "按顺序填进这 50 个位置。",
+     "en": "are written into those 50 slots in order.",
+     "say": "按顺序填进这五十个位置。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代码里就一句 masked_scatter：掩码为 1 的地方依次填入。",
+   "chunks": [
+    {
+     "zh": "代码里就一句 masked_scatter：掩码为 1 的地方依次填入。",
+     "en": "In code it is one masked_scatter: fill in order wherever the mask is 1.",
+     "say": "代码里就一句 masked scatter：掩码为一的地方，依次填入。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以占位符的个数，必须和编码器输出的向量数一模一样。",
+   "chunks": [
+    {
+     "zh": "所以占位符的个数，必须和编码器输出的向量数一模一样。",
+     "en": "So the number of placeholders must exactly equal the number of encoder vectors.",
+     "say": "所以占位符的个数，必须和编码器输出的向量数一模一样。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见的坑：截断长度设得太短，",
+   "chunks": [
+    {
+     "zh": "常见的坑：截断长度设得太短，",
+     "en": "A common trap: the truncation length is too short,",
+     "say": "常见的坑：截断长度设得太短，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "把一串占位符拦腰切断。",
+   "chunks": [
+    {
+     "zh": "把一串占位符拦腰切断。",
+     "en": "and it cuts a run of placeholders in half.",
+     "say": "把一串占位符拦腰切断。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "31 个坑装 50 个萝卜，数对不上，前向直接报错。",
+   "chunks": [
+    {
+     "zh": "31 个坑装 50 个萝卜，数对不上，前向直接报错。",
+     "en": "31 slots for 50 vectors: the counts don't match and the forward pass errors out.",
+     "say": "三十一个坑，装五十个萝卜，数对不上，前向直接报错。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "截断前先算好多模态的长度，要么整条丢掉，要么调大长度。",
+   "chunks": [
+    {
+     "zh": "截断前先算好多模态的长度，要么整条丢掉，要么调大长度。",
+     "en": "Count the multimodal length before truncating: drop the sample or raise the limit.",
+     "say": "截断前先算好多模态的长度，要么整条丢掉，要么调大长度。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen3-Omni 换了名字，音频是 audio_start、audio_pad、audio_end，",
+   "chunks": [
+    {
+     "zh": "Qwen3-Omni 换了名字，音频是 audio_start、audio_pad、audio_end，",
+     "en": "Qwen3-Omni renames them: audio_start, audio_pad, audio_end for audio,",
+     "say": "千问三 Omni 换了名字，音频是 audio start，audio pad，audio end，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "图片是 vision_start、image_pad、vision_end。",
+   "chunks": [
+    {
+     "zh": "图片是 vision_start、image_pad、vision_end。",
+     "en": "and vision_start, image_pad, vision_end for images.",
+     "say": "图片是 vision start，image pad，vision end。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "个数也不一样：音频每秒 13 个，图片每份管 32×32 像素。",
+   "chunks": [
+    {
+     "zh": "个数也不一样：音频每秒 13 个，图片每份管 32×32 像素。",
+     "en": "The counts differ too: 13 audio tokens per second, 32 by 32 pixels per image token.",
+     "say": "个数也不一样：音频每秒十三个，图片每份管三十二乘三十二像素。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "但套路一模一样：先占位，再展开，前向时替换。",
+   "chunks": [
+    {
+     "zh": "但套路一模一样：先占位，再展开，前向时替换。",
+     "en": "But the recipe is identical: hold a place, expand it, replace it in the forward pass.",
+     "say": "但套路一模一样：先占位，再展开，前向时替换。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "把刚才的样本画成一排方块，系统提示先省略。",
+   "chunks": [
+    {
+     "zh": "把刚才的样本画成一排方块，系统提示先省略。",
+     "en": "Draw that sample as a row of boxes, leaving out the system prompt for now.",
+     "say": "把刚才的样本画成一排方块，系统提示先省略。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "假设问题切成 3 个 token，回答切成 4 个。",
+   "chunks": [
+    {
+     "zh": "假设问题切成 3 个 token，回答切成 4 个。",
+     "en": "Suppose the question is 3 tokens and the answer 4.",
+     "say": "假设问题切成三个 token，回答切成四个。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "语言模型的训练目标是：每个位置猜下一个 token。",
+   "chunks": [
+    {
+     "zh": "语言模型的训练目标是：每个位置猜下一个 token。",
+     "en": "A language model is trained so that each position predicts the next token.",
+     "say": "语言模型的训练目标是：每个位置猜下一个 token。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "labels 和 input_ids 一样长，一一对齐，",
+   "chunks": [
+    {
+     "zh": "labels 和 input_ids 一样长，一一对齐，",
+     "en": "labels is as long as input_ids and lined up with it,",
+     "say": "labels 和 input ids 一样长，一一对齐，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "模型内部会错开一位：第 i 个位置的输出，去对第 i+1 个 label。",
+   "chunks": [
+    {
+     "zh": "模型内部会错开一位：第 i 个位置的输出，去对第 i+1 个 label。",
+     "en": "the model shifts it by one inside: output i is scored against label i+1.",
+     "say": "模型内部会错开一位：第 i 个位置的输出，去对第 i 加一个 label。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "如果每个位置都算损失，模型还得学着猜用户的问题，",
+   "chunks": [
+    {
+     "zh": "如果每个位置都算损失，模型还得学着猜用户的问题，",
+     "en": "If every position counted, the model would also learn to guess the user's question,",
+     "say": "如果每个位置都算损失，模型还得学着猜用户的问题，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "甚至去猜一串毫无意义的占位符。",
+   "chunks": [
+    {
+     "zh": "甚至去猜一串毫无意义的占位符。",
+     "en": "and even a run of meaningless placeholders.",
+     "say": "甚至去猜一串毫无意义的占位符。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这些不是我们要它学的，还会稀释回答部分的梯度。",
+   "chunks": [
+    {
+     "zh": "这些不是我们要它学的，还会稀释回答部分的梯度。",
+     "en": "That's not what we want it to learn, and it dilutes the gradient on the answer.",
+     "say": "这些不是我们要它学的，还会稀释回答部分的梯度。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "办法很简单：labels 先复制一份 input_ids，",
+   "chunks": [
+    {
+     "zh": "办法很简单：labels 先复制一份 input_ids，",
+     "en": "The fix is simple: labels starts as a copy of input_ids,",
+     "say": "办法很简单：labels 先复制一份 input ids，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再把不是回答的位置全改成 -100。",
+   "chunks": [
+    {
+     "zh": "再把不是回答的位置全改成 -100。",
+     "en": "then every position that isn't the answer is set to -100.",
+     "say": "再把不是回答的位置，全改成负一百。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "交叉熵的 ignore_index 默认就是 -100，这些位置直接跳过。",
+   "chunks": [
+    {
+     "zh": "交叉熵的 ignore_index 默认就是 -100，这些位置直接跳过。",
+     "en": "Cross-entropy's default ignore_index is -100, so those positions are skipped.",
+     "say": "交叉熵的 ignore index 默认就是负一百，这些位置直接跳过。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "留下的只有回答的 4 个 token，加上结尾的 <|im_end|>。",
+   "chunks": [
+    {
+     "zh": "留下的只有回答的 4 个 token，加上结尾的 <|im_end|>。",
+     "en": "What remains: the 4 answer tokens plus the <|im_end|> at the end.",
+     "say": "留下的只有回答的四个 token，加上结尾的 i m end。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "<|im_end|> 必须算进去，模型就是从这里学会什么时候停。",
+   "chunks": [
+    {
+     "zh": "<|im_end|> 必须算进去，模型就是从这里学会什么时候停。",
+     "en": "<|im_end|> must be included: that is where the model learns when to stop.",
+     "say": "i m end 必须算进去，模型就是从这里学会什么时候停。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "而 <|im_start|>assistant 这几个，推理时是模板给的，不用学。",
+   "chunks": [
+    {
+     "zh": "而 <|im_start|>assistant 这几个，推理时是模板给的，不用学。",
+     "en": "But <|im_start|>assistant is given by the template at inference, so it isn't learned.",
+     "say": "而 i m start assistant 这几个，推理时是模板给的，不用学。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "看这 5 个位置。假设模型给正确答案的概率是这几个数，",
+   "chunks": [
+    {
+     "zh": "看这 5 个位置。假设模型给正确答案的概率是这几个数，",
+     "en": "Look at those 5 positions. Say the model gives the right token these probabilities,",
+     "say": "看这五个位置。假设模型给正确答案的概率，是这几个数，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个位置的损失是负对数，概率越低损失越大。",
+   "chunks": [
+    {
+     "zh": "每个位置的损失是负对数，概率越低损失越大。",
+     "en": "each position's loss is the negative log: lower probability, bigger loss.",
+     "say": "每个位置的损失是负对数，概率越低损失越大。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "加起来除以 5，这条样本的损失是 0.52。",
+   "chunks": [
+    {
+     "zh": "加起来除以 5，这条样本的损失是 0.52。",
+     "en": "Add them and divide by 5: this sample's loss is 0.52.",
+     "say": "加起来除以五，这条样本的损失是零点五二。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "分母只数算损失的位置，不是整条序列的长度。",
+   "chunks": [
+    {
+     "zh": "分母只数算损失的位置，不是整条序列的长度。",
+     "en": "The denominator counts only labelled positions, not the whole sequence length.",
+     "say": "分母只数算损失的位置，不是整条序列的长度。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：设成 -100 的位置，模型就看不见了？",
+   "chunks": [
+    {
+     "zh": "常见误解：设成 -100 的位置，模型就看不见了？",
+     "en": "A common misconception: does the model stop seeing the -100 positions?",
+     "say": "常见误解：设成负一百的位置，模型就看不见了？"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "不是。回答时，模型照样在注意力里看问题和音频。",
+   "chunks": [
+    {
+     "zh": "不是。回答时，模型照样在注意力里看问题和音频。",
+     "en": "No. While answering, the model still attends to the question and the audio.",
+     "say": "不是。回答时，模型照样在注意力里看问题和音频。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "-100 只管损失，看不看得见归 attention_mask 管。",
+   "chunks": [
+    {
+     "zh": "-100 只管损失，看不看得见归 attention_mask 管。",
+     "en": "-100 only affects the loss; what is visible is attention_mask's job.",
+     "say": "负一百只管损失，看不看得见，归 attention mask 管。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "多轮对话里，常见做法是每一轮的回答都算损失，",
+   "chunks": [
+    {
+     "zh": "多轮对话里，常见做法是每一轮的回答都算损失，",
+     "en": "In multi-turn data the usual choice is to train on every turn's answer,",
+     "say": "多轮对话里，常见做法是每一轮的回答都算损失，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "也可以只算最后一轮，前面的当作上下文。",
+   "chunks": [
+    {
+     "zh": "也可以只算最后一轮，前面的当作上下文。",
+     "en": "or only the last turn, treating earlier ones as context.",
+     "say": "也可以只算最后一轮，前面的当作上下文。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试一句话：只在回答上算损失，-100 不等于看不见。",
+   "chunks": [
+    {
+     "zh": "面试一句话：只在回答上算损失，-100 不等于看不见。",
+     "en": "Interview line: compute loss only on the answer; -100 does not mean invisible.",
+     "say": "面试一句话：只在回答上算损失，负一百不等于看不见。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一次训练不只喂一条，而是一批。看三条样本：",
+   "chunks": [
+    {
+     "zh": "一次训练不只喂一条，而是一批。看三条样本：",
+     "en": "Training feeds a batch, not one sample at a time. Take three samples:",
+     "say": "一次训练不只喂一条，而是一批。看三条样本："
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "长度分别是 9、6、4。",
+   "chunks": [
+    {
+     "zh": "长度分别是 9、6、4。",
+     "en": "lengths 9, 6 and 4.",
+     "say": "长度分别是九，六，四。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可 GPU 上的张量必须是规整的长方形，",
+   "chunks": [
+    {
+     "zh": "可 GPU 上的张量必须是规整的长方形，",
+     "en": "But a tensor on the GPU must be a neat rectangle,",
+     "say": "可 GPU 上的张量必须是规整的长方形，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "短的只能在后面补齐，这叫 padding。",
+   "chunks": [
+    {
+     "zh": "短的只能在后面补齐，这叫 padding。",
+     "en": "so the short ones are filled up at the end: padding.",
+     "say": "短的只能在后面补齐，这叫 padding。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen 用来补位的是 <|endoftext|>，编号 151643。",
+   "chunks": [
+    {
+     "zh": "Qwen 用来补位的是 <|endoftext|>，编号 151643。",
+     "en": "Qwen pads with <|endoftext|>, id 151643.",
+     "say": "千问用来补位的是 endoftext，编号十五万一千六百四十三。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "同时配一张 attention_mask：真 token 是 1，补的是 0。",
+   "chunks": [
+    {
+     "zh": "同时配一张 attention_mask：真 token 是 1，补的是 0。",
+     "en": "Alongside goes an attention_mask: 1 for real tokens, 0 for padding.",
+     "say": "同时配一张 attention mask：真 token 是一，补的是零。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "labels 里补的位置也是 -100，不算损失。",
+   "chunks": [
+    {
+     "zh": "labels 里补的位置也是 -100，不算损失。",
+     "en": "In labels the padded positions are -100 too: no loss.",
+     "say": "labels 里补的位置，也是负一百，不算损失。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "看第三条的注意力：本来就是下三角，只能看前面。",
+   "chunks": [
+    {
+     "zh": "看第三条的注意力：本来就是下三角，只能看前面。",
+     "en": "Look at the third sample's attention: lower-triangular, only looking back.",
+     "say": "看第三条的注意力：本来就是下三角，只能看前面。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再加上 mask，后面 5 个补位的格子整行整列都被遮掉。",
+   "chunks": [
+    {
+     "zh": "再加上 mask，后面 5 个补位的格子整行整列都被遮掉。",
+     "en": "With the mask, the 5 padded positions are blanked out in whole rows and columns.",
+     "say": "再加上 mask，后面五个补位的格子，整行整列都被遮掉。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一批 27 格里有 8 格在白算，大约 30%。",
+   "chunks": [
+    {
+     "zh": "这一批 27 格里有 8 格在白算，大约 30%。",
+     "en": "Here 8 of 27 cells are wasted work: about 30 percent.",
+     "say": "这一批二十七格里，有八格在白算，大约百分之三十。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练时一般补在右边。",
+   "chunks": [
+    {
+     "zh": "训练时一般补在右边。",
+     "en": "In training, padding usually goes on the right.",
+     "say": "训练时一般补在右边。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "批量生成时要补在左边，新 token 才能紧接着真内容往后写。",
+   "chunks": [
+    {
+     "zh": "批量生成时要补在左边，新 token 才能紧接着真内容往后写。",
+     "en": "For batched generation it goes on the left, so new tokens follow the real text directly.",
+     "say": "批量生成时要补在左边，新 token 才能紧接着真内容往后写。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "多模态数据更麻烦：长度差得非常多。",
+   "chunks": [
+    {
+     "zh": "多模态数据更麻烦：长度差得非常多。",
+     "en": "Multimodal data makes it worse: lengths vary enormously.",
+     "say": "多模态数据更麻烦：长度差得非常多。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一段 30 秒的音频，光占位符就有 750 个；",
+   "chunks": [
+    {
+     "zh": "一段 30 秒的音频，光占位符就有 750 个；",
+     "en": "A 30-second clip alone brings 750 placeholders;",
+     "say": "一段三十秒的音频，光占位符就有七百五十个；"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一句纯文字问答，可能只有几十个。",
+   "chunks": [
+    {
+     "zh": "一句纯文字问答，可能只有几十个。",
+     "en": "a plain text Q and A may be only a few dozen tokens.",
+     "say": "一句纯文字问答，可能只有几十个。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两条放进同一批，短的那条几乎全是补位。",
+   "chunks": [
+    {
+     "zh": "两条放进同一批，短的那条几乎全是补位。",
+     "en": "Put both in one batch and the short one is almost all padding.",
+     "say": "两条放进同一批，短的那条几乎全是补位。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "能不能别补了，直接把样本首尾相接？这就是 packing。",
+   "chunks": [
+    {
+     "zh": "能不能别补了，直接把样本首尾相接？这就是 packing。",
+     "en": "Could we skip padding and just join samples end to end? That is packing.",
+     "say": "能不能别补了，直接把样本首尾相接？这就是 packing。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "还是那三条：9、6、4。",
+   "chunks": [
+    {
+     "zh": "还是那三条：9、6、4。",
+     "en": "Same three samples: 9, 6 and 4.",
+     "say": "还是那三条：九，六，四。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "把补位全扔掉，三条首尾相接，拼成一行 19 个。",
+   "chunks": [
+    {
+     "zh": "把补位全扔掉，三条首尾相接，拼成一行 19 个。",
+     "en": "Drop the padding and join the three end to end: one row of 19.",
+     "say": "把补位全扔掉，三条首尾相接，拼成一行十九个。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一格都不浪费。",
+   "chunks": [
+    {
+     "zh": "一格都不浪费。",
+     "en": "Not one cell is wasted.",
+     "say": "一格都不浪费。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "但直接这么拼有三个问题，一个一个看。",
+   "chunks": [
+    {
+     "zh": "但直接这么拼有三个问题，一个一个看。",
+     "en": "But naive joining has three problems. One at a time.",
+     "say": "但直接这么拼有三个问题，一个一个看。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "问题一：普通的因果掩码是一个大三角。",
+   "chunks": [
+    {
+     "zh": "问题一：普通的因果掩码是一个大三角。",
+     "en": "Problem one: an ordinary causal mask is one big triangle.",
+     "say": "问题一：普通的因果掩码是一个大三角。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二条的 token 会看到第一条的内容，",
+   "chunks": [
+    {
+     "zh": "第二条的 token 会看到第一条的内容，",
+     "en": "so tokens of sample two can see sample one,",
+     "say": "第二条的 token 会看到第一条的内容，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两条毫不相干的对话串了味。",
+   "chunks": [
+    {
+     "zh": "两条毫不相干的对话串了味。",
+     "en": "and two unrelated conversations bleed into each other.",
+     "say": "两条毫不相干的对话串了味。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "正确做法是块对角掩码：每条只在自己的块里看。",
+   "chunks": [
+    {
+     "zh": "正确做法是块对角掩码：每条只在自己的块里看。",
+     "en": "The fix is a block-diagonal mask: each sample looks only inside its own block.",
+     "say": "正确做法是块对角掩码：每条只在自己的块里看。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这样每条样本算出来的结果，和单独喂进去一模一样。",
+   "chunks": [
+    {
+     "zh": "这样每条样本算出来的结果，和单独喂进去一模一样。",
+     "en": "Then every sample's result is exactly what it would be on its own.",
+     "say": "这样每条样本算出来的结果，和单独喂进去一模一样。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "问题二：位置编号要每条从 0 重新数。",
+   "chunks": [
+    {
+     "zh": "问题二：位置编号要每条从 0 重新数。",
+     "en": "Problem two: position ids must restart from 0 for each sample.",
+     "say": "问题二：位置编号要每条从零重新数。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "否则第三条会以为自己从第 15 个位置开始，位置编码全错了。",
+   "chunks": [
+    {
+     "zh": "否则第三条会以为自己从第 15 个位置开始，位置编码全错了。",
+     "en": "Otherwise sample three thinks it starts at position 15, and its positions are all wrong.",
+     "say": "否则第三条会以为自己从第十五个位置开始，位置编码全错了。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "而且框架正是靠编号归零来找到每条的边界，",
+   "chunks": [
+    {
+     "zh": "而且框架正是靠编号归零来找到每条的边界，",
+     "en": "And the framework finds each sample's boundary exactly where the ids reset,",
+     "say": "而且框架正是靠编号归零来找到每条的边界，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "FlashAttention 把边界写成 cu_seqlens，按变长序列分别算。",
+   "chunks": [
+    {
+     "zh": "FlashAttention 把边界写成 cu_seqlens，按变长序列分别算。",
+     "en": "FlashAttention writes the boundaries as cu_seqlens and handles each variable-length piece.",
+     "say": "flash attention 把边界写成 cu seqlens，按变长序列分别算。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "不用 FlashAttention 时，就照这些边界画出块对角掩码。",
+   "chunks": [
+    {
+     "zh": "不用 FlashAttention 时，就照这些边界画出块对角掩码。",
+     "en": "Without FlashAttention, these boundaries are used to build the block-diagonal mask.",
+     "say": "不用 flash attention 时，就照这些边界画出块对角掩码。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Omni 的位置是按时间对齐的多维编号，要每条先单独算好再拼。",
+   "chunks": [
+    {
+     "zh": "Omni 的位置是按时间对齐的多维编号，要每条先单独算好再拼。",
+     "en": "Omni's positions are multi-dimensional and time-aligned: compute per sample, then join.",
+     "say": "Omni 的位置是按时间对齐的多维编号，要每条先单独算好再拼。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "问题三：第一条最后一个位置，会去预测第二条的第一个 token。",
+   "chunks": [
+    {
+     "zh": "问题三：第一条最后一个位置，会去预测第二条的第一个 token。",
+     "en": "Problem three: the last position of sample one would predict sample two's first token.",
+     "say": "问题三：第一条最后一个位置，会去预测第二条的第一个 token。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这是两段对话的接缝，根本没有道理可学。",
+   "chunks": [
+    {
+     "zh": "这是两段对话的接缝，根本没有道理可学。",
+     "en": "That's the seam between two chats; there is nothing to learn there.",
+     "say": "这是两段对话的接缝，根本没有道理可学。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "做法是把每条第一个 token 的 label 设成 -100，这一刀就切断了。",
+   "chunks": [
+    {
+     "zh": "做法是把每条第一个 token 的 label 设成 -100，这一刀就切断了。",
+     "en": "The fix: set the label of each sample's first token to -100, and that link is cut.",
+     "say": "做法是把每条第一个 token 的 label 设成负一百，这一刀就切断了。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "transformers 的 DataCollatorWithFlattening 就是这么做的：",
+   "chunks": [
+    {
+     "zh": "transformers 的 DataCollatorWithFlattening 就是这么做的：",
+     "en": "transformers' DataCollatorWithFlattening does exactly this:",
+     "say": "transformers 的 data collator with flattening 就是这么做的："
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "拼成一行、位置每条归零、每条开头的 label 填 -100。",
+   "chunks": [
+    {
+     "zh": "拼成一行、位置每条归零、每条开头的 label 填 -100。",
+     "en": "one row, positions restarting per sample, and -100 at the start of each sample's labels.",
+     "say": "拼成一行，位置每条归零，每条开头的 label 填负一百。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "对比一下：预训练拼文档时，常常只隔一个结束符，互相看见也问题不大；",
+   "chunks": [
+    {
+     "zh": "对比一下：预训练拼文档时，常常只隔一个结束符，",
+     "en": "Compare: pretraining often joins documents with only an end token between them,",
+     "say": "对比一下：预训练拼文档时，常常只隔一个结束符，"
+    },
+    {
+     "zh": "互相看见也问题不大；",
+     "en": "and seeing across them does little harm;",
+     "say": "互相看见也问题不大；"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "SFT 每条是独立的对话，一般要求严格隔开。",
+   "chunks": [
+    {
+     "zh": "SFT 每条是独立的对话，一般要求严格隔开。",
+     "en": "in SFT each sample is its own conversation, so they are usually kept strictly apart.",
+     "say": "SFT 每条是独立的对话，一般要求严格隔开。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "还有一种常见做法：把样本装进固定长度的箱子，装不下的放下一行。",
+   "chunks": [
+    {
+     "zh": "还有一种常见做法：把样本装进固定长度的箱子，装不下的放下一行。",
+     "en": "Another common way: pack samples into fixed-length bins, overflow goes to the next row.",
+     "say": "还有一种常见做法：把样本装进固定长度的箱子，装不下的放下一行。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试一句话：packing 提速，但必须切断样本之间的注意力和预测。",
+   "chunks": [
+    {
+     "zh": "面试一句话：packing 提速，但必须切断样本之间的注意力和预测。",
+     "en": "Interview line: packing saves compute, but cut attention and prediction across samples.",
+     "say": "面试一句话：packing 提速，但必须切断样本之间的注意力和预测。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最后把整条路串一遍。一条 Omni 样本，从对话 JSON 出发，",
+   "chunks": [
+    {
+     "zh": "最后把整条路串一遍。一条 Omni 样本，从对话 JSON 出发，",
+     "en": "Let's run the whole path once. An Omni sample starts as conversation JSON,",
+     "say": "最后把整条路串一遍。一条 Omni 样本，从对话 JSON 出发，"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "套上模板，变成一行带特殊 token 的字；",
+   "chunks": [
+    {
+     "zh": "套上模板，变成一行带特殊 token 的字；",
+     "en": "the template turns it into one line with special tokens;",
+     "say": "套上模板，变成一行带特殊 token 的字；"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "处理器按音频长度和图片大小，把占位符展开成对应的个数；",
+   "chunks": [
+    {
+     "zh": "处理器按音频长度和图片大小，把占位符展开成对应的个数；",
+     "en": "the processor expands placeholders to match audio length and image size;",
+     "say": "处理器按音频长度和图片大小，把占位符展开成对应的个数；"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "labels 只在回答和结尾的 <|im_end|> 上保留，其余是 -100；",
+   "chunks": [
+    {
+     "zh": "labels 只在回答和结尾的 <|im_end|> 上保留，其余是 -100；",
+     "en": "labels keep only the answer and the closing <|im_end|>; the rest is -100;",
+     "say": "labels 只在回答和结尾的 i m end 上保留，其余是负一百；"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "多条样本打包成一批，注意力和位置各自隔开；",
+   "chunks": [
+    {
+     "zh": "多条样本打包成一批，注意力和位置各自隔开；",
+     "en": "samples are packed into a batch, with attention and positions kept apart;",
+     "say": "多条样本打包成一批，注意力和位置各自隔开；"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前向时查嵌入，再把编码器的向量填进占位符；",
+   "chunks": [
+    {
+     "zh": "前向时查嵌入，再把编码器的向量填进占位符；",
+     "en": "the forward pass embeds tokens, then fills encoder vectors into the placeholders;",
+     "say": "前向时查嵌入，再把编码器的向量填进占位符；"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最后只在回答上算交叉熵。",
+   "chunks": [
+    {
+     "zh": "最后只在回答上算交叉熵。",
+     "en": "and cross-entropy is computed only on the answer.",
+     "say": "最后只在回答上算交叉熵。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "自己动手微调 Omni 之前，有四件事值得先检查。",
+   "chunks": [
+    {
+     "zh": "自己动手微调 Omni 之前，有四件事值得先检查。",
+     "en": "Before fine-tuning Omni yourself, check four things first.",
+     "say": "自己动手微调 Omni 之前，有四件事值得先检查。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第一，用官方的 processor 和模板，别自己手拼字符串。",
+   "chunks": [
+    {
+     "zh": "第一，用官方的 processor 和模板，别自己手拼字符串。",
+     "en": "One: use the official processor and template; don't hand-build strings.",
+     "say": "第一，用官方的 processor 和模板，别自己手拼字符串。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二，打印一条样本，把 input_ids 和 labels 解码出来对照着看。",
+   "chunks": [
+    {
+     "zh": "第二，打印一条样本，把 input_ids 和 labels 解码出来对照着看。",
+     "en": "Two: print one sample and decode input_ids and labels side by side.",
+     "say": "第二，打印一条样本，把 input ids 和 labels 解码出来，对照着看。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "哪些字在算损失，一眼就能看出来对不对。",
+   "chunks": [
+    {
+     "zh": "哪些字在算损失，一眼就能看出来对不对。",
+     "en": "You'll see at a glance whether the right text is in the loss.",
+     "say": "哪些字在算损失，一眼就能看出来对不对。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第三，截断不能切断占位符。",
+   "chunks": [
+    {
+     "zh": "第三，截断不能切断占位符。",
+     "en": "Three: truncation must not cut through placeholders.",
+     "say": "第三，截断不能切断占位符。"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第四，打包时确认注意力和位置都按样本隔开了。",
+   "chunks": [
+    {
+     "zh": "第四，打包时确认注意力和位置都按样本隔开了。",
+     "en": "Four: when packing, confirm attention and positions are separated per sample.",
+     "say": "第四，打包时确认注意力和位置都按样本隔开了。"
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "en": "Remember these",
+     "say": "记住这几点"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "对话模板把多轮对话铺成一行字，训练和推理必须用同一个",
+   "chunks": [
+    {
+     "zh": "对话模板把多轮对话铺成一行字，训练和推理必须用同一个",
+     "en": "A chat template lays a conversation out as one line; train and infer with the same one.",
+     "say": "对话模板把多轮对话铺成一行字，训练和推理必须用同一个"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "图片和音频先占位，再按编码器输出的个数展开",
+   "chunks": [
+    {
+     "zh": "图片和音频先占位，再按编码器输出的个数展开",
+     "en": "Images and audio get a placeholder, expanded to the encoder's output count.",
+     "say": "图片和音频先占位，再按编码器输出的个数展开"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "前向时编码器的向量按顺序填进占位符的位置",
+   "chunks": [
+    {
+     "zh": "前向时编码器的向量按顺序填进占位符的位置",
+     "en": "In the forward pass, encoder vectors fill the placeholder slots in order.",
+     "say": "前向时编码器的向量按顺序填进占位符的位置"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "labels 里非回答的位置设成 -100，不算损失但照样能被看见",
+   "chunks": [
+    {
+     "zh": "labels 里非回答的位置设成 -100，不算损失但照样能被看见",
+     "en": "Label non-answer positions -100: no loss, but still visible as context.",
+     "say": "labels 里非回答的位置设成负一百，不算损失，但照样能被看见"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "padding 靠 attention_mask 遮住，packing 要切断跨样本注意力",
+   "chunks": [
+    {
+     "zh": "padding 靠 attention_mask 遮住，packing 要切断跨样本注意力",
+     "en": "Padding is hidden by attention_mask; packing must block attention across samples.",
+     "say": "padding 靠 attention mask 遮住，packing 要切断跨样本注意力"
+    }
+   ]
+  }
+ ]
+}

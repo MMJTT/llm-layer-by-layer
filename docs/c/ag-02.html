@@ -66,8 +66,7 @@
 参数量: 4.59M（其中词嵌入 1.64M）
 对照：Qwen2.5-0.5B hidden=896 layers=24 heads=14 kv_heads=2 ffn=4864 vocab=151936，约 0.49B</pre></div></div><div class="md"><hr />
 <h2 id="ag-02-s3">2.2 造 SFT 数据</h2>
-<p>每条样本是一段<strong>单独的会话</strong>（写入或查询），由示范策略生成完整的多轮轨迹，再用上一章的 <code>build_sft_example</code> 按段编码、给出 loss mask。</p>
-<p>数据配比（<code>sample_train_session</code>）：一半写入、一半查询。写入会话里有 0～3 个事实、可能夹闲聊，25% 是更新句；查询会话的记忆库预置 0～3 个干扰条目。</p>
+<p>每条样本是一段<strong>单独的会话</strong>（写入或查询），由示范策略生成完整的多轮轨迹，再用上一章的 <code>build_sft_example</code> 按段编码、给出 loss mask。</p></div><figure class="vid" data-vid="sftdata"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>SFT 数据怎么喂进模型：模板、占位符、loss mask、padding 和 packing</b><span class="vid-meta">14:14 · 18.7 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：SFT 数据怎么喂进模型：模板、占位符、loss mask、padding 和 packing"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><p>数据配比（<code>sample_train_session</code>）：一半写入、一半查询。写入会话里有 0～3 个事实、可能夹闲聊，25% 是更新句；查询会话的记忆库预置 0～3 个干扰条目。</p>
 <p><strong>这里故意留了一个缺口：SFT 数据里「查不到、应该拒答」的查询只占 3%</strong>（<code>p_unknown=0.03</code>），而评测和第 3 章的 RL 用的是 20%。
 这模拟真实项目里很常见的情况：示范数据（人写的、或者大模型生成后筛过的）大多是「有答案、答对了」的成功案例，「查不到就老实说不知道」的样本很少。
 看看这么少的拒答示范够不够（结果在 2.4 节）。

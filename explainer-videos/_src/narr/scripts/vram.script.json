@@ -1,0 +1,1989 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "微调显存账怎么算｜用 8 张 H20，算清 7B 和 30B Omni 微调时每张卡装了什么",
+   "chunks": [
+    {
+     "zh": "微调显存账怎么算｜用 8 张 H20，",
+     "say": "微调显存账怎么算。用 8 张 H 20，",
+     "en": "How to budget GPU memory for fine-tuning: with 8 H20s,"
+    },
+    {
+     "zh": "算清 7B 和 30B Omni 微调时每张卡装了什么",
+     "say": "算清 7B 和 30B 的欧姆尼模型，微调时每张卡装了什么。",
+     "en": "work out what each card holds when fine-tuning a 7B and a 30B Omni"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "想在 8 张 H20 上微调 Omni，第一个问题不是学习率，而是每张卡装不装得下。",
+   "chunks": [
+    {
+     "zh": "想在 8 张 H20 上微调 Omni，",
+     "say": "想在 8 张 H 20 上微调欧姆尼，",
+     "en": "If you want to fine-tune Omni on 8 H20s,"
+    },
+    {
+     "zh": "第一个问题不是学习率，而是每张卡装不装得下。",
+     "say": "第一个问题不是学习率，而是每张卡装不装得下。",
+     "en": "the first question isn't the learning rate; it's whether each card can hold it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每张 H20 有 96 GB 显存，8 张一共 768 GB。",
+   "chunks": [
+    {
+     "zh": "每张 H20 有 96 GB 显存，8 张一共 768 GB。",
+     "say": "每张 H 20 有 96 G B 显存，8 张一共 768 G B。",
+     "en": "Each H20 has 96 GB of memory; 8 of them have 768 GB in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一集 1 GB 都按 10 亿字节算，数字好心算。",
+   "chunks": [
+    {
+     "zh": "这一集 1 GB 都按 10 亿字节算，数字好心算。",
+     "say": "这一集，1 G B 都按 10 亿字节算，数字好心算。",
+     "en": "In this video 1 GB means a billion bytes, which keeps the mental math easy."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "但训练时每张卡只能用自己那 96 GB，所以账要按单卡来算。",
+   "chunks": [
+    {
+     "zh": "但训练时每张卡只能用自己那 96 GB，",
+     "say": "但训练时，每张卡只能用自己那 96 G B，",
+     "en": "But during training each card can only use its own 96 GB,"
+    },
+    {
+     "zh": "所以账要按单卡来算。",
+     "say": "所以账要按单卡来算。",
+     "en": "so the budget has to be worked out per card."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "运行时自己也要占地方：CUDA 上下文、通信缓冲、碎片，经验上留一成。",
+   "chunks": [
+    {
+     "zh": "运行时自己也要占地方：",
+     "say": "运行时自己也要占地方：",
+     "en": "The runtime itself takes space too:"
+    },
+    {
+     "zh": "CUDA 上下文、通信缓冲、碎片，经验上留一成。",
+     "say": "酷达上下文、通信缓冲、显存碎片，经验上要留一成。",
+     "en": "CUDA context, communication buffers, fragmentation; as a rule of thumb, keep a tenth free."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以每张卡真正能放心分配的，大约 86 GB。",
+   "chunks": [
+    {
+     "zh": "所以每张卡真正能放心分配的，大约 86 GB。",
+     "say": "所以每张卡真正能放心分配的，大约 86 G B。",
+     "en": "So what each card can safely allocate is about 86 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "显存账本只有四行：权重、梯度、优化器状态、激活。",
+   "chunks": [
+    {
+     "zh": "显存账本只有四行：权重、梯度、优化器状态、激活。",
+     "say": "显存账本只有四行：权重、梯度、优化器状态、激活。",
+     "en": "The memory ledger has just four lines: weights, gradients, optimizer states, activations."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前三行只跟参数个数有关，合起来叫模型状态。",
+   "chunks": [
+    {
+     "zh": "前三行只跟参数个数有关，合起来叫模型状态。",
+     "say": "前三行只跟参数个数有关，合起来叫模型状态。",
+     "en": "The first three depend only on the parameter count; together they're called model states."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第四行跟数据走：batch 多大、序列多长、模型几层。",
+   "chunks": [
+    {
+     "zh": "第四行跟数据走：batch 多大、序列多长、模型几层。",
+     "say": "第四行跟数据走：batch 多大、序列多长、模型有几层。",
+     "en": "The fourth follows the data: batch size, sequence length, number of layers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前面 ZeRO 那集推过：混合精度加 AdamW，每个可训练参数占 16 字节。",
+   "chunks": [
+    {
+     "zh": "前面 ZeRO 那集推过：混合精度加 AdamW，",
+     "say": "前面 ZeRO 那一集推过：混合精度加 adam w，",
+     "en": "The ZeRO video derived it: with mixed precision plus AdamW,"
+    },
+    {
+     "zh": "每个可训练参数占 16 字节。",
+     "say": "每个可训练参数占 16 字节。",
+     "en": "every trainable parameter takes 16 bytes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这集不再推它，而是拿两个真实的 Omni 配置，把每一行都填上数。",
+   "chunks": [
+    {
+     "zh": "这集不再推它，而是拿两个真实的 Omni 配置，",
+     "say": "这集不再推它，而是拿两个真实的欧姆尼配置，",
+     "en": "We won't derive it again; instead we take two real Omni configs"
+    },
+    {
+     "zh": "把每一行都填上数。",
+     "say": "把每一行都填上数。",
+     "en": "and fill in every line with numbers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最后要算的就是这一行：模型状态按卡切分，再加上激活和一点缓冲。",
+   "chunks": [
+    {
+     "zh": "最后要算的就是这一行：模型状态按卡切分，",
+     "say": "最后要算的就是这一行：模型状态按卡切分，",
+     "en": "What we're after is this one line: model states split across cards,"
+    },
+    {
+     "zh": "再加上激活和一点缓冲。",
+     "say": "再加上激活和一点缓冲。",
+     "en": "plus activations and a bit of buffer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两个例子：一个 7B 的稠密 Omni，一个 30B 的 MoE Omni。",
+   "chunks": [
+    {
+     "zh": "两个例子：一个 7B 的稠密 Omni，",
+     "say": "两个例子：一个是 7B 的稠密欧姆尼，",
+     "en": "Two examples: a 7B dense Omni"
+    },
+    {
+     "zh": "一个 30B 的 MoE Omni。",
+     "say": "一个是 30B 的 MoE 欧姆尼。",
+     "en": "and a 30B MoE Omni."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Omni 拆开是几块：听声音的音频编码器、看画面的视觉编码器、",
+   "chunks": [
+    {
+     "zh": "Omni 拆开是几块：",
+     "say": "欧姆尼拆开是几块：",
+     "en": "Take Omni apart and you get several blocks:"
+    },
+    {
+     "zh": "听声音的音频编码器、看画面的视觉编码器、",
+     "say": "听声音的音频编码器，看画面的视觉编码器，",
+     "en": "an audio encoder that listens, a vision encoder that looks,"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "负责思考和写字的 Thinker，还有负责说话的 Talker。",
+   "chunks": [
+    {
+     "zh": "负责思考和写字的 Thinker，",
+     "say": "负责思考和写字的 Thinker，",
+     "en": "the Thinker, which reasons and writes text,"
+    },
+    {
+     "zh": "还有负责说话的 Talker。",
+     "say": "还有负责说话的 Talker。",
+     "en": "and the Talker, which speaks."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen2.5-Omni-7B 名字叫 7B，模型卡上写的却是 11B：多出来的是编码器和说话那一半。",
+   "chunks": [
+    {
+     "zh": "Qwen2.5-Omni-7B 名字叫 7B，",
+     "say": "千问 2点5 欧姆尼 7B，名字叫 7B，",
+     "en": "Qwen2.5-Omni-7B is called 7B,"
+    },
+    {
+     "zh": "模型卡上写的却是 11B：",
+     "say": "模型卡上写的却是 11B：",
+     "en": "but its model card says 11B:"
+    },
+    {
+     "zh": "多出来的是编码器和说话那一半。",
+     "say": "多出来的，是编码器和说话的那一半。",
+     "en": "the extra is the encoders and the speaking half."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "微调只想让它答得更好时，只加载 Thinker 这一侧，Talker 根本不用进显存。",
+   "chunks": [
+    {
+     "zh": "微调只想让它答得更好时，只加载 Thinker 这一侧，",
+     "say": "微调只想让它答得更好时，只加载 Thinker 这一侧，",
+     "en": "If fine-tuning is only meant to improve its answers, load just the Thinker side;"
+    },
+    {
+     "zh": "Talker 根本不用进显存。",
+     "say": "Talker 根本不用进显存。",
+     "en": "the Talker never needs to enter GPU memory."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先算 Thinker 里的语言模型：隐藏维 3584，28 层，FFN 18944，词表 152064。",
+   "chunks": [
+    {
+     "zh": "先算 Thinker 里的语言模型：隐藏维 3584，28 层，",
+     "say": "先算 Thinker 里的语言模型：隐藏维三千五百八十四，28 层，",
+     "en": "First the Thinker's language model: hidden size 3584, 28 layers,"
+    },
+    {
+     "zh": "FFN 18944，词表 152064。",
+     "say": "FFN 一万八千九百四十四，词表十五万二千零六十四。",
+     "en": "FFN 18944, vocabulary 152064."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一层里，注意力约 2936 万个参数，MLP 是三个大矩阵，约 2.04 亿。",
+   "chunks": [
+    {
+     "zh": "一层里，注意力约 2936 万个参数，",
+     "say": "一层里，注意力约有两千九百三十六万个参数，",
+     "en": "In one layer, attention has about 29.36M parameters;"
+    },
+    {
+     "zh": "MLP 是三个大矩阵，约 2.04 亿。",
+     "say": "MLP 是三个大矩阵，约 2点04 亿。",
+     "en": "the MLP is three big matrices, about 204M."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一层 2.33 亿，乘 28 层是 65.3 亿。",
+   "chunks": [
+    {
+     "zh": "一层 2.33 亿，乘 28 层是 65.3 亿。",
+     "say": "一层 2点33 亿，乘 28 层，是 65点3 亿。",
+     "en": "One layer is 233M; times 28 layers that's 6.53B."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "输入 embedding 和输出头不共享，各 5.45 亿，加起来 10.9 亿。",
+   "chunks": [
+    {
+     "zh": "输入 embedding 和输出头不共享，各 5.45 亿，",
+     "say": "输入 embedding 和输出头不共享，各 5点45 亿，",
+     "en": "The input embedding and output head aren't tied: 545M each,"
+    },
+    {
+     "zh": "加起来 10.9 亿。",
+     "say": "加起来 10点9 亿。",
+     "en": "1.09B together."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "语言模型一共 76.2 亿。注意 MLP 占了大头，这一点后面算激活还会再见到。",
+   "chunks": [
+    {
+     "zh": "语言模型一共 76.2 亿。注意 MLP 占了大头，",
+     "say": "语言模型一共 76点2 亿。注意，MLP 占了大头，",
+     "en": "The language model totals 7.62B. Note that the MLP is the bulk of it;"
+    },
+    {
+     "zh": "这一点后面算激活还会再见到。",
+     "say": "这一点后面算激活时还会再见到。",
+     "en": "we'll see that again when we count activations."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再加上音频编码器 6.4 亿、视觉编码器 6.8 亿，Thinker 一共 89.3 亿。",
+   "chunks": [
+    {
+     "zh": "再加上音频编码器 6.4 亿、视觉编码器 6.8 亿，",
+     "say": "再加上音频编码器 6点4 亿、视觉编码器 6点8 亿，",
+     "en": "Add the audio encoder at 640M and the vision encoder at 680M,"
+    },
+    {
+     "zh": "Thinker 一共 89.3 亿。",
+     "say": "Thinker 一共 89点3 亿。",
+     "en": "and the Thinker totals 8.93B."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "微调 Omni 时，两个编码器通常冻结，只训语言模型。这会让账便宜很多。",
+   "chunks": [
+    {
+     "zh": "微调 Omni 时，两个编码器通常冻结，只训语言模型。",
+     "say": "微调欧姆尼时，两个编码器通常冻结，只训练语言模型。",
+     "en": "When fine-tuning Omni, the two encoders are usually frozen and only the LM is trained."
+    },
+    {
+     "zh": "这会让账便宜很多。",
+     "say": "这会让账便宜很多。",
+     "en": "That makes the bill much cheaper."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再看 Qwen3-Omni-30B-A3B：它的 Thinker 是 MoE，48 层，每层 128 个专家。",
+   "chunks": [
+    {
+     "zh": "再看 Qwen3-Omni-30B-A3B：它的 Thinker 是 MoE，",
+     "say": "再看千问 3 欧姆尼 30B A 3B：它的 Thinker 是 MoE，",
+     "en": "Now Qwen3-Omni-30B-A3B: its Thinker is an MoE,"
+    },
+    {
+     "zh": "48 层，每层 128 个专家。",
+     "say": "48 层，每层 128 个专家。",
+     "en": "48 layers, 128 experts per layer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个 token 由路由器挑 8 个专家来算，其余 120 个这次不参与。",
+   "chunks": [
+    {
+     "zh": "每个 token 由路由器挑 8 个专家来算，",
+     "say": "每个 token，由路由器挑 8 个专家来算，",
+     "en": "For each token, the router picks 8 experts to compute it;"
+    },
+    {
+     "zh": "其余 120 个这次不参与。",
+     "say": "其余 120 个这次不参与。",
+     "en": "the other 120 sit this one out."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一个专家是三个 2048 乘 768 的矩阵，472 万参数；一层 128 个，就是 6.04 亿。",
+   "chunks": [
+    {
+     "zh": "一个专家是三个 2048 乘 768 的矩阵，472 万参数；",
+     "say": "一个专家是三个两千零四十八乘 768 的矩阵，472 万参数；",
+     "en": "One expert is three 2048×768 matrices, 4.72M parameters;"
+    },
+    {
+     "zh": "一层 128 个，就是 6.04 亿。",
+     "say": "一层 128 个，就是 6点04 亿。",
+     "en": "128 of them per layer is 604M."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "全部加起来，语言模型总共 305.3 亿参数，每个 token 真正用到的只有 33.5 亿。",
+   "chunks": [
+    {
+     "zh": "全部加起来，语言模型总共 305.3 亿参数，",
+     "say": "全部加起来，语言模型总共 305点3 亿参数，",
+     "en": "All told, the language model has 30.53B parameters,"
+    },
+    {
+     "zh": "每个 token 真正用到的只有 33.5 亿。",
+     "say": "每个 token 真正用到的，只有 33点5 亿。",
+     "en": "but each token actually uses only 3.35B."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这里有个关键问题：算显存，该按 305 亿，还是按 33.5 亿？",
+   "chunks": [
+    {
+     "zh": "这里有个关键问题：算显存，该按 305 亿，",
+     "say": "这里有个关键问题：算显存，该按 305 亿，",
+     "en": "So the key question: for memory, do we count 30.5B"
+    },
+    {
+     "zh": "还是按 33.5 亿？",
+     "say": "还是按 33点5 亿？",
+     "en": "or 3.35B?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "答案是两个都用：所有专家的权重都得在显存里，所以模型状态按总参数算。",
+   "chunks": [
+    {
+     "zh": "答案是两个都用：所有专家的权重都得在显存里，",
+     "say": "答案是两个都用：所有专家的权重都得在显存里，",
+     "en": "Both. Every expert's weights must sit in memory,"
+    },
+    {
+     "zh": "所以模型状态按总参数算。",
+     "say": "所以模型状态，按总参数算。",
+     "en": "so model states follow the total parameter count."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一条一分钟的视频样本有一万多个 token，每个走 8 个专家，平均每个专家能分到 800 多个。",
+   "chunks": [
+    {
+     "zh": "一条一分钟的视频样本有一万多个 token，",
+     "say": "一条一分钟的视频样本，有一万多个 token，",
+     "en": "A one-minute video sample has over ten thousand tokens;"
+    },
+    {
+     "zh": "每个走 8 个专家，平均每个专家能分到 800 多个。",
+     "say": "每个走 8 个专家，平均每个专家能分到 800 多个。",
+     "en": "each goes to 8 experts, so every expert gets 800+ on average."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以一步下来，128 个专家几乎全都有梯度，全都要优化器状态。",
+   "chunks": [
+    {
+     "zh": "所以一步下来，128 个专家几乎全都有梯度，",
+     "say": "所以一步下来，128 个专家几乎全都有梯度，",
+     "en": "So after one step nearly all 128 experts have gradients"
+    },
+    {
+     "zh": "全都要优化器状态。",
+     "say": "全都要优化器状态。",
+     "en": "and all of them need optimizer states."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "而激活只留每个 token 真正走过的那 8 个专家的中间结果，所以按激活参数算。",
+   "chunks": [
+    {
+     "zh": "而激活只留每个 token 真正",
+     "say": "而激活，只留每个 token 真正",
+     "en": "Activations, though, only keep the intermediate results"
+    },
+    {
+     "zh": "走过的那 8 个专家的中间结果，",
+     "say": "走过的那 8 个专家的中间结果，",
+     "en": "of the 8 experts each token actually went through,"
+    },
+    {
+     "zh": "所以按激活参数算。",
+     "say": "所以按激活参数算。",
+     "en": "so they follow the active parameter count."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：A3B 就按 3B 算显存。这么算，模型状态只有 53.7 GB，真实是 488.5 GB，差了九倍。",
+   "chunks": [
+    {
+     "zh": "常见误解：A3B 就按 3B 算显存。这么算，",
+     "say": "常见误解：A 3B 就按 3B 算显存。这么算的话，",
+     "en": "Common mistake: treat A3B as a 3B model for memory. That way"
+    },
+    {
+     "zh": "模型状态只有 53.7 GB，真实是 488.5 GB，",
+     "say": "模型状态只有 53点7 G B，真实是 488点5 G B，",
+     "en": "model states come out at 53.7 GB; the real figure is 488.5 GB,"
+    },
+    {
+     "zh": "差了九倍。",
+     "say": "差了九倍。",
+     "en": "nine times more."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：MoE 省的是算力，不省模型状态的显存。",
+   "chunks": [
+    {
+     "zh": "面试：MoE 省的是算力，不省模型状态的显存。",
+     "say": "面试要点：MoE 省的是算力，不省模型状态的显存。",
+     "en": "Interview line: MoE saves compute, not model-state memory."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先算 7B 全参微调：可训练的是语言模型 76.2 亿，每个 16 字节，就是 121.85 GB。",
+   "chunks": [
+    {
+     "zh": "先算 7B 全参微调：可训练的是语言模型 76.2 亿，",
+     "say": "先算 7B 全参微调：可训练的是语言模型 76点2 亿，",
+     "en": "Start with full fine-tuning of the 7B: the trainable part is the 7.62B LM,"
+    },
+    {
+     "zh": "每个 16 字节，就是 121.85 GB。",
+     "say": "每个 16 字节，就是 121点85 G B。",
+     "en": "16 bytes each, 121.85 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "冻结的两个编码器没有梯度、没有优化器状态，只要 bf16 权重 2 字节：2.63 GB。",
+   "chunks": [
+    {
+     "zh": "冻结的两个编码器没有梯度、没有优化器状态，",
+     "say": "冻结的两个编码器，没有梯度，也没有优化器状态，",
+     "en": "The two frozen encoders have no gradients and no optimizer states;"
+    },
+    {
+     "zh": "只要 bf16 权重 2 字节：2.63 GB。",
+     "say": "只要 B F 16 权重 2 字节：2点63 G B。",
+     "en": "they need only 2-byte bf16 weights: 2.63 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "合计约 124.5 GB。冻结一个参数的开销，只有训练它的八分之一。",
+   "chunks": [
+    {
+     "zh": "合计约 124.5 GB。冻结一个参数的开销，",
+     "say": "合计约 124点5 G B。冻结一个参数的开销，",
+     "en": "About 124.5 GB in total. A frozen parameter costs"
+    },
+    {
+     "zh": "只有训练它的八分之一。",
+     "say": "只有训练它的八分之一。",
+     "en": "one eighth of a trained one."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一张 H20 放进去试试：权重、梯度、优化器状态一层层摞上去，直接冲出卡顶。",
+   "chunks": [
+    {
+     "zh": "一张 H20 放进去试试：",
+     "say": "放进一张 H 20 试试：",
+     "en": "Try putting it on one H20:"
+    },
+    {
+     "zh": "权重、梯度、优化器状态一层层摞上去，直接冲出卡顶。",
+     "say": "权重、梯度、优化器状态一层层摞上去，直接冲出卡顶。",
+     "en": "weights, gradients, optimizer states stack up and burst out of the top."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "8 张卡开 ZeRO-2：每卡留一整份 bf16 权重 17.9 GB，梯度和优化器状态切成 8 份，13.3 GB。",
+   "chunks": [
+    {
+     "zh": "8 张卡开 ZeRO-2：",
+     "say": "8 张卡开 ZeRO 2：",
+     "en": "With ZeRO-2 on 8 cards,"
+    },
+    {
+     "zh": "每卡留一整份 bf16 权重 17.9 GB，",
+     "say": "每卡留一整份 B F 16 权重，17点9 G B，",
+     "en": "each card keeps a full copy of the bf16 weights, 17.9 GB;"
+    },
+    {
+     "zh": "梯度和优化器状态切成 8 份，13.3 GB。",
+     "say": "梯度和优化器状态切成 8 份，13点3 G B。",
+     "en": "gradients and optimizer states are cut into 8 shards, 13.3 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每卡 31.2 GB，离 86 还很远。",
+   "chunks": [
+    {
+     "zh": "每卡 31.2 GB，离 86 还很远。",
+     "say": "每卡 31点2 G B，离 86 还很远。",
+     "en": "31.2 GB per card, far below 86."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ZeRO-3 连权重也切，每卡只剩 124.5 除以 8，15.6 GB。",
+   "chunks": [
+    {
+     "zh": "ZeRO-3 连权重也切，每卡只剩 124.5 除以 8，",
+     "say": "ZeRO 3 连权重也切，每卡只剩 124点5 除以 8，",
+     "en": "ZeRO-3 shards the weights too, leaving 124.5 divided by 8,"
+    },
+    {
+     "zh": "15.6 GB。",
+     "say": "15点6 G B。",
+     "en": "15.6 GB per card."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "7B 的模型状态，在这台机器上怎么都装得下。真正的压力在后面的激活。",
+   "chunks": [
+    {
+     "zh": "7B 的模型状态，在这台机器上怎么都装得下。",
+     "say": "7B 的模型状态，在这台机器上怎么都装得下。",
+     "en": "The 7B's model states fit on this machine either way."
+    },
+    {
+     "zh": "真正的压力在后面的激活。",
+     "say": "真正的压力，在后面的激活。",
+     "en": "The real pressure comes later, from activations."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "换成 30B：16 乘 305.3 亿是 488.5 GB，冻结的编码器再加 2.4 GB，合计 490.9 GB。",
+   "chunks": [
+    {
+     "zh": "换成 30B：16 乘 305.3 亿是 488.5 GB，",
+     "say": "换成 30B：16 乘 305点3 亿，是 488点5 G B，",
+     "en": "Switch to the 30B: 16 × 30.53B is 488.5 GB;"
+    },
+    {
+     "zh": "冻结的编码器再加 2.4 GB，合计 490.9 GB。",
+     "say": "冻结的编码器再加 2点4 G B，合计 490点9 G B。",
+     "en": "the frozen encoders add 2.4 GB, 490.9 GB in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ZeRO-2 每卡要放一整份 bf16 权重，光这一项就 63.4 GB，再加切开的 53.4，116.9 GB，超了。",
+   "chunks": [
+    {
+     "zh": "ZeRO-2 每卡要放一整份 bf16 权重，",
+     "say": "ZeRO 2 每卡要放一整份 B F 16 权重，",
+     "en": "ZeRO-2 keeps a full bf16 copy of the weights on every card;"
+    },
+    {
+     "zh": "光这一项就 63.4 GB，再加切开的 53.4，116.9 GB，",
+     "say": "光这一项就 63点4 G B，再加切开的 53点4，就是 116点9 G B，",
+     "en": "that alone is 63.4 GB; add the 53.4 sharded part and it's 116.9 GB,"
+    },
+    {
+     "zh": "超了。",
+     "say": "超了。",
+     "en": "over the limit."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "30B 全参只能 ZeRO-3：490.9 除以 8，每卡 61.4 GB。",
+   "chunks": [
+    {
+     "zh": "30B 全参只能 ZeRO-3：490.9 除以 8，",
+     "say": "30B 全参只能用 ZeRO 3：490点9 除以 8，",
+     "en": "Full fine-tuning the 30B needs ZeRO-3: 490.9 divided by 8,"
+    },
+    {
+     "zh": "每卡 61.4 GB。",
+     "say": "每卡 61点4 G B。",
+     "en": "61.4 GB per card."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "ZeRO-3 算每一层前要把这层拼完整：MoE 一层 6.2 亿参数，bf16 是 1.25 GB。",
+   "chunks": [
+    {
+     "zh": "ZeRO-3 算每一层前要把这层拼完整：",
+     "say": "ZeRO 3 在算每一层之前，要把这层拼完整：",
+     "en": "Before computing each layer, ZeRO-3 must gather it in full:"
+    },
+    {
+     "zh": "MoE 一层 6.2 亿参数，bf16 是 1.25 GB。",
+     "say": "MoE 一层 6点2 亿参数，B F 16 是 1点25 G B。",
+     "en": "one MoE layer has 620M parameters, 1.25 GB in bf16."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再预取下一层，同时就有两层，约 2.5 GB。这样还剩 20 多 GB 给激活。",
+   "chunks": [
+    {
+     "zh": "再预取下一层，同时就有两层，约 2.5 GB。",
+     "say": "再预取下一层，同时就有两层，约 2点5 G B。",
+     "en": "Prefetch the next layer and two are resident at once, about 2.5 GB."
+    },
+    {
+     "zh": "这样还剩 20 多 GB 给激活。",
+     "say": "这样，还剩 20 多 G B 给激活。",
+     "en": "That leaves 20-odd GB for activations."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：先算 16 乘可训练参数，加 2 乘冻结参数，再看 ZeRO 哪一级装得下。",
+   "chunks": [
+    {
+     "zh": "面试：先算 16 乘可训练参数，加 2 乘冻结参数，",
+     "say": "面试要点：先算 16 乘可训练参数，加 2 乘冻结参数，",
+     "en": "Interview line: compute 16 × trainable plus 2 × frozen parameters,"
+    },
+    {
+     "zh": "再看 ZeRO 哪一级装得下。",
+     "say": "再看 ZeRO 哪一级装得下。",
+     "en": "then see which ZeRO stage fits."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这里 P 是装进显存的全部参数，Pₜ 是可训练的那部分，N 是卡数。",
+   "chunks": [
+    {
+     "zh": "这里 P 是装进显存的全部参数，",
+     "say": "这里 P 是装进显存的全部参数，",
+     "en": "Here P is every parameter loaded into memory,"
+    },
+    {
+     "zh": "Pₜ 是可训练的那部分，N 是卡数。",
+     "say": "P t 是可训练的那部分，N 是卡数。",
+     "en": "Pₜ is the trainable part, and N is the number of cards."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "LoRA 的原理下一集细讲，这里只算账：底座冻结，只训挂在旁边的低秩小矩阵。",
+   "chunks": [
+    {
+     "zh": "LoRA 的原理下一集细讲，这里只算账：底座冻结，",
+     "say": "LoRA 的原理下一集细讲，这里只算账：底座冻结，",
+     "en": "LoRA's theory gets its own video; here we only do the accounting: the base is frozen"
+    },
+    {
+     "zh": "只训挂在旁边的低秩小矩阵。",
+     "say": "只训练挂在旁边的低秩小矩阵。",
+     "en": "and only small low-rank matrices hung beside it are trained."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一个 in 乘 out 的矩阵，挂一对秩为 r 的 A 和 B，新增 r 乘 in 加 out 个参数。",
+   "chunks": [
+    {
+     "zh": "一个 in 乘 out 的矩阵，挂一对秩为 r 的 A 和 B，",
+     "say": "一个 in 乘 out 的矩阵，挂一对秩为 r 的 A 和 B，",
+     "en": "An in×out matrix gets a pair A and B of rank r,"
+    },
+    {
+     "zh": "新增 r 乘 in 加 out 个参数。",
+     "say": "新增 r 乘以，in 加 out，个参数。",
+     "en": "adding r × (in + out) parameters."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "7B，rank 取 16，七个线性层都挂：每层约 144 万，28 层共 4037 万，只占语言模型的 0.5%。",
+   "chunks": [
+    {
+     "zh": "7B，rank 取 16，七个线性层都挂：每层约 144 万，",
+     "say": "7B，rank 取 16，七个线性层都挂：每层约 144 万，",
+     "en": "For the 7B with rank 16 on all seven linear layers: about 1.44M per layer,"
+    },
+    {
+     "zh": "28 层共 4037 万，只占语言模型的 0.5%。",
+     "say": "28 层共四千零三十七万，只占语言模型的百分之零点五。",
+     "en": "40.37M over 28 layers, just 0.5% of the LM."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这 4037 万参数照样每个 16 字节，0.65 GB；冻结底座 89.3 亿乘 2，17.9 GB。",
+   "chunks": [
+    {
+     "zh": "这 4037 万参数照样每个 16 字节，0.65 GB；",
+     "say": "这四千零三十七万参数，照样每个 16 字节，0点65 G B；",
+     "en": "Those 40.37M parameters still take 16 bytes each, 0.65 GB;"
+    },
+    {
+     "zh": "冻结底座 89.3 亿乘 2，17.9 GB。",
+     "say": "冻结的底座 89点3 亿乘 2，17点9 G B。",
+     "en": "the frozen base, 8.93B × 2, is 17.9 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "合计 18.5 GB，一张 H20 就装下了；8 张卡各跑一份数据也行。",
+   "chunks": [
+    {
+     "zh": "合计 18.5 GB，一张 H20 就装下了；",
+     "say": "合计 18点5 G B，一张 H 20 就装下了；",
+     "en": "18.5 GB in total: a single H20 holds it;"
+    },
+    {
+     "zh": "8 张卡各跑一份数据也行。",
+     "say": "8 张卡各跑一份数据也行。",
+     "en": "or run 8 cards, each on its own data."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "30B 的 MoE 上，LoRA 只挂注意力：每层 27.9 万，48 层 1337 万，0.21 GB。",
+   "chunks": [
+    {
+     "zh": "30B 的 MoE 上，LoRA 只挂注意力：每层 27.9 万，",
+     "say": "在 30B 的 MoE 上，LoRA 只挂注意力：每层 27点9 万，",
+     "en": "On the 30B MoE, LoRA on attention only: 279K per layer,"
+    },
+    {
+     "zh": "48 层 1337 万，0.21 GB。",
+     "say": "48 层一千三百三十七万，0点21 G B。",
+     "en": "13.37M over 48 layers, 0.21 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "要是挂到全部 128 个专家，每个专家三对 A、B：每层 1730 万，48 层 8.30 亿，13.3 GB。",
+   "chunks": [
+    {
+     "zh": "要是挂到全部 128 个专家，每个专家三对 A、B：",
+     "say": "要是挂到全部 128 个专家，每个专家三对 A 和 B：",
+     "en": "Hang it on all 128 experts, three A-B pairs each:"
+    },
+    {
+     "zh": "每层 1730 万，48 层 8.30 亿，13.3 GB。",
+     "say": "每层一千七百三十万，48 层 8点30 亿，13点3 G B。",
+     "en": "17.3M per layer, 830M over 48 layers, 13.3 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "差了 60 多倍。专家越多，挂在专家上的 LoRA 就越不像小矩阵。",
+   "chunks": [
+    {
+     "zh": "差了 60 多倍。专家越多，",
+     "say": "差了 60 多倍。专家越多，",
+     "en": "That's over 60 times more. The more experts,"
+    },
+    {
+     "zh": "挂在专家上的 LoRA 就越不像小矩阵。",
+     "say": "挂在专家上的 LoRA 就越不像小矩阵。",
+     "en": "the less LoRA on experts looks like a small add-on."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "底座 317.2 亿冻结在 bf16 里是 63.4 GB，单卡装得下；用 ZeRO-3 切开，每卡只要 7.9 GB。",
+   "chunks": [
+    {
+     "zh": "底座 317.2 亿冻结在 bf16 里是 63.4 GB，",
+     "say": "底座 317点2 亿，冻结在 B F 16 里是 63点4 G B，",
+     "en": "The 31.72B base, frozen in bf16, is 63.4 GB:"
+    },
+    {
+     "zh": "单卡装得下；用 ZeRO-3 切开，每卡只要 7.9 GB。",
+     "say": "单卡装得下；用 ZeRO 3 切开，每卡只要 7点9 G B。",
+     "en": "it fits on one card; sharded with ZeRO-3 it's only 7.9 GB per card."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：LoRA 显存很小。它省的是模型状态，激活基本照付。",
+   "chunks": [
+    {
+     "zh": "常见误解：LoRA 显存很小。它省的是模型状态，",
+     "say": "常见误解：LoRA 显存很小。它省的是模型状态，",
+     "en": "Common mistake: LoRA uses little memory. What it saves is model states;"
+    },
+    {
+     "zh": "激活基本照付。",
+     "say": "激活基本照付。",
+     "en": "activations cost about the same."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前向时，凡是反向要用到的中间结果都得留着，这些就是激活。",
+   "chunks": [
+    {
+     "zh": "前向时，凡是反向要用到的中间结果都得留着，",
+     "say": "前向时，凡是反向要用到的中间结果，都得留着，",
+     "en": "During the forward pass, every intermediate the backward pass needs must be kept;"
+    },
+    {
+     "zh": "这些就是激活。",
+     "say": "这些就是激活。",
+     "en": "those are the activations."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "混合精度那集用过一个粗估公式；Qwen 用的是 SwiGLU 和分组注意力，这次我们直接数。",
+   "chunks": [
+    {
+     "zh": "混合精度那集用过一个粗估公式；",
+     "say": "混合精度那一集用过一个粗估公式；",
+     "en": "The mixed-precision video used a rough formula;"
+    },
+    {
+     "zh": "Qwen 用的是 SwiGLU 和分组注意力，",
+     "say": "千问用的是 swish g l u 和分组注意力，",
+     "en": "Qwen uses SwiGLU and grouped-query attention,"
+    },
+    {
+     "zh": "这次我们直接数。",
+     "say": "这次我们直接数。",
+     "en": "so this time we count directly."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先看注意力块：RMSNorm 的输入和输出各 h 个，",
+   "chunks": [
+    {
+     "zh": "先看注意力块：RMSNorm 的输入和输出各 h 个，",
+     "say": "先看注意力块：RMSNorm 的输入和输出，各 h 个，",
+     "en": "Attention block first: RMSNorm's input and output, h numbers each;"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "FlashAttention 反向要用的 Q、K、V 和输出：Q 和输出各 h，K、V 因为分组只有 512。",
+   "chunks": [
+    {
+     "zh": "FlashAttention 反向要用的 Q、K、V 和输出：",
+     "say": "FlashAttention 反向要用的 Q、K、V 和输出：",
+     "en": "the Q, K, V and output that FlashAttention's backward needs:"
+    },
+    {
+     "zh": "Q 和输出各 h，K、V 因为分组只有 512。",
+     "say": "Q 和输出各 h 个，K 和 V 因为分组，只有 512。",
+     "en": "Q and the output are h each; K and V, thanks to grouping, are just 512."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "注意力块每个 token 留 4h 加 1024，一共 15,360 个数。",
+   "chunks": [
+    {
+     "zh": "注意力块每个 token 留 4h 加 1024，",
+     "say": "注意力块每个 token 留 4h 加 1024，",
+     "en": "The attention block keeps 4h + 1024 per token,"
+    },
+    {
+     "zh": "一共 15,360 个数。",
+     "say": "一共一万五千三百六十个数。",
+     "en": "15,360 numbers in all."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MLP 块：又一个 RMSNorm，输入输出 2h；然后 gate、SiLU、up、相乘，四个都是 I 维。",
+   "chunks": [
+    {
+     "zh": "MLP 块：又一个 RMSNorm，输入输出 2h；",
+     "say": "MLP 块：又一个 RMSNorm，输入输出共 2h；",
+     "en": "MLP block: another RMSNorm, input and output, 2h;"
+    },
+    {
+     "zh": "然后 gate、SiLU、up、相乘，四个都是 I 维。",
+     "say": "然后是 gate、SiLU、up、相乘，四个都是 I 维。",
+     "en": "then gate, SiLU, up and the product, four tensors of size I."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "I 是 18944，所以 MLP 块留 2h 加 4I，82,944 个数，占一层的 84%。",
+   "chunks": [
+    {
+     "zh": "I 是 18944，所以 MLP 块留 2h 加 4I，",
+     "say": "I 是一万八千九百四十四，所以 MLP 块留 2h 加 4I，",
+     "en": "I is 18944, so the MLP block keeps 2h + 4I,"
+    },
+    {
+     "zh": "82,944 个数，占一层的 84%。",
+     "say": "八万二千九百四十四个数，占一层的百分之八十四。",
+     "en": "82,944 numbers, 84% of the layer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一层合计 98,304 个数，bf16 每个 2 字节，每 token 每层约 0.2 MB。",
+   "chunks": [
+    {
+     "zh": "一层合计 98,304 个数，bf16 每个 2 字节，",
+     "say": "一层合计九万八千三百零四个数，B F 16 每个 2 字节，",
+     "en": "One layer keeps 98,304 numbers; at 2 bytes each in bf16,"
+    },
+    {
+     "zh": "每 token 每层约 0.2 MB。",
+     "say": "每个 token 每层约 0点2 M B。",
+     "en": "that's about 0.2 MB per token per layer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "乘 28 层，一个 token 要留 5.5 MB。",
+   "chunks": [
+    {
+     "zh": "乘 28 层，一个 token 要留 5.5 MB。",
+     "say": "乘 28 层，一个 token 要留 5点5 M B。",
+     "en": "Times 28 layers: each token leaves 5.5 MB behind."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这是用融合算子时的理想下限；HF 默认的 RMSNorm 会多存几份 fp32，真实跑起来更大。",
+   "chunks": [
+    {
+     "zh": "这是用融合算子时的理想下限；",
+     "say": "这是用融合算子时的理想下限；",
+     "en": "This is the ideal lower bound with fused kernels;"
+    },
+    {
+     "zh": "HF 默认的 RMSNorm 会多存几份 fp32，",
+     "say": "Hugging Face 默认的 RMSNorm 会多存几份 F P 32，",
+     "en": "Hugging Face's default RMSNorm stores extra fp32 copies,"
+    },
+    {
+     "zh": "真实跑起来更大。",
+     "say": "真实跑起来会更大。",
+     "en": "so real runs use more."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "于是激活的公式很简单：batch 乘序列长度乘层数，再乘每层每 token 的字节数。",
+   "chunks": [
+    {
+     "zh": "于是激活的公式很简单：batch 乘序列长度乘层数，",
+     "say": "于是激活的公式很简单：batch 乘序列长度乘层数，",
+     "en": "So the activation formula is simple: batch × sequence length × layers,"
+    },
+    {
+     "zh": "再乘每层每 token 的字节数。",
+     "say": "再乘每层每个 token 的字节数。",
+     "en": "times bytes per token per layer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "三个因子都是线性的：任何一个翻倍，激活就翻倍。",
+   "chunks": [
+    {
+     "zh": "三个因子都是线性的：任何一个翻倍，激活就翻倍。",
+     "say": "三个因子都是线性的：任何一个翻倍，激活就翻倍。",
+     "en": "All three factors are linear: double any one and activations double."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "30B 的 MoE：注意力的 Q 是 4096 维，还多了 Q、K 归一化要存的输入，一层 17,920 个。",
+   "chunks": [
+    {
+     "zh": "30B 的 MoE：注意力的 Q 是 4096 维，",
+     "say": "30B 的 MoE：注意力的 Q 是四千零九十六维，",
+     "en": "For the 30B MoE: the attention Q is 4096-wide,"
+    },
+    {
+     "zh": "还多了 Q、K 归一化要存的输入，一层 17,920 个。",
+     "say": "还多了 Q 和 K 归一化要存的输入，一层一万七千九百二十个。",
+     "en": "plus the inputs saved for Q/K norm: 17,920 per layer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MoE 部分：每个被选中的专家，各留一份输入拷贝、一份输出，和 4 个 768 维的中间量；8 个专家共 61,440 个。",
+   "chunks": [
+    {
+     "zh": "MoE 部分：每个被选中的专家，",
+     "say": "MoE 部分：每个被选中的专家，",
+     "en": "MoE part: each selected expert"
+    },
+    {
+     "zh": "各留一份输入拷贝、一份输出，",
+     "say": "各留一份输入拷贝，一份输出，",
+     "en": "keeps a copy of its input and its output,"
+    },
+    {
+     "zh": "和 4 个 768 维的中间量；8 个专家共 61,440 个。",
+     "say": "和 4 个 768 维的中间量；8 个专家，共六万一千四百四十个。",
+     "en": "plus four 768-wide intermediates; 8 experts make 61,440."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一层合计 158,720 字节，48 层，每个 token 7.6 MB。",
+   "chunks": [
+    {
+     "zh": "一层合计 158,720 字节，48 层，",
+     "say": "一层合计十五万八千七百二十字节，48 层，",
+     "en": "158,720 bytes per layer; over 48 layers"
+    },
+    {
+     "zh": "每个 token 7.6 MB。",
+     "say": "每个 token 7点6 M B。",
+     "en": "that's 7.6 MB per token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "参数是 7B 的 4 倍，每 token 激活只多四成：没被选中的 120 个专家不留任何东西。",
+   "chunks": [
+    {
+     "zh": "参数是 7B 的 4 倍，每 token 激活只多四成：",
+     "say": "参数是 7B 的 4 倍，每个 token 的激活只多四成：",
+     "en": "Four times the parameters of the 7B, yet only 40% more activation per token:"
+    },
+    {
+     "zh": "没被选中的 120 个专家不留任何东西。",
+     "say": "没被选中的 120 个专家，不留任何东西。",
+     "en": "the 120 unselected experts leave nothing behind."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：MoE 的激活跟着激活参数走，模型状态跟着总参数走。",
+   "chunks": [
+    {
+     "zh": "面试：MoE 的激活跟着激活参数走，",
+     "say": "面试要点：MoE 的激活，跟着激活参数走，",
+     "en": "Interview line: MoE activations follow active parameters,"
+    },
+    {
+     "zh": "模型状态跟着总参数走。",
+     "say": "模型状态，跟着总参数走。",
+     "en": "model states follow total parameters."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一句文字几十个 token；Omni 微调真正的大头，是音频和视频变出来的 token。",
+   "chunks": [
+    {
+     "zh": "一句文字几十个 token；Omni 微调真正的大头，",
+     "say": "一句文字只有几十个 token；欧姆尼微调真正的大头，",
+     "en": "A sentence of text is a few dozen tokens; the real bulk in Omni fine-tuning"
+    },
+    {
+     "zh": "是音频和视频变出来的 token。",
+     "say": "是音频和视频变出来的 token。",
+     "en": "is the tokens that audio and video turn into."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen2.5-Omni 看一帧 448 乘 448 的画面，先切成 14 像素的小块：每边 32 块，共 1024 块。",
+   "chunks": [
+    {
+     "zh": "Qwen2.5-Omni 看一帧 448 乘 448 的画面，",
+     "say": "千问 2点5 欧姆尼看一帧 448 乘 448 的画面，",
+     "en": "Qwen2.5-Omni takes a 448×448 frame"
+    },
+    {
+     "zh": "先切成 14 像素的小块：每边 32 块，共 1024 块。",
+     "say": "先切成 14 像素的小块：每边 32 块，一共一千零二十四块。",
+     "en": "and cuts it into 14-pixel patches: 32 per side, 1024 in all."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "相邻 2 乘 2 合成一个 token，剩 256 个。",
+   "chunks": [
+    {
+     "zh": "相邻 2 乘 2 合成一个 token，剩 256 个。",
+     "say": "相邻的 2 乘 2 合成一个 token，剩 256 个。",
+     "en": "Each 2×2 neighbourhood merges into one token, leaving 256."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "时间上相邻两帧再合成一组；按每秒 2 帧采样，每秒正好 256 个 token。",
+   "chunks": [
+    {
+     "zh": "时间上相邻两帧再合成一组；按每秒 2 帧采样，",
+     "say": "时间上相邻的两帧再合成一组；按每秒 2 帧采样，",
+     "en": "Two consecutive frames are merged into one group; sampling at 2 frames per second,"
+    },
+    {
+     "zh": "每秒正好 256 个 token。",
+     "say": "每秒正好 256 个 token。",
+     "en": "that's exactly 256 tokens per second."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一分钟视频，15,360 个视觉 token。",
+   "chunks": [
+    {
+     "zh": "一分钟视频，15,360 个视觉 token。",
+     "say": "一分钟视频，一万五千三百六十个视觉 token。",
+     "en": "One minute of video: 15,360 visual tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "音频：Qwen2.5-Omni 每 40 毫秒一个 token，一分钟 1,500 个；再加 640 个文字 token。",
+   "chunks": [
+    {
+     "zh": "音频：Qwen2.5-Omni 每 40 毫秒一个 token，",
+     "say": "音频：千问 2点5 欧姆尼每 40 毫秒一个 token，",
+     "en": "Audio: Qwen2.5-Omni makes one token per 40 ms,"
+    },
+    {
+     "zh": "一分钟 1,500 个；再加 640 个文字 token。",
+     "say": "一分钟一千五百个；再加上 640 个文字 token。",
+     "en": "1,500 per minute; plus 640 text tokens."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "合计 s 等于 17,500。",
+   "chunks": [
+    {
+     "zh": "合计 s 等于 17,500。",
+     "say": "合计，s 等于一万七千五百。",
+     "en": "In total, s = 17,500."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen3-Omni 的视觉块是 16 像素，每秒 196 个；音频每 80 毫秒一个，一分钟只有 750。",
+   "chunks": [
+    {
+     "zh": "Qwen3-Omni 的视觉块是 16 像素，每秒 196 个；",
+     "say": "千问 3 欧姆尼的视觉块是 16 像素，每秒 196 个；",
+     "en": "Qwen3-Omni uses 16-pixel patches: 196 tokens per second;"
+    },
+    {
+     "zh": "音频每 80 毫秒一个，一分钟只有 750。",
+     "say": "音频每 80 毫秒一个，一分钟只有 750 个。",
+     "en": "audio is one token per 80 ms, only 750 per minute."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "同一分钟视频，30B 的序列是 13,150。分辨率减半 token 变四分之一，帧率减半 token 减半。",
+   "chunks": [
+    {
+     "zh": "同一分钟视频，30B 的序列是 13,150。",
+     "say": "同样一分钟视频，30B 的序列是一万三千一百五十。",
+     "en": "For the same minute of video, the 30B's sequence is 13,150."
+    },
+    {
+     "zh": "分辨率减半 token 变四分之一，",
+     "say": "分辨率减半，token 变成四分之一，",
+     "en": "Halve the resolution and tokens drop to a quarter;"
+    },
+    {
+     "zh": "帧率减半 token 减半。",
+     "say": "帧率减半，token 减半。",
+     "en": "halve the frame rate and they halve."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "现在代进公式：7B，一条一分钟视频，5.5 MB 乘 17,500，激活 96.3 GB。",
+   "chunks": [
+    {
+     "zh": "现在代进公式：7B，一条一分钟视频，",
+     "say": "现在代进公式：7B，一条一分钟的视频，",
+     "en": "Now plug it in: the 7B, one one-minute video,"
+    },
+    {
+     "zh": "5.5 MB 乘 17,500，激活 96.3 GB。",
+     "say": "5点5 M B 乘一万七千五百，激活 96点3 G B。",
+     "en": "5.5 MB × 17,500: 96.3 GB of activations."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一条样本的激活，就比一整张卡还大，模型状态还没往里放。",
+   "chunks": [
+    {
+     "zh": "一条样本的激活，就比一整张卡还大，",
+     "say": "一条样本的激活，就比一整张卡还大，",
+     "en": "One sample's activations are bigger than a whole card,"
+    },
+    {
+     "zh": "模型状态还没往里放。",
+     "say": "模型状态还没往里放呢。",
+     "en": "before any model state is even loaded."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "30B 也一样：7.6 MB 乘 13,150，100.2 GB。",
+   "chunks": [
+    {
+     "zh": "30B 也一样：7.6 MB 乘 13,150，100.2 GB。",
+     "say": "30B 也一样：7点6 M B 乘一万三千一百五十，100点2 G B。",
+     "en": "The 30B is no better: 7.6 MB × 13,150 = 100.2 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这还是开着 FlashAttention 的账。不开它，每层要存 s 乘 s 的注意力矩阵：",
+   "chunks": [
+    {
+     "zh": "这还是开着 FlashAttention 的账。不开它，",
+     "say": "这还是开着 FlashAttention 的账。不开它，",
+     "en": "And that's with FlashAttention on. Without it,"
+    },
+    {
+     "zh": "每层要存 s 乘 s 的注意力矩阵：",
+     "say": "每层还要存 s 乘 s 的注意力矩阵：",
+     "en": "every layer also stores the s×s attention matrix:"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "28 个头乘 17,500 的平方乘 2 字节，一层一份就约 17 GB。长视频微调，FlashAttention 是必选。",
+   "chunks": [
+    {
+     "zh": "28 个头乘 17,500 的平方乘 2 字节，",
+     "say": "28 个头，乘一万七千五百的平方，再乘 2 字节，",
+     "en": "28 heads × 17,500² × 2 bytes"
+    },
+    {
+     "zh": "一层一份就约 17 GB。长视频微调，",
+     "say": "一层一份就约 17 G B。长视频微调，",
+     "en": "is about 17 GB per layer, per copy. For long-video fine-tuning"
+    },
+    {
+     "zh": "FlashAttention 是必选。",
+     "say": "FlashAttention 是必选。",
+     "en": "FlashAttention is mandatory."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "那冻结的编码器呢？它前面没有要训练的参数，激活算完就能扔，不进账本。",
+   "chunks": [
+    {
+     "zh": "那冻结的编码器呢？它前面没有要训练的参数，",
+     "say": "那冻结的编码器呢？它前面没有要训练的参数，",
+     "en": "What about the frozen encoders? Nothing before them is trained,"
+    },
+    {
+     "zh": "激活算完就能扔，不进账本。",
+     "say": "激活算完就能扔，不进账本。",
+     "en": "so their activations are thrown away once computed and never enter the ledger."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "不开重算，每一层的完整激活都留到反向。",
+   "chunks": [
+    {
+     "zh": "不开重算，每一层的完整激活都留到反向。",
+     "say": "不开重算，每一层的完整激活都要留到反向。",
+     "en": "Without recomputation, every layer's full activations are kept until backward."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "开了激活检查点，每层只留输入那 h 个数，其余全扔。",
+   "chunks": [
+    {
+     "zh": "开了激活检查点，每层只留输入那 h 个数，其余全扔。",
+     "say": "开了激活检查点，每层只留输入那 h 个数，其余全扔。",
+     "en": "With activation checkpointing, each layer keeps only its h-wide input and drops the rest."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "反向走到哪一层，就用存下的输入把这一层重算一遍，算完梯度再扔掉。",
+   "chunks": [
+    {
+     "zh": "反向走到哪一层，就用存下的输入把这一层重算一遍，",
+     "say": "反向走到哪一层，就用存下的输入，把这一层重算一遍，",
+     "en": "When backward reaches a layer, it recomputes that layer from the saved input,"
+    },
+    {
+     "zh": "算完梯度再扔掉。",
+     "say": "算完梯度再扔掉。",
+     "en": "then throws it away once the gradient is done."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "7B：存下的输入 3.51 GB，加上同一时刻只重算的那一层 3.44 GB，合计 6.95 GB。",
+   "chunks": [
+    {
+     "zh": "7B：存下的输入 3.51 GB，",
+     "say": "7B：存下的输入 3点51 G B，",
+     "en": "7B: the saved inputs take 3.51 GB,"
+    },
+    {
+     "zh": "加上同一时刻只重算的那一层 3.44 GB，",
+     "say": "加上同一时刻只重算的那一层，3点44 G B，",
+     "en": "plus the one layer being recomputed at any moment, 3.44 GB,"
+    },
+    {
+     "zh": "合计 6.95 GB。",
+     "say": "合计 6点95 G B。",
+     "en": "6.95 GB in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "30B：2.59 加 2.09，约 4.7 GB。两边都省了九成以上。",
+   "chunks": [
+    {
+     "zh": "30B：2.59 加 2.09，约 4.7 GB。",
+     "say": "30B：2点59 加 2点09，约 4点7 G B。",
+     "en": "30B: 2.59 + 2.09, about 4.7 GB."
+    },
+    {
+     "zh": "两边都省了九成以上。",
+     "say": "两边都省了九成以上。",
+     "en": "Both save over 90%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代价是每层多做一次前向：前向 1 份、反向 2 份，变成 4 份，算力约多三分之一。",
+   "chunks": [
+    {
+     "zh": "代价是每层多做一次前向：前向 1 份、反向 2 份，",
+     "say": "代价是每层多做一次前向：前向 1 份，反向 2 份，",
+     "en": "The cost is one extra forward per layer: forward 1 unit, backward 2,"
+    },
+    {
+     "zh": "变成 4 份，算力约多三分之一。",
+     "say": "变成 4 份，算力约多三分之一。",
+     "en": "now 4 units, about a third more compute."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "拿 30B 全参来画：ZeRO-3 之后每卡还剩 22.1 GB 给激活和 logits，横轴是视频秒数。",
+   "chunks": [
+    {
+     "zh": "拿 30B 全参来画：",
+     "say": "拿 30B 全参来画：",
+     "en": "Let's plot full fine-tuning of the 30B:"
+    },
+    {
+     "zh": "ZeRO-3 之后每卡还剩 22.1 GB 给激活和 logits，",
+     "say": "ZeRO 3 之后，每卡还剩 22点1 G B，给激活和 logits，",
+     "en": "after ZeRO-3 each card has 22.1 GB left for activations and logits;"
+    },
+    {
+     "zh": "横轴是视频秒数。",
+     "say": "横轴是视频秒数。",
+     "en": "the x-axis is video length in seconds."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "不开重算，激活随时长陡涨，11 秒左右就撞线。",
+   "chunks": [
+    {
+     "zh": "不开重算，激活随时长陡涨，11 秒左右就撞线。",
+     "say": "不开重算，激活随时长陡涨，11 秒左右就撞线。",
+     "en": "Without recomputation, activations shoot up and hit the line at about 11 seconds."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "开了重算，斜率小了二十倍，一直到 295 秒，差不多 5 分钟才撞线。",
+   "chunks": [
+    {
+     "zh": "开了重算，斜率小了二十倍，一直到 295 秒，",
+     "say": "开了重算，斜率小了二十倍，一直到 295 秒，",
+     "en": "With recomputation the slope is 20 times smaller; it only hits the line at 295 seconds,"
+    },
+    {
+     "zh": "差不多 5 分钟才撞线。",
+     "say": "差不多 5 分钟才撞线。",
+     "en": "almost 5 minutes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这时序列约 6.2 万个 token，还在 Qwen3-Omni 的 65,536 上下文以内。",
+   "chunks": [
+    {
+     "zh": "这时序列约 6.2 万个 token，",
+     "say": "这时序列约 6点2 万个 token，",
+     "en": "The sequence is then about 62K tokens,"
+    },
+    {
+     "zh": "还在 Qwen3-Omni 的 65,536 上下文以内。",
+     "say": "还在千问 3 欧姆尼六万五千五百三十六的上下文以内。",
+     "en": "still within Qwen3-Omni's 65,536 context."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "还有一个隐藏大户：输出头的 logits。词表 152,064，bf16 一份再加算 loss 的 fp32 一份，每个位置 0.91 MB。",
+   "chunks": [
+    {
+     "zh": "还有一个隐藏大户：输出头的 logits。",
+     "say": "还有一个隐藏大户：输出头的 logits。",
+     "en": "One more hidden hog: the output head's logits."
+    },
+    {
+     "zh": "词表 152,064，",
+     "say": "词表十五万二千零六十四，",
+     "en": "With a 152,064-token vocabulary,"
+    },
+    {
+     "zh": "bf16 一份再加算 loss 的 fp32 一份，",
+     "say": "B F 16 一份，再加算 loss 的 F P 32 一份，",
+     "en": "one bf16 copy plus an fp32 copy for the loss"
+    },
+    {
+     "zh": "每个位置 0.91 MB。",
+     "say": "每个位置 0点91 M B。",
+     "en": "is 0.91 MB per position."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "整条 17,500 都算，16 GB，比开了重算的全部激活还大。",
+   "chunks": [
+    {
+     "zh": "整条 17,500 都算，16 GB，",
+     "say": "整条一万七千五百都算，16 G B，",
+     "en": "Over the whole 17,500 positions: 16 GB,"
+    },
+    {
+     "zh": "比开了重算的全部激活还大。",
+     "say": "比开了重算的全部激活还大。",
+     "en": "more than all the checkpointed activations."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "SFT 只对回答部分算 loss，先挑出那 500 个位置再过输出头，只要 0.46 GB。",
+   "chunks": [
+    {
+     "zh": "SFT 只对回答部分算 loss，",
+     "say": "SFT 只对回答部分算 loss，",
+     "en": "SFT only computes loss on the answer,"
+    },
+    {
+     "zh": "先挑出那 500 个位置再过输出头，只要 0.46 GB。",
+     "say": "先挑出那 500 个位置，再过输出头，只要 0点46 G B。",
+     "en": "so pick those 500 positions before the output head: just 0.46 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试：长序列微调三件套，重算、FlashAttention、只算回答部分的 logits。",
+   "chunks": [
+    {
+     "zh": "面试：长序列微调三件套，",
+     "say": "面试要点：长序列微调三件套，",
+     "en": "Interview line: the long-sequence fine-tuning trio:"
+    },
+    {
+     "zh": "重算、FlashAttention、只算回答部分的 logits。",
+     "say": "重算、FlashAttention、只算回答部分的 logits。",
+     "en": "recomputation, FlashAttention, and logits for the answer only."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最后把四种方案摆在一起，每张卡都按一条一分钟视频、每卡 batch 为 1 来算。",
+   "chunks": [
+    {
+     "zh": "最后把四种方案摆在一起，",
+     "say": "最后，把四种方案摆在一起，",
+     "en": "Finally, put four setups side by side,"
+    },
+    {
+     "zh": "每张卡都按一条一分钟视频、每卡 batch 为 1 来算。",
+     "say": "每张卡都按一条一分钟视频、每卡 batch 为 1 来算。",
+     "en": "each with one one-minute video sample, batch 1 per card."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "7B 全参，ZeRO-2：模型状态 31.2，激活 6.95，logits 0.46，合计 38.6 GB。",
+   "chunks": [
+    {
+     "zh": "7B 全参，ZeRO-2：模型状态 31.2，激活 6.95，",
+     "say": "7B 全参，ZeRO 2：模型状态 31点2，激活 6点95，",
+     "en": "7B full, ZeRO-2: model states 31.2, activations 6.95,"
+    },
+    {
+     "zh": "logits 0.46，合计 38.6 GB。",
+     "say": "logits 0点46，合计 38点6 G B。",
+     "en": "logits 0.46, 38.6 GB in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "30B 全参，ZeRO-3：模型状态 61.4，拼层缓冲 2.5，激活 4.7，合计 69 GB，在 86 以内。",
+   "chunks": [
+    {
+     "zh": "30B 全参，ZeRO-3：模型状态 61.4，拼层缓冲 2.5，",
+     "say": "30B 全参，ZeRO 3：模型状态 61点4，拼层缓冲 2点5，",
+     "en": "30B full, ZeRO-3: model states 61.4, gather buffer 2.5,"
+    },
+    {
+     "zh": "激活 4.7，合计 69 GB，在 86 以内。",
+     "say": "激活 4点7，合计 69 G B，在 86 以内。",
+     "en": "activations 4.7: 69 GB in total, under 86."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "30B 只在注意力上挂 LoRA，底座也用 ZeRO-3 切开：每卡只要 15.6 GB。",
+   "chunks": [
+    {
+     "zh": "30B 只在注意力上挂 LoRA，底座也用 ZeRO-3 切开：",
+     "say": "30B 只在注意力上挂 LoRA，底座也用 ZeRO 3 切开：",
+     "en": "30B with LoRA on attention only, base sharded with ZeRO-3:"
+    },
+    {
+     "zh": "每卡只要 15.6 GB。",
+     "say": "每卡只要 15点6 G B。",
+     "en": "just 15.6 GB per card."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "7B LoRA 不用切分，一张卡 25.9 GB；8 张卡就各跑各的数据。",
+   "chunks": [
+    {
+     "zh": "7B LoRA 不用切分，一张卡 25.9 GB；",
+     "say": "7B 的 LoRA 不用切分，一张卡 25点9 G B；",
+     "en": "7B LoRA needs no sharding: 25.9 GB on one card;"
+    },
+    {
+     "zh": "8 张卡就各跑各的数据。",
+     "say": "8 张卡就各跑各的数据。",
+     "en": "the 8 cards each run their own data."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "四种都装得下。但要记住，这几个数都建立在重算、FlashAttention 和只算回答 logits 之上。",
+   "chunks": [
+    {
+     "zh": "四种都装得下。但要记住，",
+     "say": "四种都装得下。但要记住，",
+     "en": "All four fit. But remember,"
+    },
+    {
+     "zh": "这几个数都建立在重算、FlashAttention",
+     "say": "这几个数，都建立在重算、FlashAttention，",
+     "en": "these numbers assume recomputation, FlashAttention"
+    },
+    {
+     "zh": "和只算回答 logits 之上。",
+     "say": "和只算回答 logits 之上。",
+     "en": "and answer-only logits."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "反过来问：一条样本最长能喂多长的视频？30B 全参每 token 重算后约 0.36 MB，剩下的 22.1 GB 够 6.2 万个 token，约 5 分钟。",
+   "chunks": [
+    {
+     "zh": "反过来问：一条样本最长能喂多长的视频？",
+     "say": "反过来问：一条样本最长能喂多长的视频？",
+     "en": "Turn it around: how long a video can one sample be?"
+    },
+    {
+     "zh": "30B 全参每 token 重算后约 0.36 MB，",
+     "say": "30B 全参，重算之后每个 token 约 0点36 M B，",
+     "en": "Full 30B, with recomputation, takes about 0.36 MB per token;"
+    },
+    {
+     "zh": "剩下的 22.1 GB 够 6.2 万个 token，约 5 分钟。",
+     "say": "剩下的 22点1 G B 够 6点2 万个 token，约 5 分钟。",
+     "en": "the remaining 22.1 GB holds 62K tokens, about 5 minutes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "7B 的显存够放 7 分钟以上，但它的上下文只有 32,768，先撞上的是长度上限，不到 2 分钟。",
+   "chunks": [
+    {
+     "zh": "7B 的显存够放 7 分钟以上，",
+     "say": "7B 的显存够放 7 分钟以上，",
+     "en": "The 7B has memory for over 7 minutes,"
+    },
+    {
+     "zh": "但它的上下文只有 32,768，先撞上的是长度上限，",
+     "say": "但它的上下文只有三万二千七百六十八，先撞上的是长度上限，",
+     "en": "but its context is only 32,768, so the length limit comes first:"
+    },
+    {
+     "zh": "不到 2 分钟。",
+     "say": "不到 2 分钟。",
+     "en": "under 2 minutes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "想要更大的 batch，就用梯度累积：每卡还是一次一条，攒够几步再更新，显存一点不涨。",
+   "chunks": [
+    {
+     "zh": "想要更大的 batch，就用梯度累积：",
+     "say": "想要更大的 batch，就用梯度累积：",
+     "en": "For a bigger batch, use gradient accumulation:"
+    },
+    {
+     "zh": "每卡还是一次一条，攒够几步再更新，显存一点不涨。",
+     "say": "每卡还是一次一条，攒够几步再更新，显存一点不涨。",
+     "en": "one sample per card at a time, update after several steps; memory stays flat."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试时一句话：模型状态等于 16 乘可训练加 2 乘冻结，按 ZeRO 切；",
+   "chunks": [
+    {
+     "zh": "面试时一句话：",
+     "say": "面试时一句话：",
+     "en": "For the interview, in one breath:"
+    },
+    {
+     "zh": "模型状态等于 16 乘可训练加 2 乘冻结，",
+     "say": "模型状态，等于 16 乘可训练，加 2 乘冻结，",
+     "en": "model states are 16 × trainable plus 2 × frozen,"
+    },
+    {
+     "zh": "按 ZeRO 切；",
+     "say": "按 ZeRO 切；",
+     "en": "sharded by ZeRO;"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "激活等于 b 乘 s 乘层数乘每层字节，用重算压到每层一份输入。",
+   "chunks": [
+    {
+     "zh": "激活等于 b 乘 s 乘层数乘每层字节，",
+     "say": "激活，等于 b 乘 s 乘层数乘每层字节，",
+     "en": "activations are b × s × layers × bytes per layer,"
+    },
+    {
+     "zh": "用重算压到每层一份输入。",
+     "say": "用重算压到每层一份输入。",
+     "en": "squeezed by recomputation down to one input per layer."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "账本四行：权重、梯度、优化器状态跟参数走，激活跟数据走",
+   "chunks": [
+    {
+     "zh": "账本四行：权重、梯度、优化器状态跟参数走，",
+     "say": "账本四行：权重、梯度、优化器状态跟着参数走，",
+     "en": "Four ledger lines: weights, gradients and optimizer states follow parameters,"
+    },
+    {
+     "zh": "激活跟数据走",
+     "say": "激活跟着数据走。",
+     "en": "activations follow the data"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "模型状态 = 16 × 可训练参数 + 2 × 冻结参数，再按 ZeRO 切",
+   "chunks": [
+    {
+     "zh": "模型状态 = 16 × 可训练参数 + 2 × 冻结参数，",
+     "say": "模型状态，等于 16 乘可训练参数，加 2 乘冻结参数，",
+     "en": "Model states = 16 × trainable + 2 × frozen parameters,"
+    },
+    {
+     "zh": "再按 ZeRO 切",
+     "say": "再按 ZeRO 切。",
+     "en": "then sharded by ZeRO"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "MoE 的模型状态按总参数算，激活按激活参数算",
+   "chunks": [
+    {
+     "zh": "MoE 的模型状态按总参数算，激活按激活参数算",
+     "say": "MoE 的模型状态按总参数算，激活按激活参数算。",
+     "en": "MoE model states follow total parameters, activations follow active ones"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "激活 = b × s × 层数 × 每层每 token 字节；一分钟视频就过 90 GB",
+   "chunks": [
+    {
+     "zh": "激活 = b × s × 层数 × 每层每 token 字节；",
+     "say": "激活，等于 b 乘 s 乘层数，乘每层每个 token 的字节；",
+     "en": "Activations = b × s × layers × bytes per token per layer;"
+    },
+    {
+     "zh": "一分钟视频就过 90 GB",
+     "say": "一分钟视频就超过 90 G B。",
+     "en": "one minute of video already tops 90 GB"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "长序列靠重算和 FlashAttention，logits 只算回答部分",
+   "chunks": [
+    {
+     "zh": "长序列靠重算和 FlashAttention，",
+     "say": "长序列靠重算和 FlashAttention，",
+     "en": "Long sequences need recomputation and FlashAttention;"
+    },
+    {
+     "zh": "logits 只算回答部分",
+     "say": "logits 只算回答部分。",
+     "en": "compute logits for the answer only"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "30B Omni 全参：ZeRO-3 加重算，每卡约 69 GB，装得下",
+   "chunks": [
+    {
+     "zh": "30B Omni 全参：ZeRO-3 加重算，每卡约 69 GB，",
+     "say": "30B 欧姆尼全参：ZeRO 3 加重算，每卡约 69 G B，",
+     "en": "Full fine-tuning the 30B Omni: ZeRO-3 plus recomputation, about 69 GB per card,"
+    },
+    {
+     "zh": "装得下",
+     "say": "装得下。",
+     "en": "and it fits"
+    }
+   ]
+  }
+ ]
+}
