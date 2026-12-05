@@ -1,0 +1,1944 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "LoRA 与 QLoRA｜只训练一小块，就能微调大模型",
+   "chunks": [
+    {
+     "zh": "LoRA 与 QLoRA｜只训练一小块，就能微调大模型",
+     "say": "LoRA 与 Q LoRA：只训练一小块，就能微调大模型。",
+     "en": "LoRA and QLoRA: fine-tune a big model by training only a small piece"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "全量微调：模型里的每一个权重，都要跟着训练一起改。",
+   "chunks": [
+    {
+     "zh": "全量微调：模型里的每一个权重，都要跟着训练一起改。",
+     "say": "全量微调：模型里的每一个权重，都要跟着训练一起改。",
+     "en": "Full fine-tuning: every single weight in the model gets updated."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "以 Qwen2.5-Omni-7B 为例，它的语言模型部分约有 76 亿个参数。",
+   "chunks": [
+    {
+     "zh": "以 Qwen2.5-Omni-7B 为例，",
+     "say": "以千问二点五 Omni 7B 为例，",
+     "en": "Take Qwen2.5-Omni-7B as an example:"
+    },
+    {
+     "zh": "它的语言模型部分约有 76 亿个参数。",
+     "say": "它的语言模型部分约有 76 亿个参数。",
+     "en": "its language model alone has about 7.6 billion parameters."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "用 Adam 训练，每个参数要带上梯度、FP32 主权重和两个动量。",
+   "chunks": [
+    {
+     "zh": "用 Adam 训练，",
+     "say": "用 Adam 训练，",
+     "en": "Training with Adam,"
+    },
+    {
+     "zh": "每个参数要带上梯度、FP32 主权重和两个动量。",
+     "say": "每个参数要带上梯度、FP 32 主权重和两个动量。",
+     "en": "each parameter carries a gradient, an FP32 master copy and two moments."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "加起来每个参数 16 字节，76 亿乘以 16，约 122 GB。",
+   "chunks": [
+    {
+     "zh": "加起来每个参数 16 字节，76 亿乘以 16，",
+     "say": "加起来，每个参数 16 字节，76 亿乘以 16，",
+     "en": "That's 16 bytes per parameter: 7.6 billion × 16,"
+    },
+    {
+     "zh": "约 122 GB。",
+     "say": "约 122 GB。",
+     "en": "about 122 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这还没算激活，一张 96 GB 的 H20 已经装不下了。",
+   "chunks": [
+    {
+     "zh": "这还没算激活，一张 96 GB 的 H20 已经装不下了。",
+     "say": "这还没算激活，一张 96 GB 的 H 20 已经装不下了。",
+     "en": "Before activations, that already overflows a 96 GB H20."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "而且每微调一个任务，就要另存一份 15 GB 的完整模型。",
+   "chunks": [
+    {
+     "zh": "而且每微调一个任务，",
+     "say": "而且每微调一个任务，",
+     "en": "And every task you fine-tune"
+    },
+    {
+     "zh": "就要另存一份 15 GB 的完整模型。",
+     "say": "就要另存一份十五 GB 的完整模型。",
+     "en": "needs its own full 15 GB copy of the model."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "LoRA 的想法：原来的权重 W₀ 冻住不动，只学一个改动量 ΔW。",
+   "chunks": [
+    {
+     "zh": "LoRA 的想法：原来的权重 W₀ 冻住不动，",
+     "say": "LoRA 的想法：原来的权重 W 零冻住不动，",
+     "en": "LoRA's idea: freeze the original weights W₀,"
+    },
+    {
+     "zh": "只学一个改动量 ΔW。",
+     "say": "只学一个改动量，德尔塔 W。",
+     "en": "and learn only a change, ΔW."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可 ΔW 和 W₀ 一样大，直接学它，一点都不省。",
+   "chunks": [
+    {
+     "zh": "可 ΔW 和 W₀ 一样大，直接学它，一点都不省。",
+     "say": "可德尔塔 W 和 W 零一样大，直接学它，一点都不省。",
+     "en": "But ΔW is as big as W₀; learning it directly saves nothing."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "关键在于：ΔW 不必是任意的矩阵，它可以是「低秩」的。",
+   "chunks": [
+    {
+     "zh": "关键在于：ΔW 不必是任意的矩阵，",
+     "say": "关键在于：德尔塔 W 不必是任意的矩阵，",
+     "en": "The key: ΔW doesn't have to be an arbitrary matrix;"
+    },
+    {
+     "zh": "它可以是「低秩」的。",
+     "say": "它可以是「低秩」的。",
+     "en": "it can be low-rank."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "下面先用图形，把「秩」这个词讲明白。",
+   "chunks": [
+    {
+     "zh": "下面先用图形，把「秩」这个词讲明白。",
+     "say": "下面先用图形，把「秩」这个词讲明白。",
+     "en": "First, let's make the word 'rank' clear with pictures."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "矩阵就是一个变换：它把平面上的每个点，搬到另一个位置。",
+   "chunks": [
+    {
+     "zh": "矩阵就是一个变换：它把平面上的每个点，",
+     "say": "矩阵就是一个变换：它把平面上的每个点，",
+     "en": "A matrix is a transformation: it moves every point of the plane"
+    },
+    {
+     "zh": "搬到另一个位置。",
+     "say": "搬到另一个位置。",
+     "en": "to a new position."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这个矩阵把网格拉斜了，但平面还是平面。",
+   "chunks": [
+    {
+     "zh": "这个矩阵把网格拉斜了，但平面还是平面。",
+     "say": "这个矩阵把网格拉斜了，但平面还是平面。",
+     "en": "This matrix shears the grid, but the plane is still a plane."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "输出仍然铺满整个二维平面，所以它的秩是 2。",
+   "chunks": [
+    {
+     "zh": "输出仍然铺满整个二维平面，所以它的秩是 2。",
+     "say": "输出仍然铺满整个二维平面，所以它的秩是 2。",
+     "en": "The output still fills the whole 2D plane, so its rank is 2."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再看这个矩阵：整张平面，被压扁到了一条直线上。",
+   "chunks": [
+    {
+     "zh": "再看这个矩阵：整张平面，被压扁到了一条直线上。",
+     "say": "再看这个矩阵：整张平面，被压扁到了一条直线上。",
+     "en": "Now this matrix: the whole plane gets squashed onto a single line."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "输出只剩一个方向可以动，它的秩就是 1。",
+   "chunks": [
+    {
+     "zh": "输出只剩一个方向可以动，它的秩就是 1。",
+     "say": "输出只剩一个方向可以动，它的秩就是 1。",
+     "en": "Only one output direction is left, so its rank is 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "秩为 1 的矩阵，总能写成一列乘一行。",
+   "chunks": [
+    {
+     "zh": "秩为 1 的矩阵，总能写成一列乘一行。",
+     "say": "秩为 1 的矩阵，总能写成一列乘一行。",
+     "en": "A rank-1 matrix can always be written as a column times a row."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一列叫 b，决定输出往哪个方向走；这一行叫 aᵀ，决定看输入的哪个方向。",
+   "chunks": [
+    {
+     "zh": "这一列叫 b，决定输出往哪个方向走；这一行叫 aᵀ，",
+     "say": "这一列叫 b，决定输出往哪个方向走；这一行叫 a 转置，",
+     "en": "The column b sets which way the output moves; the row aᵀ"
+    },
+    {
+     "zh": "决定看输入的哪个方向。",
+     "say": "决定看输入的哪个方向。",
+     "en": "sets which direction of the input it looks at."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "放大到 6 行 8 列：左边一列 b，上面一行 aᵀ。",
+   "chunks": [
+    {
+     "zh": "放大到 6 行 8 列：左边一列 b，上面一行 aᵀ。",
+     "say": "放大到 6 行 8 列：左边一列 b，上面一行 a 转置。",
+     "en": "Scale up to 6 rows × 8 columns: column b on the left, row aᵀ on top."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个格子等于对应的 bᵢ 乘 aⱼ，一行一行地填出来。",
+   "chunks": [
+    {
+     "zh": "每个格子等于对应的 bᵢ 乘 aⱼ，一行一行地填出来。",
+     "say": "每个格子等于对应的 b i 乘 a j，一行一行地填出来。",
+     "en": "Each cell is bᵢ times aⱼ, filled in row by row."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每一行都是 aᵀ 的倍数，48 个数其实只由 6 加 8，14 个数决定。",
+   "chunks": [
+    {
+     "zh": "每一行都是 aᵀ 的倍数，48 个数其实只由 6 加 8，",
+     "say": "每一行都是 a 转置的倍数，48 个数其实只由 6 加 8，",
+     "en": "Every row is a multiple of aᵀ: all 48 numbers come from just 6 + 8,"
+    },
+    {
+     "zh": "14 个数决定。",
+     "say": "也就是 14 个数决定。",
+     "en": "that is, 14 numbers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两个这样的外积加起来，秩就是 2；r 个加起来，秩最多是 r。",
+   "chunks": [
+    {
+     "zh": "两个这样的外积加起来，秩就是 2；r 个加起来，",
+     "say": "两个这样的外积加起来，秩就是 2；r 个加起来，",
+     "en": "Add two such outer products and the rank is 2; add r of them,"
+    },
+    {
+     "zh": "秩最多是 r。",
+     "say": "秩最多是 r。",
+     "en": "and the rank is at most r."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "写成矩阵就是 ΔW 等于 BA：B 是 d 行 r 列，A 是 r 行 k 列。",
+   "chunks": [
+    {
+     "zh": "写成矩阵就是 ΔW 等于 BA：B 是 d 行 r 列，",
+     "say": "写成矩阵就是，德尔塔 W 等于 B A：B 是 d 行 r 列，",
+     "en": "As matrices: ΔW = BA, where B is d rows × r columns"
+    },
+    {
+     "zh": "A 是 r 行 k 列。",
+     "say": "A 是 r 行 k 列。",
+     "en": "and A is r rows × k columns."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "要学的参数，从 d 乘 k 个，变成 r 乘 d 加 k 个。",
+   "chunks": [
+    {
+     "zh": "要学的参数，从 d 乘 k 个，变成 r 乘 d 加 k 个。",
+     "say": "要学的参数，从 d 乘 k 个，变成 r 乘 d 加 k 个。",
+     "en": "Parameters to learn drop from d·k to r·(d + k)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "比如一个 4096 乘 4096 的投影矩阵：全量要学 1677 万个参数。",
+   "chunks": [
+    {
+     "zh": "比如一个 4096 乘 4096 的投影矩阵：",
+     "say": "比如一个四千零九十六乘四千零九十六的投影矩阵：",
+     "en": "Take a 4096 × 4096 projection matrix:"
+    },
+    {
+     "zh": "全量要学 1677 万个参数。",
+     "say": "全量要学一千六百七十七万个参数。",
+     "en": "full fine-tuning learns 16.78 million parameters."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "取 r 等于 8，只要 65536 个，少了 256 倍，只占 0.39%。",
+   "chunks": [
+    {
+     "zh": "取 r 等于 8，只要 65536 个，少了 256 倍，",
+     "say": "取 r 等于 8，只要六万五千五百三十六个，少了 256 倍，",
+     "en": "With r = 8 it's only 65,536: 256 times fewer,"
+    },
+    {
+     "zh": "只占 0.39%。",
+     "say": "只占百分之零点三九。",
+     "en": "just 0.39%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "LoRA 在原来的线性层旁边，加了一条旁路。",
+   "chunks": [
+    {
+     "zh": "LoRA 在原来的线性层旁边，加了一条旁路。",
+     "say": "LoRA 在原来的线性层旁边，加了一条旁路。",
+     "en": "LoRA adds a side path next to the original linear layer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "主路是冻住的 W₀；旁路先过 A，再过 B，两路相加。",
+   "chunks": [
+    {
+     "zh": "主路是冻住的 W₀；旁路先过 A，再过 B，两路相加。",
+     "say": "主路是冻住的 W 零；旁路先过 A，再过 B，两路相加。",
+     "en": "The main path is frozen W₀; the side path goes through A, then B; the two add up."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "A 把 k 维的输入压成 r 维，好比先挑出几个最要紧的方向。",
+   "chunks": [
+    {
+     "zh": "A 把 k 维的输入压成 r 维，",
+     "say": "A 把 k 维的输入压成 r 维，",
+     "en": "A compresses the k-dimensional input down to r dimensions,"
+    },
+    {
+     "zh": "好比先挑出几个最要紧的方向。",
+     "say": "好比先挑出几个最要紧的方向。",
+     "en": "like picking out the few directions that matter most."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "举个例子：6 维的输入，被 A 压成 2 个数，2.0 和负 0.5。",
+   "chunks": [
+    {
+     "zh": "举个例子：6 维的输入，被 A 压成 2 个数，",
+     "say": "举个例子：6 维的输入，被 A 压成 2 个数，",
+     "en": "For example, a 6-dim input is compressed by A into 2 numbers:"
+    },
+    {
+     "zh": "2.0 和负 0.5。",
+     "say": "二点零和负零点五。",
+     "en": "2.0 and -0.5."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "B 再把这 2 个数展开回 6 维，这就是旁路给输出加上的改动。",
+   "chunks": [
+    {
+     "zh": "B 再把这 2 个数展开回 6 维，",
+     "say": "B 再把这 2 个数展开回 6 维，",
+     "en": "B then expands those 2 numbers back to 6 dimensions;"
+    },
+    {
+     "zh": "这就是旁路给输出加上的改动。",
+     "say": "这就是旁路给输出加上的改动。",
+     "en": "that's the change the side path adds to the output."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "不管输入是什么，改动都只能落在 B 的两列张成的平面里：这就是「低秩」。",
+   "chunks": [
+    {
+     "zh": "不管输入是什么，",
+     "say": "不管输入是什么，",
+     "en": "Whatever the input,"
+    },
+    {
+     "zh": "改动都只能落在 B 的两列张成的平面里：",
+     "say": "改动都只能落在 B 的两列张成的平面里：",
+     "en": "the change can only land in the plane spanned by B's two columns:"
+    },
+    {
+     "zh": "这就是「低秩」。",
+     "say": "这就是「低秩」。",
+     "en": "that's what low-rank means."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "回到平面上，看一个秩 1 的改动：W₀ 加上 b 乘 aᵀ。",
+   "chunks": [
+    {
+     "zh": "回到平面上，看一个秩 1 的改动：",
+     "say": "回到平面上，看一个秩 1 的改动：",
+     "en": "Back to the plane, look at a rank-1 change:"
+    },
+    {
+     "zh": "W₀ 加上 b 乘 aᵀ。",
+     "say": "W 零加上 b 乘 a 转置。",
+     "en": "W₀ plus b times aᵀ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "aᵀx 等于 0 的这条线上，点一个都不动。",
+   "chunks": [
+    {
+     "zh": "aᵀx 等于 0 的这条线上，点一个都不动。",
+     "say": "a 转置乘 x 等于 0 的这条线上，点一个都不动。",
+     "en": "Points on the line where aᵀx = 0 don't move at all."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "其他点都沿着 b 的方向平移，离这条线越远，挪得越多。",
+   "chunks": [
+    {
+     "zh": "其他点都沿着 b 的方向平移，离这条线越远，",
+     "say": "其他点都沿着 b 的方向平移，离这条线越远，",
+     "en": "Every other point slides along b; the farther from the line,"
+    },
+    {
+     "zh": "挪得越多。",
+     "say": "挪得越多。",
+     "en": "the more it moves."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "把整张网格一起变换：改动只有一个方向，却作用在每一个输入上。",
+   "chunks": [
+    {
+     "zh": "把整张网格一起变换：改动只有一个方向，",
+     "say": "把整张网格一起变换：改动只有一个方向，",
+     "en": "Transform the whole grid: the change has only one direction,"
+    },
+    {
+     "zh": "却作用在每一个输入上。",
+     "say": "却作用在每一个输入上。",
+     "en": "yet it acts on every input."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可为什么改动可以是低秩的？",
+   "chunks": [
+    {
+     "zh": "可为什么改动可以是低秩的？",
+     "say": "可为什么改动可以是低秩的？",
+     "en": "But why can the change be low-rank?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "LoRA 论文的假设是：微调时权重的变化，「内在秩」很低。",
+   "chunks": [
+    {
+     "zh": "LoRA 论文的假设是：微调时权重的变化，",
+     "say": "LoRA 论文的假设是：微调时权重的变化，",
+     "en": "The LoRA paper's hypothesis: the weight change during fine-tuning"
+    },
+    {
+     "zh": "「内在秩」很低。",
+     "say": "「内在秩」很低。",
+     "en": "has a low intrinsic rank."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "我们拿学习站里那个小模型实测：GRPO 全量训练前后，v_proj 权重的变化。",
+   "chunks": [
+    {
+     "zh": "我们拿学习站里那个小模型实测：GRPO 全量训练前后，",
+     "say": "我们拿学习站里那个小模型实测：GRPO 全量训练前后，",
+     "en": "We measured it on the small model from the study site: before vs after full GRPO training,"
+    },
+    {
+     "zh": "v_proj 权重的变化。",
+     "say": "v proj 权重的变化。",
+     "en": "the change in the v_proj weights."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "把这个变化做奇异值分解，柱子是每个方向的强度，从大到小排。",
+   "chunks": [
+    {
+     "zh": "把这个变化做奇异值分解，柱子是每个方向的强度，",
+     "say": "把这个变化做奇异值分解，柱子是每个方向的强度，",
+     "en": "Take its singular value decomposition: each bar is one direction's strength,"
+    },
+    {
+     "zh": "从大到小排。",
+     "say": "从大到小排。",
+     "en": "sorted from largest to smallest."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前 8 个方向，就占了 85% 的能量；前 16 个，占 94%。",
+   "chunks": [
+    {
+     "zh": "前 8 个方向，就占了 85% 的能量；前 16 个，",
+     "say": "前 8 个方向，就占了百分之八十五的能量；前 16 个，",
+     "en": "The top 8 directions hold 85% of the energy; the top 16,"
+    },
+    {
+     "zh": "占 94%。",
+     "say": "占百分之九十四。",
+     "en": "94%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "换成同样大小、同样总强度的随机矩阵，前 8 个方向只占 16%。",
+   "chunks": [
+    {
+     "zh": "换成同样大小、同样总强度的随机矩阵，",
+     "say": "换成同样大小、同样总强度的随机矩阵，",
+     "en": "For a random matrix of the same size and total strength,"
+    },
+    {
+     "zh": "前 8 个方向只占 16%。",
+     "say": "前 8 个方向只占百分之十六。",
+     "en": "the top 8 directions hold only 16%."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以用 r 等于 8 或 16 的 BA 去逼近这个变化，丢掉的东西不多。",
+   "chunks": [
+    {
+     "zh": "所以用 r 等于 8 或 16 的 BA 去逼近这个变化，",
+     "say": "所以用 r 等于 8 或 16 的 B A 去逼近这个变化，",
+     "en": "So approximating this change with a BA of rank 8 or 16"
+    },
+    {
+     "zh": "丢掉的东西不多。",
+     "say": "丢掉的东西不多。",
+     "en": "loses very little."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练完，可以把 BA 直接加回 W₀，推理和原模型一样快，不多一点延迟。",
+   "chunks": [
+    {
+     "zh": "训练完，可以把 BA 直接加回 W₀，",
+     "say": "训练完，可以把 B A 直接加回 W 零，",
+     "en": "After training, you can add BA straight back into W₀:"
+    },
+    {
+     "zh": "推理和原模型一样快，不多一点延迟。",
+     "say": "推理和原模型一样快，不多一点延迟。",
+     "en": "inference is as fast as the original, with zero extra latency."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "也可以不合并：一个底座，挂好几个几十 MB 的适配器，按任务切换。",
+   "chunks": [
+    {
+     "zh": "也可以不合并：一个底座，",
+     "say": "也可以不合并：一个底座，",
+     "en": "Or don't merge: one base model,"
+    },
+    {
+     "zh": "挂好几个几十 MB 的适配器，按任务切换。",
+     "say": "挂好几个几十 MB 的适配器，按任务切换。",
+     "en": "with several adapters of tens of MB each, swapped per task."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "论文里的 GPT-3：只在 Wq 和 Wv 上挂 r 等于 4，检查点从 350 GB 降到 35 MB。",
+   "chunks": [
+    {
+     "zh": "论文里的 GPT-3：只在 Wq 和 Wv 上挂 r 等于 4，",
+     "say": "论文里的 GPT 3：只在 W q 和 W v 上挂 r 等于 4，",
+     "en": "In the paper, GPT-3 with r = 4 on Wq and Wv only:"
+    },
+    {
+     "zh": "检查点从 350 GB 降到 35 MB。",
+     "say": "检查点从 350 GB 降到 35 MB。",
+     "en": "the checkpoint shrinks from 350 GB to 35 MB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练时的显存，也从 1.2 TB 降到了 350 GB。",
+   "chunks": [
+    {
+     "zh": "训练时的显存，也从 1.2 TB 降到了 350 GB。",
+     "say": "训练时的显存，也从一点二 TB 降到了 350 GB。",
+     "en": "Training memory also drops from 1.2 TB to 350 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "LoRA 的初始化：A 随机，B 全是 0。",
+   "chunks": [
+    {
+     "zh": "LoRA 的初始化：A 随机，B 全是 0。",
+     "say": "LoRA 的初始化：A 随机，B 全是 0。",
+     "en": "LoRA's initialization: A is random, B is all zeros."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这样第一步时 BA 等于 0，模型和预训练的一模一样。",
+   "chunks": [
+    {
+     "zh": "这样第一步时 BA 等于 0，模型和预训练的一模一样。",
+     "say": "这样第一步时 B A 等于 0，模型和预训练的一模一样。",
+     "en": "So at step one BA = 0, and the model is exactly the pretrained one."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "训练从原模型出发，不会一上来就被一条随机的旁路搅乱。",
+   "chunks": [
+    {
+     "zh": "训练从原模型出发，",
+     "say": "训练从原模型出发，",
+     "en": "Training starts from the original model"
+    },
+    {
+     "zh": "不会一上来就被一条随机的旁路搅乱。",
+     "say": "不会一上来就被一条随机的旁路搅乱。",
+     "en": "instead of being scrambled by a random side path right away."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "那为什么不把 A 也设成 0？看梯度。",
+   "chunks": [
+    {
+     "zh": "那为什么不把 A 也设成 0？看梯度。",
+     "say": "那为什么不把 A 也设成 0？看梯度。",
+     "en": "Then why not set A to zero too? Look at the gradients."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "对 h 的梯度记作 g，链式法则给出 B 和 A 各自的梯度。",
+   "chunks": [
+    {
+     "zh": "对 h 的梯度记作 g，",
+     "say": "对 h 的梯度记作 g，",
+     "en": "Call the gradient with respect to h g;"
+    },
+    {
+     "zh": "链式法则给出 B 和 A 各自的梯度。",
+     "say": "链式法则给出 B 和 A 各自的梯度。",
+     "en": "the chain rule gives the gradients of B and A."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "B 的梯度里乘着 Ax；A 的梯度里乘着 B。",
+   "chunks": [
+    {
+     "zh": "B 的梯度里乘着 Ax；A 的梯度里乘着 B。",
+     "say": "B 的梯度里乘着 A x；A 的梯度里乘着 B。",
+     "en": "B's gradient is multiplied by Ax; A's gradient is multiplied by B."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "A 随机、B 为 0：第一步 B 有梯度，A 的梯度暂时是 0。",
+   "chunks": [
+    {
+     "zh": "A 随机、B 为 0：第一步 B 有梯度，",
+     "say": "A 随机、B 为 0：第一步 B 有梯度，",
+     "en": "A random, B zero: at step one B has a gradient,"
+    },
+    {
+     "zh": "A 的梯度暂时是 0。",
+     "say": "A 的梯度暂时是 0。",
+     "en": "while A's gradient is zero for now."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "B 一动起来，A 的梯度也就有了，两个一起学。",
+   "chunks": [
+    {
+     "zh": "B 一动起来，A 的梯度也就有了，两个一起学。",
+     "say": "B 一动起来，A 的梯度也就有了，两个一起学。",
+     "en": "Once B moves, A gets a gradient too, and both learn together."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两个都是 0：Ax 是 0，B 也是 0，两个梯度都是 0，永远学不动。",
+   "chunks": [
+    {
+     "zh": "两个都是 0：Ax 是 0，B 也是 0，两个梯度都是 0，",
+     "say": "两个都是 0：A x 是 0，B 也是 0，两个梯度都是 0，",
+     "en": "Both zero: Ax is 0 and B is 0, so both gradients are 0,"
+    },
+    {
+     "zh": "永远学不动。",
+     "say": "永远学不动。",
+     "en": "and nothing ever learns."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "做个小实验：用秩 2 的 LoRA，去拟合一个 8 乘 8 的目标改动。",
+   "chunks": [
+    {
+     "zh": "做个小实验：用秩 2 的 LoRA，",
+     "say": "做个小实验：用秩 2 的 LoRA，",
+     "en": "A small experiment: a rank-2 LoRA"
+    },
+    {
+     "zh": "去拟合一个 8 乘 8 的目标改动。",
+     "say": "去拟合一个 8 乘 8 的目标改动。",
+     "en": "fitting an 8 × 8 target change."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "A 随机、B 为 0：损失从 1 出发，稳稳降到接近 0。",
+   "chunks": [
+    {
+     "zh": "A 随机、B 为 0：损失从 1 出发，稳稳降到接近 0。",
+     "say": "A 随机、B 为 0：损失从 1 出发，稳稳降到接近 0。",
+     "en": "A random, B zero: the loss starts at 1 and steadily falls to near 0."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两个都是 0：损失一直停在 1，一步都没动。",
+   "chunks": [
+    {
+     "zh": "两个都是 0：损失一直停在 1，一步都没动。",
+     "say": "两个都是 0：损失一直停在 1，一步都没动。",
+     "en": "Both zero: the loss stays at 1 and never moves."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "两个都随机：也学得会，可一开局损失是 1.97，比不加 LoRA 还差。",
+   "chunks": [
+    {
+     "zh": "两个都随机：也学得会，可一开局损失是 1.97，",
+     "say": "两个都随机：也学得会，可一开局损失是一点九七，",
+     "en": "Both random: it still learns, but it starts at a loss of 1.97,"
+    },
+    {
+     "zh": "比不加 LoRA 还差。",
+     "say": "比不加 LoRA 还差。",
+     "en": "worse than having no LoRA at all."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "放到大模型上，这等于第一步就把预训练学到的能力搅乱了。",
+   "chunks": [
+    {
+     "zh": "放到大模型上，",
+     "say": "放到大模型上，",
+     "en": "In a large model,"
+    },
+    {
+     "zh": "这等于第一步就把预训练学到的能力搅乱了。",
+     "say": "这等于第一步就把预训练学到的能力搅乱了。",
+     "en": "that means scrambling what pretraining learned at the very first step."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "PEFT 默认 A 用 Kaiming 均匀分布，论文里 A 用高斯分布，B 都是 0。",
+   "chunks": [
+    {
+     "zh": "PEFT 默认 A 用 Kaiming 均匀分布，",
+     "say": "PEFT 默认 A 用凯明均匀分布，",
+     "en": "PEFT initializes A with Kaiming uniform by default,"
+    },
+    {
+     "zh": "论文里 A 用高斯分布，B 都是 0。",
+     "say": "论文里 A 用高斯分布，B 都是 0。",
+     "en": "the paper uses Gaussian for A; B is zero in both."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：A、B 都初始化成 0 最保险。其实这样梯度全是 0，学不动。",
+   "chunks": [
+    {
+     "zh": "常见误解：A、B 都初始化成 0 最保险。",
+     "say": "常见误解：A、B 都初始化成 0 最保险。",
+     "en": "Common misconception: initializing both A and B to zero is safest."
+    },
+    {
+     "zh": "其实这样梯度全是 0，学不动。",
+     "say": "其实这样梯度全是 0，学不动。",
+     "en": "In fact all gradients are zero and nothing learns."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "实际的前向还多一个缩放系数：α 除以 r。",
+   "chunks": [
+    {
+     "zh": "实际的前向还多一个缩放系数：α 除以 r。",
+     "say": "实际的前向还多一个缩放系数：阿尔法除以 r。",
+     "en": "The real forward pass has one more scale factor: α divided by r."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "r 是旁路的宽度，α 是一个常数，两者一除，决定旁路的「音量」。",
+   "chunks": [
+    {
+     "zh": "r 是旁路的宽度，α 是一个常数，两者一除，",
+     "say": "r 是旁路的宽度，阿尔法是一个常数，两者一除，",
+     "en": "r is the side path's width, α is a constant; their ratio"
+    },
+    {
+     "zh": "决定旁路的「音量」。",
+     "say": "决定旁路的「音量」。",
+     "en": "sets the side path's volume."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么要除以 r？这样换 r 的时候，不用重新调学习率。",
+   "chunks": [
+    {
+     "zh": "为什么要除以 r？这样换 r 的时候，",
+     "say": "为什么要除以 r？这样换 r 的时候，",
+     "en": "Why divide by r? So that when you change r,"
+    },
+    {
+     "zh": "不用重新调学习率。",
+     "say": "不用重新调学习率。",
+     "en": "you don't have to retune the learning rate."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "论文发现：用 Adam 时，调 α 基本等于调学习率；他们把 α 设成第一次试的 r，就不再调了。",
+   "chunks": [
+    {
+     "zh": "论文发现：用 Adam 时，调 α 基本等于调学习率；",
+     "say": "论文发现：用 Adam 时，调阿尔法基本等于调学习率；",
+     "en": "The paper found that with Adam, tuning α is roughly the same as tuning the learning rate;"
+    },
+    {
+     "zh": "他们把 α 设成第一次试的 r，就不再调了。",
+     "say": "他们把阿尔法设成第一次试的 r，就不再调了。",
+     "en": "they set α to the first r they tried and never tuned it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以常见做法是固定 α 和 r 的比例：α 等于 r，或者 α 等于 2r。",
+   "chunks": [
+    {
+     "zh": "所以常见做法是固定 α 和 r 的比例：α 等于 r，",
+     "say": "所以常见做法是固定阿尔法和 r 的比例：阿尔法等于 r，",
+     "en": "So the common practice is a fixed α-to-r ratio: α = r"
+    },
+    {
+     "zh": "或者 α 等于 2r。",
+     "say": "或者阿尔法等于 2 倍的 r。",
+     "en": "or α = 2r."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "QLoRA 的论文用的是 r 等于 64、α 等于 16，缩放系数只有 0.25。",
+   "chunks": [
+    {
+     "zh": "QLoRA 的论文用的是 r 等于 64、α 等于 16，",
+     "say": "Q LoRA 的论文用的是 r 等于 64、阿尔法等于 16，",
+     "en": "The QLoRA paper uses r = 64 and α = 16,"
+    },
+    {
+     "zh": "缩放系数只有 0.25。",
+     "say": "缩放系数只有零点二五。",
+     "en": "a scale factor of just 0.25."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "把缩放系数画出来：α 固定为 16，r 从 4 加到 128。",
+   "chunks": [
+    {
+     "zh": "把缩放系数画出来：α 固定为 16，",
+     "say": "把缩放系数画出来：阿尔法固定为 16，",
+     "en": "Let's plot the scale factor: with α fixed at 16,"
+    },
+    {
+     "zh": "r 从 4 加到 128。",
+     "say": "r 从 4 加到 128。",
+     "en": "r goes from 4 up to 128."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "α 除以 r 掉得很快：r 一大，旁路就被压得很小。",
+   "chunks": [
+    {
+     "zh": "α 除以 r 掉得很快：r 一大，旁路就被压得很小。",
+     "say": "阿尔法除以 r 掉得很快：r 一大，旁路就被压得很小。",
+     "en": "α/r drops fast: as r grows, the side path gets squeezed very small."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "rsLoRA 的论文发现，这会让大 rank 的 LoRA 学得慢、效果上不去；改成除以根号 r 更稳。",
+   "chunks": [
+    {
+     "zh": "rsLoRA 的论文发现，",
+     "say": "rs LoRA 的论文发现，",
+     "en": "The rsLoRA paper found"
+    },
+    {
+     "zh": "这会让大 rank 的 LoRA 学得慢、效果上不去；",
+     "say": "这会让大 rank 的 LoRA 学得慢、效果上不去；",
+     "en": "this makes high-rank LoRA learn slowly and plateau;"
+    },
+    {
+     "zh": "改成除以根号 r 更稳。",
+     "say": "改成除以根号 r 更稳。",
+     "en": "dividing by √r instead is more stable."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "在 PEFT 里打开 use_rslora，缩放就从 α/r 变成 α/√r。",
+   "chunks": [
+    {
+     "zh": "在 PEFT 里打开 use_rslora，",
+     "say": "在 PEFT 里打开 use rs LoRA，",
+     "en": "Turn on use_rslora in PEFT,"
+    },
+    {
+     "zh": "缩放就从 α/r 变成 α/√r。",
+     "say": "缩放就从阿尔法除以 r，变成阿尔法除以根号 r。",
+     "en": "and the scale changes from α/r to α/√r."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "r 选多大？LoRA 论文里，只改 Wq 和 Wv 时，r 等于 1 就已经够用。",
+   "chunks": [
+    {
+     "zh": "r 选多大？LoRA 论文里，只改 Wq 和 Wv 时，",
+     "say": "r 选多大？LoRA 论文里，只改 W q 和 W v 时，",
+     "en": "How big should r be? In the LoRA paper, adapting only Wq and Wv,"
+    },
+    {
+     "zh": "r 等于 1 就已经够用。",
+     "say": "r 等于 1 就已经够用。",
+     "en": "r = 1 was already enough."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "QLoRA 发现：所有线性层都挂上以后，r 的大小对结果影响不大，关键是挂在哪些层。",
+   "chunks": [
+    {
+     "zh": "QLoRA 发现：所有线性层都挂上以后，",
+     "say": "Q LoRA 发现：所有线性层都挂上以后，",
+     "en": "QLoRA found that once LoRA is on every linear layer,"
+    },
+    {
+     "zh": "r 的大小对结果影响不大，关键是挂在哪些层。",
+     "say": "r 的大小对结果影响不大，关键是挂在哪些层。",
+     "en": "r barely matters; what matters is which layers you adapt."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "框架默认 r 等于 8；可以从 8 或 16 开始，效果不够再加，同时盯着验证集。",
+   "chunks": [
+    {
+     "zh": "框架默认 r 等于 8；可以从 8 或 16 开始，",
+     "say": "框架默认 r 等于 8；可以从 8 或 16 开始，",
+     "en": "Frameworks default to r = 8; start from 8 or 16,"
+    },
+    {
+     "zh": "效果不够再加，同时盯着验证集。",
+     "say": "效果不够再加，同时盯着验证集。",
+     "en": "increase it if needed, and watch the validation set."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：r 越大越接近全量微调，就越好。其实挂对位置更重要。",
+   "chunks": [
+    {
+     "zh": "常见误解：r 越大越接近全量微调，就越好。",
+     "say": "常见误解：r 越大越接近全量微调，就越好。",
+     "en": "Common misconception: bigger r is closer to full fine-tuning, so it's better."
+    },
+    {
+     "zh": "其实挂对位置更重要。",
+     "say": "其实挂对位置更重要。",
+     "en": "In fact, where you attach LoRA matters more."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "要点回顾：α/r 是缩放，换 r 时保持比例；挂满线性层比加大 r 更有效。",
+   "chunks": [
+    {
+     "zh": "要点回顾：α/r 是缩放，换 r 时保持比例；",
+     "say": "要点回顾：阿尔法除以 r 是缩放，换 r 时保持比例；",
+     "en": "Recap: α/r is a scale; keep the ratio when changing r;"
+    },
+    {
+     "zh": "挂满线性层比加大 r 更有效。",
+     "say": "挂满线性层，比加大 r 更有效。",
+     "en": "covering all linear layers beats raising r."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "回到显存：LoRA 到底省了什么？",
+   "chunks": [
+    {
+     "zh": "回到显存：LoRA 到底省了什么？",
+     "say": "回到显存：LoRA 到底省了什么？",
+     "en": "Back to memory: what does LoRA actually save?"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "全量微调：权重、梯度、主权重和 Adam 状态，一共约 122 GB。",
+   "chunks": [
+    {
+     "zh": "全量微调：权重、梯度、主权重和 Adam 状态，",
+     "say": "全量微调：权重、梯度、主权重和 Adam 状态，",
+     "en": "Full fine-tuning: weights, gradients, master weights and Adam states,"
+    },
+    {
+     "zh": "一共约 122 GB。",
+     "say": "一共约 122 GB。",
+     "en": "about 122 GB in total."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "LoRA：底座权重还在，BF16 存着，76 亿乘 2 字节，约 15.2 GB，一点没少。",
+   "chunks": [
+    {
+     "zh": "LoRA：底座权重还在，BF16 存着，76 亿乘 2 字节，",
+     "say": "LoRA：底座权重还在，BF 16 存着，76 亿乘 2 字节，",
+     "en": "LoRA: the base weights are still there in BF16, 7.6 billion × 2 bytes,"
+    },
+    {
+     "zh": "约 15.2 GB，一点没少。",
+     "say": "约十五点二 GB，一点没少。",
+     "en": "about 15.2 GB, not reduced at all."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "省掉的是梯度和优化器状态：只有 LoRA 自己的参数才需要它们。",
+   "chunks": [
+    {
+     "zh": "省掉的是梯度和优化器状态：",
+     "say": "省掉的是梯度和优化器状态：",
+     "en": "What's saved is gradients and optimizer states:"
+    },
+    {
+     "zh": "只有 LoRA 自己的参数才需要它们。",
+     "say": "只有 LoRA 自己的参数才需要它们。",
+     "en": "only LoRA's own parameters need them."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "r 等于 16 挂满 7 种线性层，LoRA 约 4037 万个参数，乘 16 字节，约 0.65 GB。",
+   "chunks": [
+    {
+     "zh": "r 等于 16 挂满 7 种线性层，",
+     "say": "r 等于 16 挂满 7 种线性层，",
+     "en": "With r = 16 on all 7 kinds of linear layers,"
+    },
+    {
+     "zh": "LoRA 约 4037 万个参数，乘 16 字节，约 0.65 GB。",
+     "say": "LoRA 约四千零三十七万个参数，乘 16 字节，约零点六五 GB。",
+     "en": "LoRA has about 40.37 million parameters; × 16 bytes ≈ 0.65 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "从 122 GB 降到约 16 GB，一张 H20 就装得下。",
+   "chunks": [
+    {
+     "zh": "从 122 GB 降到约 16 GB，一张 H20 就装得下。",
+     "say": "从 122 GB 降到约 16 GB，一张 H 20 就装得下。",
+     "en": "From 122 GB down to about 16 GB: a single H20 can hold it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "但激活没有省：反向传播还要穿过冻住的层，才能把梯度传给前面的 LoRA。",
+   "chunks": [
+    {
+     "zh": "但激活没有省：反向传播还要穿过冻住的层，",
+     "say": "但激活没有省：反向传播还要穿过冻住的层，",
+     "en": "But activations aren't saved: backprop still has to pass through the frozen layers"
+    },
+    {
+     "zh": "才能把梯度传给前面的 LoRA。",
+     "say": "才能把梯度传给前面的 LoRA。",
+     "en": "to deliver gradients to the earlier LoRA modules."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "QLoRA 论文量过 7B：LoRA 参数只占 26 MB，传到 LoRA 输入的梯度却有 567 MB。",
+   "chunks": [
+    {
+     "zh": "QLoRA 论文量过 7B：LoRA 参数只占 26 MB，",
+     "say": "Q LoRA 论文量过 7B：LoRA 参数只占 26 MB，",
+     "en": "The QLoRA paper measured a 7B model: LoRA parameters take only 26 MB,"
+    },
+    {
+     "zh": "传到 LoRA 输入的梯度却有 567 MB。",
+     "say": "传到 LoRA 输入的梯度却有 567 MB。",
+     "en": "but the gradients flowing into LoRA's inputs take 567 MB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以序列一长，激活就成了大头，要靠梯度检查点这类办法来省。",
+   "chunks": [
+    {
+     "zh": "所以序列一长，激活就成了大头，",
+     "say": "所以序列一长，激活就成了大头，",
+     "en": "So with long sequences, activations become the bulk,"
+    },
+    {
+     "zh": "要靠梯度检查点这类办法来省。",
+     "say": "要靠梯度检查点这类办法来省。",
+     "en": "and tricks like gradient checkpointing are needed to save memory."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "那么下一步：既然底座冻住不动，能不能把它也压小？这就是 QLoRA。",
+   "chunks": [
+    {
+     "zh": "那么下一步：既然底座冻住不动，能不能把它也压小？",
+     "say": "那么下一步：既然底座冻住不动，能不能把它也压小？",
+     "en": "Next step: since the base is frozen, can we shrink it too?"
+    },
+    {
+     "zh": "这就是 QLoRA。",
+     "say": "这就是 Q LoRA。",
+     "en": "That's QLoRA."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "QLoRA 的思路：底座既然只读不写，就用 4 bit 存；LoRA 照常用 BF16 训练。",
+   "chunks": [
+    {
+     "zh": "QLoRA 的思路：底座既然只读不写，就用 4 bit 存；",
+     "say": "Q LoRA 的思路：底座既然只读不写，就用 4 bit 存；",
+     "en": "QLoRA's idea: the base is read-only, so store it in 4 bits;"
+    },
+    {
+     "zh": "LoRA 照常用 BF16 训练。",
+     "say": "LoRA 照常用 BF 16 训练。",
+     "en": "LoRA still trains in BF16 as usual."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "量化按块来：每 64 个权重一块，这里只画其中 8 个。",
+   "chunks": [
+    {
+     "zh": "量化按块来：每 64 个权重一块，这里只画其中 8 个。",
+     "say": "量化按块来：每 64 个权重一块，这里只画其中 8 个。",
+     "en": "Quantization works in blocks of 64 weights; here we draw just 8."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "找出这块里绝对值最大的数，0.47；每个权重都除以它，缩到负 1 到 1 之间。",
+   "chunks": [
+    {
+     "zh": "找出这块里绝对值最大的数，0.47；",
+     "say": "找出这块里绝对值最大的数，零点四七；",
+     "en": "Find the largest absolute value in the block, 0.47;"
+    },
+    {
+     "zh": "每个权重都除以它，缩到负 1 到 1 之间。",
+     "say": "每个权重都除以它，缩到负 1 到 1 之间。",
+     "en": "divide every weight by it to scale into -1 to 1."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "4 bit 只有 16 个格子可放。权重大致是正态分布：中间密，两头稀。",
+   "chunks": [
+    {
+     "zh": "4 bit 只有 16 个格子可放。权重大致是正态分布：",
+     "say": "4 bit 只有 16 个格子可放。权重大致是正态分布：",
+     "en": "4 bits give only 16 slots. Weights are roughly normally distributed:"
+    },
+    {
+     "zh": "中间密，两头稀。",
+     "say": "中间密，两头稀。",
+     "en": "dense in the middle, sparse at the tails."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "NF4 按正态分布的分位数放这 16 个格子：中间挤得密，两头放得疏。",
+   "chunks": [
+    {
+     "zh": "NF4 按正态分布的分位数放这 16 个格子：",
+     "say": "NF 4 按正态分布的分位数放这 16 个格子：",
+     "en": "NF4 places the 16 slots at quantiles of the normal distribution:"
+    },
+    {
+     "zh": "中间挤得密，两头放得疏。",
+     "say": "中间挤得密，两头放得疏。",
+     "en": "packed tight in the middle, spread out at the tails."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "它故意不对称：负数 7 个、正数 8 个，再加一个精确的 0。",
+   "chunks": [
+    {
+     "zh": "它故意不对称：负数 7 个、正数 8 个，",
+     "say": "它故意不对称：负数 7 个、正数 8 个，",
+     "en": "It's deliberately asymmetric: 7 negative, 8 positive,"
+    },
+    {
+     "zh": "再加一个精确的 0。",
+     "say": "再加一个精确的 0。",
+     "en": "plus an exact zero."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每个权重找最近的格子，只存格子的编号：0 到 15，正好 4 bit。",
+   "chunks": [
+    {
+     "zh": "每个权重找最近的格子，只存格子的编号：0 到 15，",
+     "say": "每个权重找最近的格子，只存格子的编号：0 到 15，",
+     "en": "Each weight snaps to the nearest slot and stores only its index, 0 to 15:"
+    },
+    {
+     "zh": "正好 4 bit。",
+     "say": "正好 4 bit。",
+     "en": "exactly 4 bits."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "用的时候反过来：编号查表，再乘回 0.47，就还原出权重，误差很小。",
+   "chunks": [
+    {
+     "zh": "用的时候反过来：编号查表，再乘回 0.47，",
+     "say": "用的时候反过来：编号查表，再乘回零点四七，",
+     "en": "To use it, reverse it: look up the index, multiply back by 0.47,"
+    },
+    {
+     "zh": "就还原出权重，误差很小。",
+     "say": "就还原出权重，误差很小。",
+     "en": "and you recover the weight with a small error."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可每一块还要存一个 absmax：32 位的浮点数，64 个权重分摊，每个权重多出 0.5 bit。",
+   "chunks": [
+    {
+     "zh": "可每一块还要存一个 absmax：32 位的浮点数，",
+     "say": "可每一块还要存一个 abs max：32 位的浮点数，",
+     "en": "But every block also stores an absmax, a 32-bit float;"
+    },
+    {
+     "zh": "64 个权重分摊，每个权重多出 0.5 bit。",
+     "say": "64 个权重分摊，每个权重多出零点五 bit。",
+     "en": "shared by 64 weights, that's 0.5 extra bits per weight."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "双重量化：把这些 absmax 再量化成 8 bit，每 256 个一组，每组再存一个 32 位的系数。",
+   "chunks": [
+    {
+     "zh": "双重量化：把这些 absmax 再量化成 8 bit，",
+     "say": "双重量化：把这些 abs max 再量化成 8 bit，",
+     "en": "Double quantization: quantize those absmax values to 8 bits,"
+    },
+    {
+     "zh": "每 256 个一组，每组再存一个 32 位的系数。",
+     "say": "每 256 个一组，每组再存一个 32 位的系数。",
+     "en": "in groups of 256, each group storing one 32-bit constant."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "开销变成 8/64 加 32/(64×256)，约 0.127 bit，每个参数省下 0.373 bit。",
+   "chunks": [
+    {
+     "zh": "开销变成 8/64 加 32/(64×256)，约 0.127 bit，",
+     "say": "开销变成 64 分之 8，加上 64 乘 256 分之 32，约零点一二七 bit，",
+     "en": "The overhead becomes 8/64 + 32/(64×256) ≈ 0.127 bits,"
+    },
+    {
+     "zh": "每个参数省下 0.373 bit。",
+     "say": "每个参数省下零点三七三 bit。",
+     "en": "saving 0.373 bits per parameter."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "放到 65B 的模型上，大约能省下 3 GB。",
+   "chunks": [
+    {
+     "zh": "放到 65B 的模型上，大约能省下 3 GB。",
+     "say": "放到 65B 的模型上，大约能省下 3 GB。",
+     "en": "On a 65B model, that saves about 3 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前向时，每一层临时把 NF4 反量化成 BF16 去做乘法，用完就扔。",
+   "chunks": [
+    {
+     "zh": "前向时，",
+     "say": "前向时，",
+     "en": "In the forward pass,"
+    },
+    {
+     "zh": "每一层临时把 NF4 反量化成 BF16 去做乘法，",
+     "say": "每一层临时把 NF 4 反量化成 BF 16 去做乘法，",
+     "en": "each layer temporarily dequantizes NF4 to BF16 for the matmul"
+    },
+    {
+     "zh": "用完就扔。",
+     "say": "用完就扔。",
+     "en": "and then throws it away."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "梯度照样穿过这一层，传给前面；但 W 本身不算梯度，只更新 LoRA。",
+   "chunks": [
+    {
+     "zh": "梯度照样穿过这一层，传给前面；但 W 本身不算梯度，",
+     "say": "梯度照样穿过这一层，传给前面；但 W 本身不算梯度，",
+     "en": "Gradients still pass through the layer to earlier ones; but W itself gets no gradient,"
+    },
+    {
+     "zh": "只更新 LoRA。",
+     "say": "只更新 LoRA。",
+     "en": "only LoRA is updated."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第三招是分页优化器：显存突然不够时，把优化器状态挪到 CPU 内存，用到时再搬回来。",
+   "chunks": [
+    {
+     "zh": "第三招是分页优化器：显存突然不够时，",
+     "say": "第三招是分页优化器：显存突然不够时，",
+     "en": "The third trick is paged optimizers: when GPU memory suddenly runs short,"
+    },
+    {
+     "zh": "把优化器状态挪到 CPU 内存，用到时再搬回来。",
+     "say": "把优化器状态挪到 CPU 内存，用到时再搬回来。",
+     "en": "optimizer states move to CPU RAM and come back when needed."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "三招合起来，65B 模型的微调从 780 GB 以上降到 48 GB 以内，一张卡就够。",
+   "chunks": [
+    {
+     "zh": "三招合起来，",
+     "say": "三招合起来，",
+     "en": "With all three tricks,"
+    },
+    {
+     "zh": "65B 模型的微调从 780 GB 以上降到 48 GB 以内，",
+     "say": "65B 模型的微调，从 780 GB 以上降到 48 GB 以内，",
+     "en": "fine-tuning a 65B model drops from over 780 GB to under 48 GB:"
+    },
+    {
+     "zh": "一张卡就够。",
+     "say": "一张卡就够。",
+     "en": "a single GPU is enough."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "放到 Omni 的语言模型上：Transformer 层压成 NF4，底座从 15.2 GB 降到约 5.5 GB。",
+   "chunks": [
+    {
+     "zh": "放到 Omni 的语言模型上：",
+     "say": "放到 Omni 的语言模型上：",
+     "en": "For Omni's language model:"
+    },
+    {
+     "zh": "Transformer 层压成 NF4，",
+     "say": "Transformer 层压成 NF 4，",
+     "en": "with the Transformer layers in NF4,"
+    },
+    {
+     "zh": "底座从 15.2 GB 降到约 5.5 GB。",
+     "say": "底座从十五点二 GB 降到约五点五 GB。",
+     "en": "the base shrinks from 15.2 GB to about 5.5 GB."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "还要注意：合并 LoRA 时，最好合到 16 位的底座上；直接并进 4 bit 的权重，会带来舍入误差。",
+   "chunks": [
+    {
+     "zh": "还要注意：合并 LoRA 时，最好合到 16 位的底座上；",
+     "say": "还要注意：合并 LoRA 时，最好合到 16 位的底座上；",
+     "en": "One caveat: merge LoRA into a 16-bit base;"
+    },
+    {
+     "zh": "直接并进 4 bit 的权重，会带来舍入误差。",
+     "say": "直接并进 4 bit 的权重，会带来舍入误差。",
+     "en": "merging straight into 4-bit weights introduces rounding errors."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "要点回顾：QLoRA 是 NF4 底座加双重量化加分页优化器，LoRA 本身仍是 BF16。",
+   "chunks": [
+    {
+     "zh": "要点回顾：",
+     "say": "要点回顾：",
+     "en": "Recap:"
+    },
+    {
+     "zh": "QLoRA 是 NF4 底座加双重量化加分页优化器，",
+     "say": "Q LoRA 是 NF 4 底座，加双重量化，加分页优化器，",
+     "en": "QLoRA is an NF4 base plus double quantization plus paged optimizers;"
+    },
+    {
+     "zh": "LoRA 本身仍是 BF16。",
+     "say": "LoRA 本身仍是 BF 16。",
+     "en": "the LoRA itself stays in BF16."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "最后落到 Omni。以 Qwen2.5-Omni-7B 为例，先看它由哪几块组成。",
+   "chunks": [
+    {
+     "zh": "最后落到 Omni。以 Qwen2.5-Omni-7B 为例，",
+     "say": "最后落到 Omni。以千问二点五 Omni 7B 为例，",
+     "en": "Finally, Omni. Taking Qwen2.5-Omni-7B as the example,"
+    },
+    {
+     "zh": "先看它由哪几块组成。",
+     "say": "先看它由哪几块组成。",
+     "en": "let's see what parts it's made of."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Thinker 负责理解：视觉和音频编码器各 32 层，各接一个投影层，把特征变成 3584 维。",
+   "chunks": [
+    {
+     "zh": "Thinker 负责理解：视觉和音频编码器各 32 层，",
+     "say": "Thinker 负责理解：视觉和音频编码器各 32 层，",
+     "en": "The Thinker understands: vision and audio encoders, 32 layers each,"
+    },
+    {
+     "zh": "各接一个投影层，把特征变成 3584 维。",
+     "say": "各接一个投影层，把特征变成三千五百八十四维。",
+     "en": "each followed by a projector that maps features to 3584 dimensions."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "投影后的特征和文字 token 排在一起，送进 28 层的语言模型。",
+   "chunks": [
+    {
+     "zh": "投影后的特征和文字 token 排在一起，",
+     "say": "投影后的特征和文字 token 排在一起，",
+     "en": "The projected features line up with the text tokens"
+    },
+    {
+     "zh": "送进 28 层的语言模型。",
+     "say": "送进 28 层的语言模型。",
+     "en": "and go into the 28-layer language model."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Talker 负责说话：一个 24 层的小模型，再加一个把语音 token 变成波形的声码器。",
+   "chunks": [
+    {
+     "zh": "Talker 负责说话：一个 24 层的小模型，",
+     "say": "Talker 负责说话：一个 24 层的小模型，",
+     "en": "The Talker speaks: a small 24-layer model,"
+    },
+    {
+     "zh": "再加一个把语音 token 变成波形的声码器。",
+     "say": "再加一个把语音 token 变成波形的声码器。",
+     "en": "plus a vocoder that turns speech tokens into waveforms."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "LLaMA-Factory 和 ms-swift 的默认做法：视觉和音频编码器冻住。",
+   "chunks": [
+    {
+     "zh": "LLaMA-Factory 和 ms-swift 的默认做法：",
+     "say": "LLaMA Factory 和 ms swift 的默认做法：",
+     "en": "The default in LLaMA-Factory and ms-swift:"
+    },
+    {
+     "zh": "视觉和音频编码器冻住。",
+     "say": "视觉和音频编码器冻住。",
+     "en": "freeze the vision and audio encoders."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "投影层默认也冻住。",
+   "chunks": [
+    {
+     "zh": "投影层默认也冻住。",
+     "say": "投影层默认也冻住。",
+     "en": "The projectors are frozen by default too."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "LoRA 挂在语言模型的全部线性层上：注意力的 q、k、v、o，加上 MLP 的 gate、up、down。",
+   "chunks": [
+    {
+     "zh": "LoRA 挂在语言模型的全部线性层上：",
+     "say": "LoRA 挂在语言模型的全部线性层上：",
+     "en": "LoRA goes on every linear layer of the language model:"
+    },
+    {
+     "zh": "注意力的 q、k、v、o，",
+     "say": "注意力的 q、k、v、o，",
+     "en": "attention's q, k, v and o,"
+    },
+    {
+     "zh": "加上 MLP 的 gate、up、down。",
+     "say": "加上 MLP 的 gate、up、down。",
+     "en": "plus the MLP's gate, up and down."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "用 ms-swift 训练 Omni 时，Talker 和声码器不参与训练。",
+   "chunks": [
+    {
+     "zh": "用 ms-swift 训练 Omni 时，",
+     "say": "用 ms swift 训练 Omni 时，",
+     "en": "When training Omni with ms-swift,"
+    },
+    {
+     "zh": "Talker 和声码器不参与训练。",
+     "say": "Talker 和声码器不参与训练。",
+     "en": "the Talker and the vocoder are not trained."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么冻编码器？它们已经在大量图像和音频上训好，冻住更省显存，也不容易把感知能力改坏。",
+   "chunks": [
+    {
+     "zh": "为什么冻编码器？它们已经在大量图像和音频上训好，",
+     "say": "为什么冻编码器？它们已经在大量图像和音频上训好，",
+     "en": "Why freeze the encoders? They're already trained on huge amounts of images and audio;"
+    },
+    {
+     "zh": "冻住更省显存，也不容易把感知能力改坏。",
+     "say": "冻住更省显存，也不容易把感知能力改坏。",
+     "en": "freezing saves memory and avoids damaging their perception."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "如果你的图像和预训练差得很远，比如全是界面截图，可以放开投影层，或者给视觉编码器也挂 LoRA。",
+   "chunks": [
+    {
+     "zh": "如果你的图像和预训练差得很远，比如全是界面截图，",
+     "say": "如果你的图像和预训练差得很远，比如全是界面截图，",
+     "en": "If your images differ a lot from pretraining, say all UI screenshots,"
+    },
+    {
+     "zh": "可以放开投影层，或者给视觉编码器也挂 LoRA。",
+     "say": "可以放开投影层，或者给视觉编码器也挂 LoRA。",
+     "en": "you can unfreeze the projector or add LoRA to the vision encoder too."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "如果加了新的特殊 token，记得让词嵌入和输出层也参与训练，在 PEFT 里用 modules_to_save。",
+   "chunks": [
+    {
+     "zh": "如果加了新的特殊 token，",
+     "say": "如果加了新的特殊 token，",
+     "en": "If you add new special tokens,"
+    },
+    {
+     "zh": "记得让词嵌入和输出层也参与训练，",
+     "say": "记得让词嵌入和输出层也参与训练，",
+     "en": "remember to train the embeddings and output layer too,"
+    },
+    {
+     "zh": "在 PEFT 里用 modules_to_save。",
+     "say": "在 PEFT 里用 modules to save。",
+     "en": "using modules_to_save in PEFT."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "算一下 r 等于 16 时，语言模型每一层的 LoRA 参数。",
+   "chunks": [
+    {
+     "zh": "算一下 r 等于 16 时，",
+     "say": "算一下 r 等于 16 时，",
+     "en": "Let's count, with r = 16,"
+    },
+    {
+     "zh": "语言模型每一层的 LoRA 参数。",
+     "say": "语言模型每一层的 LoRA 参数。",
+     "en": "the LoRA parameters in each language model layer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每层约 144 万，28 层约 4037 万，只占语言模型 76 亿参数的 0.53%。",
+   "chunks": [
+    {
+     "zh": "每层约 144 万，28 层约 4037 万，",
+     "say": "每层约 144 万，28 层约四千零三十七万，",
+     "en": "About 1.44 million per layer, about 40.37 million over 28 layers,"
+    },
+    {
+     "zh": "只占语言模型 76 亿参数的 0.53%。",
+     "say": "只占语言模型 76 亿参数的百分之零点五三。",
+     "en": "only 0.53% of the language model's 7.6 billion parameters."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一个起步配置：编码器和投影层冻住，语言模型 all-linear，r 等于 16，α 等于 32。",
+   "chunks": [
+    {
+     "zh": "一个起步配置：编码器和投影层冻住，",
+     "say": "一个起步配置：编码器和投影层冻住，",
+     "en": "A starting config: freeze the encoders and projectors,"
+    },
+    {
+     "zh": "语言模型 all-linear，r 等于 16，α 等于 32。",
+     "say": "语言模型 all linear，r 等于 16，阿尔法等于 32。",
+     "en": "all-linear on the language model, r = 16, α = 32."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "学习率可以参考 QLoRA：7B 和 13B 用的是 2e-4；显存紧，就换成 QLoRA。",
+   "chunks": [
+    {
+     "zh": "学习率可以参考 QLoRA：7B 和 13B 用的是 2e-4；",
+     "say": "学习率可以参考 Q LoRA：7B 和 13B 用的是二乘十的负四次方；",
+     "en": "For the learning rate, follow QLoRA: 2e-4 for 7B and 13B;"
+    },
+    {
+     "zh": "显存紧，就换成 QLoRA。",
+     "say": "显存紧，就换成 Q LoRA。",
+     "en": "if memory is tight, switch to QLoRA."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：LoRA 只能挂在注意力上。原论文只研究了注意力，QLoRA 发现要挂满线性层才追得上全量。",
+   "chunks": [
+    {
+     "zh": "常见误解：LoRA 只能挂在注意力上。",
+     "say": "常见误解：LoRA 只能挂在注意力上。",
+     "en": "Common misconception: LoRA only belongs on attention."
+    },
+    {
+     "zh": "原论文只研究了注意力，",
+     "say": "原论文只研究了注意力，",
+     "en": "The original paper only studied attention;"
+    },
+    {
+     "zh": "QLoRA 发现要挂满线性层才追得上全量。",
+     "say": "Q LoRA 发现要挂满线性层，才追得上全量。",
+     "en": "QLoRA found you need all linear layers to match full fine-tuning."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "ΔW = BA：参数从 d×k 个变成 r×(d+k) 个",
+   "chunks": [
+    {
+     "zh": "ΔW = BA：参数从 d×k 个变成 r×(d+k) 个",
+     "say": "德尔塔 W 等于 B A：参数从 d 乘 k 个，变成 r 乘 d 加 k 个。",
+     "en": "ΔW = BA: parameters go from d×k to r×(d+k)"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "B 从 0 开始：起点就是原模型；A 随机，才学得动",
+   "chunks": [
+    {
+     "zh": "B 从 0 开始：起点就是原模型；A 随机，才学得动",
+     "say": "B 从 0 开始：起点就是原模型；A 随机，才学得动。",
+     "en": "B starts at 0 so you start from the original model; A is random so it can learn"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "缩放 α/r：换 r 时保持比例，常用 α = r 或 2r",
+   "chunks": [
+    {
+     "zh": "缩放 α/r：换 r 时保持比例，常用 α = r 或 2r",
+     "say": "缩放阿尔法除以 r：换 r 时保持比例，常用阿尔法等于 r 或 2 倍的 r。",
+     "en": "Scale α/r: keep the ratio when changing r; α = r or 2r is common"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "挂满所有线性层，比一味加大 r 更重要",
+   "chunks": [
+    {
+     "zh": "挂满所有线性层，比一味加大 r 更重要",
+     "say": "挂满所有线性层，比一味加大 r 更重要。",
+     "en": "Covering all linear layers matters more than raising r"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "QLoRA：NF4 底座 + 双重量化 + 分页优化器，LoRA 仍是 BF16",
+   "chunks": [
+    {
+     "zh": "QLoRA：NF4 底座 + 双重量化 + 分页优化器，",
+     "say": "Q LoRA：NF 4 底座，加双重量化，加分页优化器，",
+     "en": "QLoRA: NF4 base + double quantization + paged optimizers,"
+    },
+    {
+     "zh": "LoRA 仍是 BF16",
+     "say": "LoRA 仍是 BF 16。",
+     "en": "with LoRA still in BF16"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "微调 Omni：冻住编码器和投影层，LoRA 挂在语言模型上",
+   "chunks": [
+    {
+     "zh": "微调 Omni：冻住编码器和投影层，",
+     "say": "微调 Omni：冻住编码器和投影层，",
+     "en": "Fine-tuning Omni: freeze the encoders and projectors,"
+    },
+    {
+     "zh": "LoRA 挂在语言模型上",
+     "say": "LoRA 挂在语言模型上。",
+     "en": "put LoRA on the language model"
+    }
+   ]
+  }
+ ]
+}

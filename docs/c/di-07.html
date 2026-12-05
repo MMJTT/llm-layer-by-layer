@@ -809,8 +809,7 @@ AWQ 在 INT4 g32 下搜到的 α： {&#x27;L0.q/k/v&#x27;: 0.35, &#x27;L0.gate/u
 </code></pre>
 <p>加载：vLLM 会从 checkpoint 的 <code>quantization_config</code> 自动识别 AWQ/GPTQ 格式；需要显式指定时用 <code>--quantization awq</code>、<code>--quantization gptq</code> 等。完整可选值是 <code>vllm/model_executor/layers/quantization/__init__.py</code> 里的 <code>QuantizationMethods</code>，各版本会增删，比如 <code>bitsandbytes</code>、<code>gguf</code> 在 v0.11.0 的列表里有，在 v0.34.0 的列表里已经没有了。</p>
 <hr />
-<h2 id="di-07-s32">7.6 NF4 与 QLoRA</h2>
-<h3 id="di-07-s33">NF4（4-bit NormalFloat）</h3>
+<h2 id="di-07-s32">7.6 NF4 与 QLoRA</h2></div><figure class="vid" data-vid="lora"><div class="anim-bar"><span class="anim-tag vid-tag">讲解视频</span><b>LoRA 与 QLoRA：只训练一小块，就能微调大模型</b><span class="vid-meta">16:15 · 19.4 MB</span></div><div class="vid-box"><button type="button" class="vid-play" aria-label="播放讲解视频：LoRA 与 QLoRA：只训练一小块，就能微调大模型"><span class="vid-poster"></span><span class="vid-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span></button></div></figure><div class="md"><h3 id="di-07-s33">NF4（4-bit NormalFloat）</h3>
 <p>INT4 的 16 个格子是<strong>等间距</strong>的。可预训练权重大致服从零均值正态分布：中间密、两边稀。等间距格子在两边浪费、中间不够用。</p>
 <p><strong>分位数量化（quantile quantization）</strong>的想法：让每个格子里落入的值一样多（每个码被用到的概率相同，信息论意义上最优）。精确分位数对每个张量都要估计，太贵；但如果先把每个块（block size 64）除以它的 absmax 归一化到 <span class="mjx">\([-1,1]\)</span>，所有块就近似同一个分布，于是可以用<strong>标准正态分布的分位数</strong>一次性造好码本：</p>
 <p><span class="mjx d">\[q_i=\tfrac12\Big(Q_X\big(\tfrac{i}{2^k+1}\big)+Q_X\big(\tfrac{i+1}{2^k+1}\big)\Big)\]</span></p>

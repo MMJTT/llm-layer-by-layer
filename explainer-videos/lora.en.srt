@@ -1,0 +1,928 @@
+1
+00:00:00,050 --> 00:00:05,493
+LoRA and QLoRA: fine-tune a big model by training only a small piece
+
+2
+00:00:06,350 --> 00:00:12,197
+Full fine-tuning: every single weight in the model gets updated.
+
+3
+00:00:12,217 --> 00:00:14,999
+Take Qwen2.5-Omni-7B as an example:
+
+4
+00:00:15,020 --> 00:00:18,863
+its language model alone has about 7.6 billion parameters.
+
+5
+00:00:18,883 --> 00:00:20,279
+Training with Adam,
+
+6
+00:00:20,299 --> 00:00:26,197
+each parameter carries a gradient, an FP32 master copy and two moments.
+
+7
+00:00:26,217 --> 00:00:31,057
+That's 16 bytes per parameter: 7.6 billion × 16,
+
+8
+00:00:31,077 --> 00:00:33,818
+about 122 GB.
+
+9
+00:00:34,350 --> 00:00:40,263
+Before activations, that already overflows a 96 GB H20.
+
+10
+00:00:40,283 --> 00:00:42,365
+And every task you fine-tune
+
+11
+00:00:42,385 --> 00:00:46,342
+needs its own full 15 GB copy of the model.
+
+12
+00:00:46,583 --> 00:00:50,126
+LoRA's idea: freeze the original weights W₀,
+
+13
+00:00:50,146 --> 00:00:54,030
+and learn only a change, ΔW.
+
+14
+00:00:54,050 --> 00:00:59,897
+But ΔW is as big as W₀; learning it directly saves nothing.
+
+15
+00:00:59,917 --> 00:01:03,436
+The key: ΔW doesn't have to be an arbitrary matrix;
+
+16
+00:01:03,456 --> 00:01:05,921
+it can be low-rank.
+
+17
+00:01:05,983 --> 00:01:10,708
+First, let's make the word 'rank' clear with pictures.
+
+18
+00:01:11,450 --> 00:01:15,895
+A matrix is a transformation: it moves every point of the plane
+
+19
+00:01:15,915 --> 00:01:18,097
+to a new position.
+
+20
+00:01:18,117 --> 00:01:22,997
+This matrix shears the grid, but the plane is still a plane.
+
+21
+00:01:23,017 --> 00:01:28,574
+The output still fills the whole 2D plane, so its rank is 2.
+
+22
+00:01:29,317 --> 00:01:34,597
+Now this matrix: the whole plane gets squashed onto a single line.
+
+23
+00:01:34,617 --> 00:01:39,497
+Only one output direction is left, so its rank is 1.
+
+24
+00:01:39,517 --> 00:01:43,963
+A rank-1 matrix can always be written as a column times a row.
+
+25
+00:01:43,983 --> 00:01:49,989
+The column b sets which way the output moves; the row aᵀ
+
+26
+00:01:50,009 --> 00:01:53,286
+sets which direction of the input it looks at.
+
+27
+00:01:53,517 --> 00:01:59,497
+Scale up to 6 rows × 8 columns: column b on the left, row aᵀ on top.
+
+28
+00:01:59,517 --> 00:02:05,163
+Each cell is bᵢ times aⱼ, filled in row by row.
+
+29
+00:02:05,183 --> 00:02:10,886
+Every row is a multiple of aᵀ: all 48 numbers come from just 6 + 8,
+
+30
+00:02:10,906 --> 00:02:13,942
+that is, 14 numbers.
+
+31
+00:02:14,583 --> 00:02:19,431
+Add two such outer products and the rank is 2; add r of them,
+
+32
+00:02:19,451 --> 00:02:21,701
+and the rank is at most r.
+
+33
+00:02:21,950 --> 00:02:27,795
+As matrices: ΔW = BA, where B is d rows × r columns
+
+34
+00:02:27,815 --> 00:02:29,897
+and A is r rows × k columns.
+
+35
+00:02:29,917 --> 00:02:36,147
+Parameters to learn drop from d·k to r·(d + k).
+
+36
+00:02:36,683 --> 00:02:41,614
+Take a 4096 × 4096 projection matrix:
+
+37
+00:02:41,634 --> 00:02:45,330
+full fine-tuning learns 16.78 million parameters.
+
+38
+00:02:45,350 --> 00:02:51,952
+With r = 8 it's only 65,536: 256 times fewer,
+
+39
+00:02:51,972 --> 00:02:55,043
+just 0.39%.
+
+40
+00:02:56,283 --> 00:03:01,230
+LoRA adds a side path next to the original linear layer.
+
+41
+00:03:01,250 --> 00:03:07,864
+The main path is frozen W₀; the side path goes through A, then B; the two add up.
+
+42
+00:03:08,417 --> 00:03:11,203
+A compresses the k-dimensional input down to r dimensions,
+
+43
+00:03:11,223 --> 00:03:14,630
+like picking out the few directions that matter most.
+
+44
+00:03:14,650 --> 00:03:18,791
+For example, a 6-dim input is compressed by A into 2 numbers:
+
+45
+00:03:18,811 --> 00:03:21,666
+2.0 and -0.5.
+
+46
+00:03:21,717 --> 00:03:24,569
+B then expands those 2 numbers back to 6 dimensions;
+
+47
+00:03:24,589 --> 00:03:27,997
+that's the change the side path adds to the output.
+
+48
+00:03:28,017 --> 00:03:29,773
+Whatever the input,
+
+49
+00:03:29,793 --> 00:03:33,329
+the change can only land in the plane spanned by B's two columns:
+
+50
+00:03:33,349 --> 00:03:35,532
+that's what low-rank means.
+
+51
+00:03:36,183 --> 00:03:39,741
+Back to the plane, look at a rank-1 change:
+
+52
+00:03:39,761 --> 00:03:42,597
+W₀ plus b times aᵀ.
+
+53
+00:03:42,617 --> 00:03:47,797
+Points on the line where aᵀx = 0 don't move at all.
+
+54
+00:03:47,817 --> 00:03:52,490
+Every other point slides along b; the farther from the line,
+
+55
+00:03:52,510 --> 00:03:54,197
+the more it moves.
+
+56
+00:03:54,217 --> 00:03:58,687
+Transform the whole grid: the change has only one direction,
+
+57
+00:03:58,707 --> 00:04:01,843
+yet it acts on every input.
+
+58
+00:04:02,383 --> 00:04:05,597
+But why can the change be low-rank?
+
+59
+00:04:05,617 --> 00:04:09,821
+The LoRA paper's hypothesis: the weight change during fine-tuning
+
+60
+00:04:09,841 --> 00:04:12,097
+has a low intrinsic rank.
+
+61
+00:04:12,650 --> 00:04:18,493
+We measured it on the small model from the study site: before vs after full GRPO training,
+
+62
+00:04:18,513 --> 00:04:21,530
+the change in the v_proj weights.
+
+63
+00:04:21,550 --> 00:04:26,841
+Take its singular value decomposition: each bar is one direction's strength,
+
+64
+00:04:26,861 --> 00:04:28,897
+sorted from largest to smallest.
+
+65
+00:04:28,917 --> 00:04:34,868
+The top 8 directions hold 85% of the energy; the top 16,
+
+66
+00:04:34,888 --> 00:04:37,474
+94%.
+
+67
+00:04:37,517 --> 00:04:41,809
+For a random matrix of the same size and total strength,
+
+68
+00:04:41,829 --> 00:04:45,558
+the top 8 directions hold only 16%.
+
+69
+00:04:45,617 --> 00:04:49,519
+So approximating this change with a BA of rank 8 or 16
+
+70
+00:04:49,539 --> 00:04:52,123
+loses very little.
+
+71
+00:04:52,383 --> 00:04:55,657
+After training, you can add BA straight back into W₀:
+
+72
+00:04:55,677 --> 00:05:00,467
+inference is as fast as the original, with zero extra latency.
+
+73
+00:05:00,617 --> 00:05:03,478
+Or don't merge: one base model,
+
+74
+00:05:03,498 --> 00:05:08,397
+with several adapters of tens of MB each, swapped per task.
+
+75
+00:05:08,417 --> 00:05:14,018
+In the paper, GPT-3 with r = 4 on Wq and Wv only:
+
+76
+00:05:14,038 --> 00:05:18,063
+the checkpoint shrinks from 350 GB to 35 MB.
+
+77
+00:05:18,083 --> 00:05:23,827
+Training memory also drops from 1.2 TB to 350 GB.
+
+78
+00:05:24,883 --> 00:05:28,863
+LoRA's initialization: A is random, B is all zeros.
+
+79
+00:05:28,883 --> 00:05:34,397
+So at step one BA = 0, and the model is exactly the pretrained one.
+
+80
+00:05:34,417 --> 00:05:36,666
+Training starts from the original model
+
+81
+00:05:36,686 --> 00:05:40,706
+instead of being scrambled by a random side path right away.
+
+82
+00:05:41,250 --> 00:05:45,497
+Then why not set A to zero too? Look at the gradients.
+
+83
+00:05:45,517 --> 00:05:47,539
+Call the gradient with respect to h g;
+
+84
+00:05:47,559 --> 00:05:51,063
+the chain rule gives the gradients of B and A.
+
+85
+00:05:51,083 --> 00:05:56,031
+B's gradient is multiplied by Ax; A's gradient is multiplied by B.
+
+86
+00:05:56,083 --> 00:05:59,661
+A random, B zero: at step one B has a gradient,
+
+87
+00:05:59,681 --> 00:06:02,263
+while A's gradient is zero for now.
+
+88
+00:06:02,283 --> 00:06:07,763
+Once B moves, A gets a gradient too, and both learn together.
+
+89
+00:06:07,783 --> 00:06:13,343
+Both zero: Ax is 0 and B is 0, so both gradients are 0,
+
+90
+00:06:13,363 --> 00:06:15,515
+and nothing ever learns.
+
+91
+00:06:16,150 --> 00:06:19,258
+A small experiment: a rank-2 LoRA
+
+92
+00:06:19,278 --> 00:06:22,663
+fitting an 8 × 8 target change.
+
+93
+00:06:22,683 --> 00:06:28,730
+A random, B zero: the loss starts at 1 and steadily falls to near 0.
+
+94
+00:06:28,750 --> 00:06:34,063
+Both zero: the loss stays at 1 and never moves.
+
+95
+00:06:34,083 --> 00:06:38,857
+Both random: it still learns, but it starts at a loss of 1.97,
+
+96
+00:06:38,877 --> 00:06:41,454
+worse than having no LoRA at all.
+
+97
+00:06:41,517 --> 00:06:43,253
+In a large model,
+
+98
+00:06:43,273 --> 00:06:47,639
+that means scrambling what pretraining learned at the very first step.
+
+99
+00:06:47,883 --> 00:06:50,954
+PEFT initializes A with Kaiming uniform by default,
+
+100
+00:06:50,974 --> 00:06:55,253
+the paper uses Gaussian for A; B is zero in both.
+
+101
+00:06:55,517 --> 00:06:59,778
+Common misconception: initializing both A and B to zero is safest.
+
+102
+00:06:59,798 --> 00:07:04,093
+In fact all gradients are zero and nothing learns.
+
+103
+00:07:05,350 --> 00:07:10,663
+The real forward pass has one more scale factor: α divided by r.
+
+104
+00:07:10,683 --> 00:07:16,148
+r is the side path's width, α is a constant; their ratio
+
+105
+00:07:16,168 --> 00:07:18,397
+sets the side path's volume.
+
+106
+00:07:18,417 --> 00:07:22,143
+Why divide by r? So that when you change r,
+
+107
+00:07:22,163 --> 00:07:24,663
+you don't have to retune the learning rate.
+
+108
+00:07:24,683 --> 00:07:29,717
+The paper found that with Adam, tuning α is roughly the same as tuning the learning rate;
+
+109
+00:07:29,737 --> 00:07:34,989
+they set α to the first r they tried and never tuned it.
+
+110
+00:07:35,550 --> 00:07:40,781
+So the common practice is a fixed α-to-r ratio: α = r
+
+111
+00:07:40,801 --> 00:07:43,763
+or α = 2r.
+
+112
+00:07:43,783 --> 00:07:48,888
+The QLoRA paper uses r = 64 and α = 16,
+
+113
+00:07:48,908 --> 00:07:52,207
+a scale factor of just 0.25.
+
+114
+00:07:52,750 --> 00:07:57,031
+Let's plot the scale factor: with α fixed at 16,
+
+115
+00:07:57,051 --> 00:08:00,030
+r goes from 4 up to 128.
+
+116
+00:08:00,050 --> 00:08:05,663
+α/r drops fast: as r grows, the side path gets squeezed very small.
+
+117
+00:08:05,683 --> 00:08:07,904
+The rsLoRA paper found
+
+118
+00:08:07,924 --> 00:08:12,251
+this makes high-rank LoRA learn slowly and plateau;
+
+119
+00:08:12,271 --> 00:08:15,301
+dividing by √r instead is more stable.
+
+120
+00:08:15,350 --> 00:08:18,191
+Turn on use_rslora in PEFT,
+
+121
+00:08:18,211 --> 00:08:23,662
+and the scale changes from α/r to α/√r.
+
+122
+00:08:23,917 --> 00:08:28,629
+How big should r be? In the LoRA paper, adapting only Wq and Wv,
+
+123
+00:08:28,649 --> 00:08:31,230
+r = 1 was already enough.
+
+124
+00:08:31,250 --> 00:08:34,586
+QLoRA found that once LoRA is on every linear layer,
+
+125
+00:08:34,606 --> 00:08:40,389
+r barely matters; what matters is which layers you adapt.
+
+126
+00:08:40,450 --> 00:08:45,064
+Frameworks default to r = 8; start from 8 or 16,
+
+127
+00:08:45,084 --> 00:08:49,498
+increase it if needed, and watch the validation set.
+
+128
+00:08:49,750 --> 00:08:54,196
+Common misconception: bigger r is closer to full fine-tuning, so it's better.
+
+129
+00:08:54,216 --> 00:08:57,251
+In fact, where you attach LoRA matters more.
+
+130
+00:08:57,483 --> 00:09:02,671
+Recap: α/r is a scale; keep the ratio when changing r;
+
+131
+00:09:02,691 --> 00:09:06,975
+covering all linear layers beats raising r.
+
+132
+00:09:07,717 --> 00:09:10,930
+Back to memory: what does LoRA actually save?
+
+133
+00:09:10,950 --> 00:09:15,433
+Full fine-tuning: weights, gradients, master weights and Adam states,
+
+134
+00:09:15,453 --> 00:09:18,230
+about 122 GB in total.
+
+135
+00:09:18,250 --> 00:09:24,451
+LoRA: the base weights are still there in BF16, 7.6 billion × 2 bytes,
+
+136
+00:09:24,471 --> 00:09:28,063
+about 15.2 GB, not reduced at all.
+
+137
+00:09:28,083 --> 00:09:31,092
+What's saved is gradients and optimizer states:
+
+138
+00:09:31,112 --> 00:09:34,697
+only LoRA's own parameters need them.
+
+139
+00:09:34,717 --> 00:09:37,668
+With r = 16 on all 7 kinds of linear layers,
+
+140
+00:09:37,688 --> 00:09:44,863
+LoRA has about 40.37 million parameters; × 16 bytes ≈ 0.65 GB.
+
+141
+00:09:44,883 --> 00:09:51,314
+From 122 GB down to about 16 GB: a single H20 can hold it.
+
+142
+00:09:51,850 --> 00:09:56,538
+But activations aren't saved: backprop still has to pass through the frozen layers
+
+143
+00:09:56,558 --> 00:09:59,663
+to deliver gradients to the earlier LoRA modules.
+
+144
+00:09:59,683 --> 00:10:04,882
+The QLoRA paper measured a 7B model: LoRA parameters take only 26 MB,
+
+145
+00:10:04,902 --> 00:10:09,220
+but the gradients flowing into LoRA's inputs take 567 MB.
+
+146
+00:10:09,283 --> 00:10:12,949
+So with long sequences, activations become the bulk,
+
+147
+00:10:12,969 --> 00:10:16,463
+and tricks like gradient checkpointing are needed to save memory.
+
+148
+00:10:16,483 --> 00:10:22,275
+Next step: since the base is frozen, can we shrink it too?
+
+149
+00:10:22,295 --> 00:10:24,704
+That's QLoRA.
+
+150
+00:10:25,450 --> 00:10:30,991
+QLoRA's idea: the base is read-only, so store it in 4 bits;
+
+151
+00:10:31,011 --> 00:10:34,353
+LoRA still trains in BF16 as usual.
+
+152
+00:10:34,583 --> 00:10:41,130
+Quantization works in blocks of 64 weights; here we draw just 8.
+
+153
+00:10:41,150 --> 00:10:45,474
+Find the largest absolute value in the block, 0.47;
+
+154
+00:10:45,494 --> 00:10:50,433
+divide every weight by it to scale into -1 to 1.
+
+155
+00:10:50,483 --> 00:10:55,831
+4 bits give only 16 slots. Weights are roughly normally distributed:
+
+156
+00:10:55,851 --> 00:10:58,030
+dense in the middle, sparse at the tails.
+
+157
+00:10:58,050 --> 00:11:02,171
+NF4 places the 16 slots at quantiles of the normal distribution:
+
+158
+00:11:02,191 --> 00:11:05,563
+packed tight in the middle, spread out at the tails.
+
+159
+00:11:05,583 --> 00:11:09,255
+It's deliberately asymmetric: 7 negative, 8 positive,
+
+160
+00:11:09,275 --> 00:11:11,971
+plus an exact zero.
+
+161
+00:11:12,017 --> 00:11:17,925
+Each weight snaps to the nearest slot and stores only its index, 0 to 15:
+
+162
+00:11:17,945 --> 00:11:20,075
+exactly 4 bits.
+
+163
+00:11:20,317 --> 00:11:25,140
+To use it, reverse it: look up the index, multiply back by 0.47,
+
+164
+00:11:25,160 --> 00:11:29,078
+and you recover the weight with a small error.
+
+165
+00:11:29,617 --> 00:11:34,515
+But every block also stores an absmax, a 32-bit float;
+
+166
+00:11:34,535 --> 00:11:39,763
+shared by 64 weights, that's 0.5 extra bits per weight.
+
+167
+00:11:39,783 --> 00:11:43,290
+Double quantization: quantize those absmax values to 8 bits,
+
+168
+00:11:43,310 --> 00:11:49,097
+in groups of 256, each group storing one 32-bit constant.
+
+169
+00:11:49,117 --> 00:11:57,401
+The overhead becomes 8/64 + 32/(64×256) ≈ 0.127 bits,
+
+170
+00:11:57,421 --> 00:12:00,863
+saving 0.373 bits per parameter.
+
+171
+00:12:00,883 --> 00:12:06,298
+On a 65B model, that saves about 3 GB.
+
+172
+00:12:06,850 --> 00:12:08,078
+In the forward pass,
+
+173
+00:12:08,098 --> 00:12:13,033
+each layer temporarily dequantizes NF4 to BF16 for the matmul
+
+174
+00:12:13,053 --> 00:12:14,730
+and then throws it away.
+
+175
+00:12:14,750 --> 00:12:20,176
+Gradients still pass through the layer to earlier ones; but W itself gets no gradient,
+
+176
+00:12:20,196 --> 00:12:22,335
+only LoRA is updated.
+
+177
+00:12:22,583 --> 00:12:26,971
+The third trick is paged optimizers: when GPU memory suddenly runs short,
+
+178
+00:12:26,991 --> 00:12:32,530
+optimizer states move to CPU RAM and come back when needed.
+
+179
+00:12:32,550 --> 00:12:34,088
+With all three tricks,
+
+180
+00:12:34,108 --> 00:12:40,232
+fine-tuning a 65B model drops from over 780 GB to under 48 GB:
+
+181
+00:12:40,252 --> 00:12:42,454
+a single GPU is enough.
+
+182
+00:12:43,017 --> 00:12:45,655
+For Omni's language model:
+
+183
+00:12:45,675 --> 00:12:48,155
+with the Transformer layers in NF4,
+
+184
+00:12:48,175 --> 00:12:52,329
+the base shrinks from 15.2 GB to about 5.5 GB.
+
+185
+00:12:52,383 --> 00:12:57,232
+One caveat: merge LoRA into a 16-bit base;
+
+186
+00:12:57,252 --> 00:13:02,309
+merging straight into 4-bit weights introduces rounding errors.
+
+187
+00:13:02,550 --> 00:13:03,881
+Recap:
+
+188
+00:13:03,901 --> 00:13:09,644
+QLoRA is an NF4 base plus double quantization plus paged optimizers;
+
+189
+00:13:09,664 --> 00:13:12,837
+the LoRA itself stays in BF16.
+
+190
+00:13:13,583 --> 00:13:18,634
+Finally, Omni. Taking Qwen2.5-Omni-7B as the example,
+
+191
+00:13:18,654 --> 00:13:21,530
+let's see what parts it's made of.
+
+192
+00:13:21,550 --> 00:13:26,443
+The Thinker understands: vision and audio encoders, 32 layers each,
+
+193
+00:13:26,463 --> 00:13:31,897
+each followed by a projector that maps features to 3584 dimensions.
+
+194
+00:13:31,917 --> 00:13:35,441
+The projected features line up with the text tokens
+
+195
+00:13:35,461 --> 00:13:38,697
+and go into the 28-layer language model.
+
+196
+00:13:38,717 --> 00:13:42,999
+The Talker speaks: a small 24-layer model,
+
+197
+00:13:43,019 --> 00:13:47,097
+plus a vocoder that turns speech tokens into waveforms.
+
+198
+00:13:47,117 --> 00:13:49,945
+The default in LLaMA-Factory and ms-swift:
+
+199
+00:13:49,965 --> 00:13:52,863
+freeze the vision and audio encoders.
+
+200
+00:13:52,883 --> 00:13:55,430
+The projectors are frozen by default too.
+
+201
+00:13:55,450 --> 00:13:58,726
+LoRA goes on every linear layer of the language model:
+
+202
+00:13:58,746 --> 00:14:01,449
+attention's q, k, v and o,
+
+203
+00:14:01,469 --> 00:14:05,097
+plus the MLP's gate, up and down.
+
+204
+00:14:05,117 --> 00:14:07,629
+When training Omni with ms-swift,
+
+205
+00:14:07,649 --> 00:14:10,797
+the Talker and the vocoder are not trained.
+
+206
+00:14:10,817 --> 00:14:15,890
+Why freeze the encoders? They're already trained on huge amounts of images and audio;
+
+207
+00:14:15,910 --> 00:14:21,015
+freezing saves memory and avoids damaging their perception.
+
+208
+00:14:21,550 --> 00:14:27,006
+If your images differ a lot from pretraining, say all UI screenshots,
+
+209
+00:14:27,026 --> 00:14:32,297
+you can unfreeze the projector or add LoRA to the vision encoder too.
+
+210
+00:14:32,317 --> 00:14:34,838
+If you add new special tokens,
+
+211
+00:14:34,858 --> 00:14:38,195
+remember to train the embeddings and output layer too,
+
+212
+00:14:38,215 --> 00:14:41,601
+using modules_to_save in PEFT.
+
+213
+00:14:42,150 --> 00:14:44,384
+Let's count, with r = 16,
+
+214
+00:14:44,404 --> 00:14:47,563
+the LoRA parameters in each language model layer.
+
+215
+00:14:47,583 --> 00:14:52,782
+About 1.44 million per layer, about 40.37 million over 28 layers,
+
+216
+00:14:52,802 --> 00:14:58,554
+only 0.53% of the language model's 7.6 billion parameters.
+
+217
+00:14:59,217 --> 00:15:03,273
+A starting config: freeze the encoders and projectors,
+
+218
+00:15:03,293 --> 00:15:09,163
+all-linear on the language model, r = 16, α = 32.
+
+219
+00:15:09,183 --> 00:15:15,404
+For the learning rate, follow QLoRA: 2e-4 for 7B and 13B;
+
+220
+00:15:15,424 --> 00:15:18,532
+if memory is tight, switch to QLoRA.
+
+221
+00:15:19,083 --> 00:15:22,238
+Common misconception: LoRA only belongs on attention.
+
+222
+00:15:22,258 --> 00:15:24,621
+The original paper only studied attention;
+
+223
+00:15:24,641 --> 00:15:29,990
+QLoRA found you need all linear layers to match full fine-tuning.
+
+224
+00:15:30,250 --> 00:15:32,097
+Key takeaways
+
+225
+00:15:32,117 --> 00:15:39,163
+ΔW = BA: parameters go from d×k to r×(d+k)
+
+226
+00:15:39,183 --> 00:15:45,297
+B starts at 0 so you start from the original model; A is random so it can learn
+
+227
+00:15:45,317 --> 00:15:52,863
+Scale α/r: keep the ratio when changing r; α = r or 2r is common
+
+228
+00:15:52,883 --> 00:15:57,597
+Covering all linear layers matters more than raising r
+
+229
+00:15:57,617 --> 00:16:03,206
+QLoRA: NF4 base + double quantization + paged optimizers,
+
+230
+00:16:03,226 --> 00:16:05,763
+with LoRA still in BF16
+
+231
+00:16:05,783 --> 00:16:10,026
+Fine-tuning Omni: freeze the encoders and projectors,
+
+232
+00:16:10,046 --> 00:16:12,382
+put LoRA on the language model
+
