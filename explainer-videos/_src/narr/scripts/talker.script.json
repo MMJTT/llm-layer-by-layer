@@ -1,0 +1,2149 @@
+{
+ "items": [
+  {
+   "kind": "title",
+   "zh": "Omni 模型怎么开口说话｜Talker · 音频 codec · 残差向量量化 · 流式语音合成",
+   "chunks": [
+    {
+     "zh": "Omni 模型怎么开口说话｜Talker · 音频 codec",
+     "say": "Omni 模型怎么开口说话。Talker 和音频 codec，",
+     "en": "How Omni models speak | Talker · audio codec"
+    },
+    {
+     "zh": "残差向量量化 · 流式语音合成",
+     "say": "残差向量量化，还有流式语音合成。",
+     "en": "Residual vector quantization · streaming speech synthesis"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "前两集讲了 Omni 怎么看、怎么听。这一集讲另一半：它怎么开口说话。",
+   "chunks": [
+    {
+     "zh": "前两集讲了 Omni 怎么看、怎么听。这一集讲另一半：",
+     "say": "前两集讲了 Omni 怎么看、怎么听。这一集讲另一半：",
+     "en": "The last two episodes covered how Omni sees and hears. This one covers the other half:"
+    },
+    {
+     "zh": "它怎么开口说话。",
+     "say": "它怎么开口说话。",
+     "en": "how it speaks."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先回顾分工：Thinker 是大脑，读懂输入，一个字一个字写出回答。",
+   "chunks": [
+    {
+     "zh": "先回顾分工：Thinker 是大脑，读懂输入，",
+     "say": "先回顾分工：Thinker 是大脑，读懂输入，",
+     "en": "First, the division of labor: the Thinker is the brain; it understands the input"
+    },
+    {
+     "zh": "一个字一个字写出回答。",
+     "say": "一个字一个字写出回答。",
+     "en": "and writes the answer one token at a time."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Talker 是嘴巴：它接过 Thinker 给的信息，把回答变成声音。",
+   "chunks": [
+    {
+     "zh": "Talker 是嘴巴：它接过 Thinker 给的信息，",
+     "say": "Talker 是嘴巴：它接过 Thinker 给的信息，",
+     "en": "The Talker is the mouth: it takes what the Thinker gives it"
+    },
+    {
+     "zh": "把回答变成声音。",
+     "say": "把回答变成声音。",
+     "en": "and turns the answer into sound."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先听一段示例语音：",
+   "chunks": [
+    {
+     "zh": "先听一段示例语音：",
+     "say": "先听一段示例语音：",
+     "en": "Let's listen to a sample clip:"
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这段声音在电脑里是一串数，叫波形：每个数是某一刻气压的高低。",
+   "chunks": [
+    {
+     "zh": "这段声音在电脑里是一串数，叫波形：",
+     "say": "这段声音在电脑里是一串数，叫波形：",
+     "en": "Inside a computer this sound is a sequence of numbers, called a waveform:"
+    },
+    {
+     "zh": "每个数是某一刻气压的高低。",
+     "say": "每个数是某一刻气压的高低。",
+     "en": "each number is the air pressure at one instant."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Omni 输出的是 24 kHz 的声音：每秒 24000 个数，叫采样点。",
+   "chunks": [
+    {
+     "zh": "Omni 输出的是 24 kHz 的声音：每秒 24000 个数，",
+     "say": "Omni 输出的是 24 千赫兹的声音：每秒 24000 个数，",
+     "en": "Omni outputs 24 kHz audio: 24,000 numbers per second,"
+    },
+    {
+     "zh": "叫采样点。",
+     "say": "叫采样点。",
+     "en": "called samples."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这句 2.3 秒的话，就有大约 5 万 5 千个数。",
+   "chunks": [
+    {
+     "zh": "这句 2.3 秒的话，就有大约 5 万 5 千个数。",
+     "say": "这句 2 点 3 秒的话，就有大约 5 万 5 千个数。",
+     "en": "This 2.3-second sentence is about 55,000 numbers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "问题来了：语言模型一步只吐一个 token。",
+   "chunks": [
+    {
+     "zh": "问题来了：语言模型一步只吐一个 token。",
+     "say": "问题来了：语言模型一步只吐一个 token。",
+     "en": "Here's the problem: a language model emits one token per step."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "要是一步吐一个采样点，1 秒的声音就要走 24000 步。",
+   "chunks": [
+    {
+     "zh": "要是一步吐一个采样点，1 秒的声音就要走 24000 步。",
+     "say": "要是一步吐一个采样点，1 秒的声音就要走 24000 步。",
+     "en": "If each step emitted one sample, 1 second of audio would take 24,000 steps."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "而 Thinker 一秒才写几十个 token。照这样生成，根本跟不上实时说话。",
+   "chunks": [
+    {
+     "zh": "而 Thinker 一秒才写几十个 token。照这样生成，",
+     "say": "而 Thinker 一秒才写几十个 token。照这样生成，",
+     "en": "The Thinker writes only a few dozen tokens per second. Generating like that,"
+    },
+    {
+     "zh": "根本跟不上实时说话。",
+     "say": "根本跟不上实时说话。",
+     "en": "there's no way to keep up with real-time speech."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "还有一个难处：采样点是连续的小数，语言模型擅长的是从词表里挑一个编号。",
+   "chunks": [
+    {
+     "zh": "还有一个难处：采样点是连续的小数，",
+     "say": "还有一个难处：采样点是连续的小数，",
+     "en": "Another difficulty: samples are continuous decimals,"
+    },
+    {
+     "zh": "语言模型擅长的是从词表里挑一个编号。",
+     "say": "语言模型擅长的是从词表里挑一个编号。",
+     "en": "while language models are good at picking an ID from a vocabulary."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以要先想办法：把声音压成很少、而且是整数编号的 token。",
+   "chunks": [
+    {
+     "zh": "所以要先想办法：",
+     "say": "所以要先想办法：",
+     "en": "So first we need a way"
+    },
+    {
+     "zh": "把声音压成很少、而且是整数编号的 token。",
+     "say": "把声音压成很少、而且是整数编号的 token。",
+     "en": "to compress sound into few tokens that are integer IDs."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "干这件事的叫音频 codec。压出来的编号，叫语音 token，或者 codec 码。",
+   "chunks": [
+    {
+     "zh": "干这件事的叫音频 codec。压出来的编号，",
+     "say": "干这件事的叫音频 codec。压出来的编号，",
+     "en": "The thing that does this is an audio codec. The IDs it produces"
+    },
+    {
+     "zh": "叫语音 token，或者 codec 码。",
+     "say": "叫语音 token，或者 codec 码。",
+     "en": "are called speech tokens, or codec codes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "整条路分三步：Talker 写出语音 token；解码器把它还原成波形；喇叭放出来。",
+   "chunks": [
+    {
+     "zh": "整条路分三步：Talker 写出语音 token；",
+     "say": "整条路分三步：Talker 写出语音 token；",
+     "en": "The whole path has three steps: the Talker writes speech tokens;"
+    },
+    {
+     "zh": "解码器把它还原成波形；喇叭放出来。",
+     "say": "解码器把它还原成波形；喇叭放出来。",
+     "en": "a decoder turns them back into a waveform; the speaker plays it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一集先讲 codec，再按这三步走，并且分清 Qwen2.5-Omni 和 Qwen3-Omni 两代哪里不同。",
+   "chunks": [
+    {
+     "zh": "这一集先讲 codec，再按这三步走，",
+     "say": "这一集先讲 codec，再按这三步走，",
+     "en": "We'll cover the codec first, then walk through these three steps,"
+    },
+    {
+     "zh": "并且分清 Qwen2.5-Omni 和",
+     "say": "并且分清 Qwen 二点五 Omni 和",
+     "en": "and keep Qwen2.5-Omni and"
+    },
+    {
+     "zh": "Qwen3-Omni 两代哪里不同。",
+     "say": "Qwen 三 Omni 两代哪里不同。",
+     "en": "Qwen3-Omni apart: where the two generations differ."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先看 codec 的编码器：它把每一小段声音变成一个向量，这一小段叫一帧。",
+   "chunks": [
+    {
+     "zh": "先看 codec 的编码器：",
+     "say": "先看 codec 的编码器：",
+     "en": "Start with the codec's encoder:"
+    },
+    {
+     "zh": "它把每一小段声音变成一个向量，这一小段叫一帧。",
+     "say": "它把每一小段声音变成一个向量，这一小段叫一帧。",
+     "en": "it turns each short slice of sound into a vector; the slice is called a frame."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen3-Omni 的输出 codec 每 80 毫秒切一帧，一秒 12.5 帧。",
+   "chunks": [
+    {
+     "zh": "Qwen3-Omni 的输出 codec 每 80 毫秒切一帧，",
+     "say": "Qwen 三 Omni 的输出 codec 每 80 毫秒切一帧，",
+     "en": "Qwen3-Omni's output codec cuts a frame every 80 ms,"
+    },
+    {
+     "zh": "一秒 12.5 帧。",
+     "say": "一秒 12 点 5 帧。",
+     "en": "12.5 frames per second."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "80 毫秒在 24 kHz 下是 1920 个采样点，它们被压成一个向量。",
+   "chunks": [
+    {
+     "zh": "80 毫秒在 24 kHz 下是 1920 个采样点，",
+     "say": "80 毫秒在 24 千赫兹下是 1920 个采样点，",
+     "en": "At 24 kHz, 80 ms is 1,920 samples,"
+    },
+    {
+     "zh": "它们被压成一个向量。",
+     "say": "它们被压成一个向量。",
+     "en": "and they get compressed into one vector."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "可向量还是一串小数。要变成整数编号，靠的是码本。",
+   "chunks": [
+    {
+     "zh": "可向量还是一串小数。要变成整数编号，靠的是码本。",
+     "say": "可向量还是一串小数。要变成整数编号，靠的是码本。",
+     "en": "But a vector is still decimals. Turning it into an integer ID takes a codebook."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "码本就是一张事先学好的向量表：每一行叫一个码字，行号就是它的编号。",
+   "chunks": [
+    {
+     "zh": "码本就是一张事先学好的向量表：每一行叫一个码字，",
+     "say": "码本就是一张事先学好的向量表：每一行叫一个码字，",
+     "en": "A codebook is a learned table of vectors: each row is a codeword,"
+    },
+    {
+     "zh": "行号就是它的编号。",
+     "say": "行号就是它的编号。",
+     "en": "and the row number is its ID."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "玩具例子：向量只有 2 维，就是平面上的一个点。码本 4 个码字，编号 0 到 3。",
+   "chunks": [
+    {
+     "zh": "玩具例子：向量只有 2 维，就是平面上的一个点。",
+     "say": "玩具例子：向量只有 2 维，就是平面上的一个点。",
+     "en": "Toy example: the vector has only 2 dimensions, a point on a plane."
+    },
+    {
+     "zh": "码本 4 个码字，编号 0 到 3。",
+     "say": "码本 4 个码字，编号 0 到 3。",
+     "en": "The codebook has 4 codewords, IDs 0 to 3."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "现在来了一帧，它的向量是 (0.85, 0.40)。",
+   "chunks": [
+    {
+     "zh": "现在来了一帧，它的向量是 (0.85, 0.40)。",
+     "say": "现在来了一帧，它的向量是零点八五，零点四零。",
+     "en": "Now a frame arrives; its vector is (0.85, 0.40)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "量化就是找离它最近的码字。四个距离里，到 0 号的 0.36 最近。",
+   "chunks": [
+    {
+     "zh": "量化就是找离它最近的码字。四个距离里，",
+     "say": "量化就是找离它最近的码字。四个距离里，",
+     "en": "Quantizing means finding the nearest codeword. Of the four distances,"
+    },
+    {
+     "zh": "到 0 号的 0.36 最近。",
+     "say": "到 0 号的零点三六最近。",
+     "en": "0.36 to codeword 0 is the smallest."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "于是这一帧只用存一个整数：0。解码时查表，取回码字 (0.5, 0.5)。",
+   "chunks": [
+    {
+     "zh": "于是这一帧只用存一个整数：0。解码时查表，",
+     "say": "于是这一帧只用存一个整数：0。解码时查表，",
+     "en": "So this frame stores just one integer: 0. To decode, look it up"
+    },
+    {
+     "zh": "取回码字 (0.5, 0.5)。",
+     "say": "取回码字零点五，零点五。",
+     "en": "and get back the codeword (0.5, 0.5)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "代价是误差：原来的点和取回的点差了 (0.35, −0.10)，长度 0.36。",
+   "chunks": [
+    {
+     "zh": "代价是误差：",
+     "say": "代价是误差：",
+     "en": "The price is error:"
+    },
+    {
+     "zh": "原来的点和取回的点差了 (0.35, −0.10)，",
+     "say": "原来的点和取回的点差了零点三五，负零点一零，",
+     "en": "the original and retrieved points differ by (0.35, −0.10),"
+    },
+    {
+     "zh": "长度 0.36。",
+     "say": "长度零点三六。",
+     "en": "length 0.36."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "想更准，就把码本做大、码字排得更密。可每多记 1 个比特，码本就要翻一倍。",
+   "chunks": [
+    {
+     "zh": "想更准，就把码本做大、码字排得更密。",
+     "say": "想更准，就把码本做大、码字排得更密。",
+     "en": "For more precision, make the codebook bigger, with codewords packed tighter."
+    },
+    {
+     "zh": "可每多记 1 个比特，码本就要翻一倍。",
+     "say": "可每多记 1 个比特，码本就要翻一倍。",
+     "en": "But every extra bit doubles the codebook."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "精度要求一高，一张码本会大到存不下，也学不动。",
+   "chunks": [
+    {
+     "zh": "精度要求一高，一张码本会大到存不下，也学不动。",
+     "say": "精度要求一高，一张码本会大到存不下，也学不动。",
+     "en": "With high precision, one codebook gets too big to store or to train."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "常见误解：codec 码就是音素或拼音。不是，码字是训练出来的，没人给它们起名字。",
+   "chunks": [
+    {
+     "zh": "常见误解：codec 码就是音素或拼音。不是，",
+     "say": "常见误解：codec 码就是音素或拼音。不是，",
+     "en": "A common misconception: codec codes are phonemes or pinyin. They're not;"
+    },
+    {
+     "zh": "码字是训练出来的，没人给它们起名字。",
+     "say": "码字是训练出来的，没人给它们起名字。",
+     "en": "codewords are learned, and nobody gives them names."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "解决办法：不指望一张表一步到位，而是用好几张小表，一层一层补。",
+   "chunks": [
+    {
+     "zh": "解决办法：不指望一张表一步到位，而是用好几张小表，",
+     "say": "解决办法：不指望一张表一步到位，而是用好几张小表，",
+     "en": "The fix: don't expect one table to do it all; use several small tables"
+    },
+    {
+     "zh": "一层一层补。",
+     "say": "一层一层补。",
+     "en": "and correct layer by layer."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 1 层量化后剩下的误差 (0.35, −0.10)，叫残差。",
+   "chunks": [
+    {
+     "zh": "第 1 层量化后剩下的误差 (0.35, −0.10)，叫残差。",
+     "say": "第 1 层量化后剩下的误差，零点三五，负零点一零，叫残差。",
+     "en": "The error left after layer 1, (0.35, −0.10), is called the residual."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 2 层的码本更细、更小，专门量化这个残差。",
+   "chunks": [
+    {
+     "zh": "第 2 层的码本更细、更小，专门量化这个残差。",
+     "say": "第 2 层的码本更细、更小，专门量化这个残差。",
+     "en": "Layer 2's codebook is finer and smaller, and quantizes just this residual."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "离它最近的是 3 号：(0.25, −0.25)。",
+   "chunks": [
+    {
+     "zh": "离它最近的是 3 号：(0.25, −0.25)。",
+     "say": "离它最近的是 3 号：零点二五，负零点二五。",
+     "en": "The nearest is codeword 3: (0.25, −0.25)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "新残差是 (0.10, 0.15)，长度从 0.36 降到 0.18。",
+   "chunks": [
+    {
+     "zh": "新残差是 (0.10, 0.15)，长度从 0.36 降到 0.18。",
+     "say": "新残差是零点一零，零点一五，长度从零点三六降到零点一八。",
+     "en": "The new residual is (0.10, 0.15); its length drops from 0.36 to 0.18."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第 3 层的码本再小一圈，取 0 号 (0.1, 0.1)，剩下 (0.00, 0.05)，长度只有 0.05。",
+   "chunks": [
+    {
+     "zh": "第 3 层的码本再小一圈，取 0 号 (0.1, 0.1)，",
+     "say": "第 3 层的码本再小一圈，取 0 号，零点一，零点一，",
+     "en": "Layer 3's codebook is smaller again; take codeword 0, (0.1, 0.1),"
+    },
+    {
+     "zh": "剩下 (0.00, 0.05)，长度只有 0.05。",
+     "say": "剩下零，零点零五，长度只有零点零五。",
+     "en": "leaving (0.00, 0.05), a length of only 0.05."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "解码时，把每层取回的码字首尾相接加起来。",
+   "chunks": [
+    {
+     "zh": "解码时，把每层取回的码字首尾相接加起来。",
+     "say": "解码时，把每层取回的码字首尾相接加起来。",
+     "en": "To decode, add up the codewords from each layer, tip to tail."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "得到 (0.85, 0.35)，和原来的 (0.85, 0.40) 只差 0.05。",
+   "chunks": [
+    {
+     "zh": "得到 (0.85, 0.35)，",
+     "say": "得到零点八五，零点三五，",
+     "en": "We get (0.85, 0.35),"
+    },
+    {
+     "zh": "和原来的 (0.85, 0.40) 只差 0.05。",
+     "say": "和原来的零点八五，零点四零，只差零点零五。",
+     "en": "only 0.05 away from the original (0.85, 0.40)."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这一帧现在存 3 个编号：0、3、0。",
+   "chunks": [
+    {
+     "zh": "这一帧现在存 3 个编号：0、3、0。",
+     "say": "这一帧现在存 3 个编号：0、3、0。",
+     "en": "This frame now stores 3 IDs: 0, 3, 0."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "三张表各 4 行，一共只存 12 个码字，却能拼出 4 × 4 × 4 = 64 种组合。",
+   "chunks": [
+    {
+     "zh": "三张表各 4 行，一共只存 12 个码字，",
+     "say": "三张表各 4 行，一共只存 12 个码字，",
+     "en": "Three tables of 4 rows store only 12 codewords,"
+    },
+    {
+     "zh": "却能拼出 4 × 4 × 4 = 64 种组合。",
+     "say": "却能拼出 4 乘 4 乘 4，等于 64 种组合。",
+     "en": "yet they combine into 4 × 4 × 4 = 64 options."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这就叫残差向量量化，缩写 RVQ。前面的层粗，管大轮廓；后面的层细，补细节。",
+   "chunks": [
+    {
+     "zh": "这就叫残差向量量化，缩写 RVQ。前面的层粗，",
+     "say": "这就叫残差向量量化，缩写 RVQ。前面的层粗，",
+     "en": "This is residual vector quantization, RVQ. Early layers are coarse"
+    },
+    {
+     "zh": "管大轮廓；后面的层细，补细节。",
+     "say": "管大轮廓；后面的层细，补细节。",
+     "en": "and capture the outline; later layers are fine and add detail."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真实的 Qwen3-Omni：16 层，每层码本 2048 行。",
+   "chunks": [
+    {
+     "zh": "真实的 Qwen3-Omni：16 层，每层码本 2048 行。",
+     "say": "真实的 Qwen 三 Omni：16 层，每层码本 2048 行。",
+     "en": "The real Qwen3-Omni: 16 layers, each codebook with 2,048 rows."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "2048 是 2 的 11 次方，一个编号 11 比特。一帧 16 个编号，就是 176 比特。",
+   "chunks": [
+    {
+     "zh": "2048 是 2 的 11 次方，一个编号 11 比特。",
+     "say": "2048 是 2 的 11 次方，一个编号 11 比特。",
+     "en": "2,048 is 2 to the 11th, so one ID is 11 bits."
+    },
+    {
+     "zh": "一帧 16 个编号，就是 176 比特。",
+     "say": "一帧 16 个编号，就是 176 比特。",
+     "en": "16 IDs per frame is 176 bits."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "要是只用一张表，得有 2 的 176 次方行；RVQ 只要 16 × 2048 = 32768 行。",
+   "chunks": [
+    {
+     "zh": "要是只用一张表，得有 2 的 176 次方行；",
+     "say": "要是只用一张表，得有 2 的 176 次方行；",
+     "en": "A single table would need 2 to the 176th rows;"
+    },
+    {
+     "zh": "RVQ 只要 16 × 2048 = 32768 行。",
+     "say": "RVQ 只要 16 乘 2048，等于 32768 行。",
+     "en": "RVQ needs only 16 × 2048 = 32,768 rows."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "算压缩率：每秒 12.5 帧，乘 176 比特，是每秒 2200 比特。",
+   "chunks": [
+    {
+     "zh": "算压缩率：每秒 12.5 帧，乘 176 比特，",
+     "say": "算压缩率：每秒 12 点 5 帧，乘 176 比特，",
+     "en": "Compression rate: 12.5 frames per second times 176 bits"
+    },
+    {
+     "zh": "是每秒 2200 比特。",
+     "say": "是每秒 2200 比特。",
+     "en": "is 2,200 bits per second."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "原始波形每秒 24000 个点，每个 16 比特，是 384000 比特：差了约 175 倍。",
+   "chunks": [
+    {
+     "zh": "原始波形每秒 24000 个点，每个 16 比特，",
+     "say": "原始波形每秒 24000 个点，每个 16 比特，",
+     "en": "The raw waveform is 24,000 samples per second at 16 bits each,"
+    },
+    {
+     "zh": "是 384000 比特：差了约 175 倍。",
+     "say": "是 384000 比特：差了约 175 倍。",
+     "en": "384,000 bits: about 175 times more."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "上一代 Qwen2.5-Omni 的 codec 不一样：只有一层码本，大约 8 千个码字。",
+   "chunks": [
+    {
+     "zh": "上一代 Qwen2.5-Omni 的 codec 不一样：",
+     "say": "上一代 Qwen 二点五 Omni 的 codec 不一样：",
+     "en": "The previous generation, Qwen2.5-Omni, has a different codec:"
+    },
+    {
+     "zh": "只有一层码本，大约 8 千个码字。",
+     "say": "只有一层码本，大约 8 千个码字。",
+     "en": "a single codebook of about 8 thousand codewords."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "它每 20 毫秒出一个码，一秒 50 个；Qwen3-Omni 一秒 12.5 帧，每帧 16 个码。",
+   "chunks": [
+    {
+     "zh": "它每 20 毫秒出一个码，一秒 50 个；",
+     "say": "它每 20 毫秒出一个码，一秒 50 个；",
+     "en": "It emits one code every 20 ms, 50 per second;"
+    },
+    {
+     "zh": "Qwen3-Omni 一秒 12.5 帧，每帧 16 个码。",
+     "say": "Qwen 三 Omni 一秒 12 点 5 帧，每帧 16 个码。",
+     "en": "Qwen3-Omni has 12.5 frames per second, 16 codes per frame."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一层码本装下的细节有限，所以上一代后面要靠一个更重的模型把声音补全，第 6 节讲。",
+   "chunks": [
+    {
+     "zh": "一层码本装下的细节有限，",
+     "say": "一层码本装下的细节有限，",
+     "en": "One codebook holds limited detail,"
+    },
+    {
+     "zh": "所以上一代后面要靠一个更重的模型把声音补全，",
+     "say": "所以上一代后面要靠一个更重的模型把声音补全，",
+     "en": "so the previous generation relies on a heavier model afterwards to fill in the sound,"
+    },
+    {
+     "zh": "第 6 节讲。",
+     "say": "第 6 节讲。",
+     "en": "covered in section 6."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样说：codec 把波形压成离散编号；RVQ 用多层小码本逐层量化残差。",
+   "chunks": [
+    {
+     "zh": "面试这样说：codec 把波形压成离散编号；",
+     "say": "面试这样说：codec 把波形压成离散编号；",
+     "en": "In an interview: a codec compresses waveforms into discrete IDs;"
+    },
+    {
+     "zh": "RVQ 用多层小码本逐层量化残差。",
+     "say": "RVQ 用多层小码本逐层量化残差。",
+     "en": "RVQ quantizes the residual layer by layer with small codebooks."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "现在看第一步：Talker 怎么写出码。它也是一个只看左边的 Transformer，一步生成一个。",
+   "chunks": [
+    {
+     "zh": "现在看第一步：Talker 怎么写出码。",
+     "say": "现在看第一步：Talker 怎么写出码。",
+     "en": "Now step one: how the Talker writes codes."
+    },
+    {
+     "zh": "它也是一个只看左边的 Transformer，一步生成一个。",
+     "say": "它也是一个只看左边的 Transformer，一步生成一个。",
+     "en": "It's also a left-only (causal) Transformer that generates one at a time."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen2.5-Omni 的 Talker 有 24 层，宽 896；比 Thinker 的 28 层、宽 3584 小得多。",
+   "chunks": [
+    {
+     "zh": "Qwen2.5-Omni 的 Talker 有 24 层，宽 896；",
+     "say": "Qwen 二点五 Omni 的 Talker 有 24 层，宽 896；",
+     "en": "Qwen2.5-Omni's Talker has 24 layers, width 896;"
+    },
+    {
+     "zh": "比 Thinker 的 28 层、宽 3584 小得多。",
+     "say": "比 Thinker 的 28 层、宽 3584 小得多。",
+     "en": "much smaller than the Thinker's 28 layers at width 3,584."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "它叫双轨：每一步同时吃两条轨道的信息。",
+   "chunks": [
+    {
+     "zh": "它叫双轨：每一步同时吃两条轨道的信息。",
+     "say": "它叫双轨：每一步同时吃两条轨道的信息。",
+     "en": "It's called dual-track: each step takes in information from two tracks."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "文字轨：Thinker 写出的下一个字，带两样东西：最后一层的隐状态，和这个字自己的词向量。",
+   "chunks": [
+    {
+     "zh": "文字轨：Thinker 写出的下一个字，带两样东西：",
+     "say": "文字轨：Thinker 写出的下一个字，带两样东西：",
+     "en": "Text track: the next token the Thinker wrote brings two things:"
+    },
+    {
+     "zh": "最后一层的隐状态，和这个字自己的词向量。",
+     "say": "最后一层的隐状态，和这个字自己的词向量。",
+     "en": "its last-layer hidden state, and the token's own embedding."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "语音轨：Talker 上一步刚生成的码，比如 417，查表变成一个向量。",
+   "chunks": [
+    {
+     "zh": "语音轨：Talker 上一步刚生成的码，比如 417，",
+     "say": "语音轨：Talker 上一步刚生成的码，比如 417，",
+     "en": "Speech track: the code the Talker just produced, say 417,"
+    },
+    {
+     "zh": "查表变成一个向量。",
+     "say": "查表变成一个向量。",
+     "en": "is looked up as a vector."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "三个向量都是 3584 维，直接相加。",
+   "chunks": [
+    {
+     "zh": "三个向量都是 3584 维，直接相加。",
+     "say": "三个向量都是 3584 维，直接相加。",
+     "en": "All three vectors are 3,584-dimensional and simply added."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再用一个线性层压到 896 维，送进 Talker。",
+   "chunks": [
+    {
+     "zh": "再用一个线性层压到 896 维，送进 Talker。",
+     "say": "再用一个线性层压到 896 维，送进 Talker。",
+     "en": "A linear layer squeezes the sum to 896 dims and feeds it to the Talker."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Talker 输出一张分数表，从 8448 个候选里挑出下一个码。",
+   "chunks": [
+    {
+     "zh": "Talker 输出一张分数表，",
+     "say": "Talker 输出一张分数表，",
+     "en": "The Talker outputs a table of scores"
+    },
+    {
+     "zh": "从 8448 个候选里挑出下一个码。",
+     "say": "从 8448 个候选里挑出下一个码。",
+     "en": "and picks the next code from 8,448 candidates."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么要隐状态？说话得提前定下语气，而文字是一个字一个字出来的。",
+   "chunks": [
+    {
+     "zh": "为什么要隐状态？说话得提前定下语气，",
+     "say": "为什么要隐状态？说话得提前定下语气，",
+     "en": "Why the hidden state? Speech needs its tone decided in advance,"
+    },
+    {
+     "zh": "而文字是一个字一个字出来的。",
+     "say": "而文字是一个字一个字出来的。",
+     "en": "but text comes out one token at a time."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "隐状态里带着整句话的态度，文字还没写完，Talker 就能用上。",
+   "chunks": [
+    {
+     "zh": "隐状态里带着整句话的态度，文字还没写完，",
+     "say": "隐状态里带着整句话的态度，文字还没写完，",
+     "en": "The hidden state carries the sentence's attitude; before the text is finished,"
+    },
+    {
+     "zh": "Talker 就能用上。",
+     "say": "Talker 就能用上。",
+     "en": "the Talker can already use it."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "还要字本身，是因为隐状态按意思排，不按读音排。",
+   "chunks": [
+    {
+     "zh": "还要字本身，是因为隐状态按意思排，不按读音排。",
+     "say": "还要字本身，是因为隐状态按意思排，不按读音排。",
+     "en": "The token itself is needed because hidden states are arranged by meaning, not sound."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "比如「高兴」和「开心」意思很近，隐状态可能挨在一起，可读音完全不同。",
+   "chunks": [
+    {
+     "zh": "比如「高兴」和「开心」意思很近，",
+     "say": "比如高兴和开心意思很近，",
+     "en": "For example, \"gaoxing\" and \"kaixin\" (happy, glad) mean nearly the same,"
+    },
+    {
+     "zh": "隐状态可能挨在一起，可读音完全不同。",
+     "say": "隐状态可能挨在一起，可读音完全不同。",
+     "en": "so their hidden states may sit close, yet they sound completely different."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "给它确切的字，读音才不会念错。这两条理由都写在技术报告里。",
+   "chunks": [
+    {
+     "zh": "给它确切的字，读音才不会念错。",
+     "say": "给它确切的字，读音才不会念错。",
+     "en": "Giving it the exact token keeps the pronunciation right."
+    },
+    {
+     "zh": "这两条理由都写在技术报告里。",
+     "say": "这两条理由都写在技术报告里。",
+     "en": "Both reasons are stated in the technical report."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "节奏是这样的：每一步读进一个文字位置，同时吐出一个码。",
+   "chunks": [
+    {
+     "zh": "节奏是这样的：每一步读进一个文字位置，",
+     "say": "节奏是这样的：每一步读进一个文字位置，",
+     "en": "The rhythm: each step reads in one text position"
+    },
+    {
+     "zh": "同时吐出一个码。",
+     "say": "同时吐出一个码。",
+     "en": "and emits one code."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "字读完了，先放一个结束标记，之后文字轨一直填占位的空白，Talker 接着说。",
+   "chunks": [
+    {
+     "zh": "字读完了，先放一个结束标记，",
+     "say": "字读完了，先放一个结束标记，",
+     "en": "When the text runs out, an end marker goes in first;"
+    },
+    {
+     "zh": "之后文字轨一直填占位的空白，Talker 接着说。",
+     "say": "之后文字轨一直填占位的空白，Talker 接着说。",
+     "en": "after that the text track is filled with padding, and the Talker keeps talking."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一直说到 Talker 自己输出结束码为止。",
+   "chunks": [
+    {
+     "zh": "一直说到 Talker 自己输出结束码为止。",
+     "say": "一直说到 Talker 自己输出结束码为止。",
+     "en": "It keeps going until the Talker itself outputs an end code."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一个字往往要念好几个码。报告说，这样训练不需要字和声音逐字对齐的标注，数据好准备得多。",
+   "chunks": [
+    {
+     "zh": "一个字往往要念好几个码。报告说，",
+     "say": "一个字往往要念好几个码。报告说，",
+     "en": "One token usually takes several codes to say. The report notes"
+    },
+    {
+     "zh": "这样训练不需要字和声音逐字对齐的标注，",
+     "say": "这样训练不需要字和声音逐字对齐的标注，",
+     "en": "this training needs no word-level alignment between text and audio,"
+    },
+    {
+     "zh": "数据好准备得多。",
+     "say": "数据好准备得多。",
+     "en": "which makes data much easier to prepare."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "那音色由谁定？Talker 管说什么、怎么说；具体是谁的声音，在还原波形时用说话人向量和一段参考声音来定。",
+   "chunks": [
+    {
+     "zh": "那音色由谁定？Talker 管说什么、怎么说；",
+     "say": "那音色由谁定？Talker 管说什么、怎么说；",
+     "en": "Who decides the voice? The Talker handles what to say and how;"
+    },
+    {
+     "zh": "具体是谁的声音，",
+     "say": "具体是谁的声音，",
+     "en": "whose voice it is"
+    },
+    {
+     "zh": "在还原波形时用说话人向量和一段参考声音来定。",
+     "say": "在还原波形时用说话人向量和一段参考声音来定。",
+     "en": "is set during waveform synthesis by a speaker vector and a reference audio."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen3-Omni 的 Talker 改了很多。先看大小：它是 MoE，总参数 3B，每个 token 只激活 0.3B。",
+   "chunks": [
+    {
+     "zh": "Qwen3-Omni 的 Talker 改了很多。先看大小：",
+     "say": "Qwen 三 Omni 的 Talker 改了很多。先看大小：",
+     "en": "Qwen3-Omni's Talker changed a lot. First, its size:"
+    },
+    {
+     "zh": "它是 MoE，总参数 3B，每个 token 只激活 0.3B。",
+     "say": "它是 MoE，总参数 30 亿，每个 token 只激活 3 亿。",
+     "en": "it's an MoE with 3B total parameters, only 0.3B active per token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "20 层，宽 1024；每层 128 个专家，每个 token 只用其中 6 个。",
+   "chunks": [
+    {
+     "zh": "20 层，宽 1024；每层 128 个专家，",
+     "say": "20 层，宽 1024；每层 128 个专家，",
+     "en": "20 layers, width 1,024; 128 experts per layer,"
+    },
+    {
+     "zh": "每个 token 只用其中 6 个。",
+     "say": "每个 token 只用其中 6 个。",
+     "en": "of which each token uses only 6."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第一个变化：文字轨不再用 Thinker 的隐状态，只用字的词向量。",
+   "chunks": [
+    {
+     "zh": "第一个变化：文字轨不再用 Thinker 的隐状态，",
+     "say": "第一个变化：文字轨不再用 Thinker 的隐状态，",
+     "en": "Change one: the text track no longer uses the Thinker's hidden state,"
+    },
+    {
+     "zh": "只用字的词向量。",
+     "say": "只用字的词向量。",
+     "en": "only the token embedding."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "报告给的理由：对文字来说，编号和词向量的信息是等价的，隐状态没多给什么。",
+   "chunks": [
+    {
+     "zh": "报告给的理由：对文字来说，",
+     "say": "报告给的理由：对文字来说，",
+     "en": "The report's reason: for text,"
+    },
+    {
+     "zh": "编号和词向量的信息是等价的，隐状态没多给什么。",
+     "say": "编号和词向量的信息是等价的，隐状态没多给什么。",
+     "en": "the ID and its embedding carry the same information; the hidden state adds little."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "好处是解耦：Thinker 写出的字，可以先经过检索、函数调用、安全过滤，再交给 Talker 念。",
+   "chunks": [
+    {
+     "zh": "好处是解耦：Thinker 写出的字，",
+     "say": "好处是解耦：Thinker 写出的字，",
+     "en": "The benefit is decoupling: text the Thinker writes"
+    },
+    {
+     "zh": "可以先经过检索、函数调用、安全过滤，",
+     "say": "可以先经过检索、函数调用、安全过滤，",
+     "en": "can go through retrieval, function calling and safety filters"
+    },
+    {
+     "zh": "再交给 Talker 念。",
+     "say": "再交给 Talker 念。",
+     "en": "before the Talker reads it out."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Thinker 和 Talker 还能用各自的系统提示：一个管说什么，一个管用什么声音、什么腔调说。",
+   "chunks": [
+    {
+     "zh": "Thinker 和 Talker 还能用各自的系统提示：",
+     "say": "Thinker 和 Talker 还能用各自的系统提示：",
+     "en": "The Thinker and Talker can also have separate system prompts:"
+    },
+    {
+     "zh": "一个管说什么，一个管用什么声音、什么腔调说。",
+     "say": "一个管说什么，一个管用什么声音、什么腔调说。",
+     "en": "one for what to say, one for which voice and tone."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "但对输入里的声音和画面，Talker 仍然读 Thinker 中间一层的隐状态，比如做语音翻译时保住原说话人的语气。",
+   "chunks": [
+    {
+     "zh": "但对输入里的声音和画面，",
+     "say": "但对输入里的声音和画面，",
+     "en": "But for audio and video in the input,"
+    },
+    {
+     "zh": "Talker 仍然读 Thinker 中间一层的隐状态，",
+     "say": "Talker 仍然读 Thinker 中间一层的隐状态，",
+     "en": "the Talker still reads hidden states from a middle Thinker layer,"
+    },
+    {
+     "zh": "比如做语音翻译时保住原说话人的语气。",
+     "say": "比如做语音翻译时保住原说话人的语气。",
+     "en": "for example to keep the original speaker's tone in speech translation."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二个变化：每一步要出一整帧，16 个码。",
+   "chunks": [
+    {
+     "zh": "第二个变化：每一步要出一整帧，16 个码。",
+     "say": "第二个变化：每一步要出一整帧，16 个码。",
+     "en": "Change two: each step must output a whole frame, 16 codes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "主干每步只预测第 0 层的码：从 3072 个候选里挑，其中 2048 个是码字，其余是特殊标记。",
+   "chunks": [
+    {
+     "zh": "主干每步只预测第 0 层的码：从 3072 个候选里挑，",
+     "say": "主干每步只预测第 0 层的码：从 3072 个候选里挑，",
+     "en": "The backbone predicts only the layer-0 code per step, from 3,072 candidates:"
+    },
+    {
+     "zh": "其中 2048 个是码字，其余是特殊标记。",
+     "say": "其中 2048 个是码字，其余是特殊标记。",
+     "en": "2,048 are codewords, the rest special markers."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "剩下 15 层交给一个小模块，叫 MTP，多 token 预测。它只有 5 层，8000 万参数。",
+   "chunks": [
+    {
+     "zh": "剩下 15 层交给一个小模块，叫 MTP，",
+     "say": "剩下 15 层交给一个小模块，叫 MTP，",
+     "en": "The other 15 layers go to a small module called MTP,"
+    },
+    {
+     "zh": "多 token 预测。它只有 5 层，8000 万参数。",
+     "say": "多 token 预测。它只有 5 层，8000 万参数。",
+     "en": "multi-token prediction. It has just 5 layers and 80M parameters."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "MTP 拿主干最后一层的输出和第 0 层的码，一层一层往下猜：第 1 层、第 2 层，一直到第 15 层。",
+   "chunks": [
+    {
+     "zh": "MTP 拿主干最后一层的输出和第 0 层的码，",
+     "say": "MTP 拿主干最后一层的输出和第 0 层的码，",
+     "en": "MTP takes the backbone's last-layer output and the layer-0 code,"
+    },
+    {
+     "zh": "一层一层往下猜：第 1 层、第 2 层，",
+     "say": "一层一层往下猜：第 1 层、第 2 层，",
+     "en": "and predicts layer by layer: layer 1, layer 2,"
+    },
+    {
+     "zh": "一直到第 15 层。",
+     "say": "一直到第 15 层。",
+     "en": "all the way to layer 15."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "每一层有自己的输出头，一共 15 个。步数固定是 15 步，显存好预先分好，跑得快。",
+   "chunks": [
+    {
+     "zh": "每一层有自己的输出头，一共 15 个。",
+     "say": "每一层有自己的输出头，一共 15 个。",
+     "en": "Each layer has its own output head, 15 in total."
+    },
+    {
+     "zh": "步数固定是 15 步，显存好预先分好，跑得快。",
+     "say": "步数固定是 15 步，显存好预先分好，跑得快。",
+     "en": "A fixed 15 steps means memory can be reserved in advance, so it runs fast."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "下一步的输入：把这一帧 16 个码各自查表，得到 16 个向量，加在一起。",
+   "chunks": [
+    {
+     "zh": "下一步的输入：把这一帧 16 个码各自查表，",
+     "say": "下一步的输入：把这一帧 16 个码各自查表，",
+     "en": "Next step's input: look up each of this frame's 16 codes,"
+    },
+    {
+     "zh": "得到 16 个向量，加在一起。",
+     "say": "得到 16 个向量，加在一起。",
+     "en": "get 16 vectors, and add them up."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再加上下一个字的词向量，就是主干下一步的输入。",
+   "chunks": [
+    {
+     "zh": "再加上下一个字的词向量，就是主干下一步的输入。",
+     "say": "再加上下一个字的词向量，就是主干下一步的输入。",
+     "en": "Add the next token's embedding, and that's the backbone's next input."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "算一下 1 秒声音要走几步：上一代 Talker 要走 50 步，这一代的大模型只走 12.5 步。",
+   "chunks": [
+    {
+     "zh": "算一下 1 秒声音要走几步：",
+     "say": "算一下 1 秒声音要走几步：",
+     "en": "How many steps for 1 second of audio?"
+    },
+    {
+     "zh": "上一代 Talker 要走 50 步，",
+     "say": "上一代 Talker 要走 50 步，",
+     "en": "The previous Talker needs 50 steps;"
+    },
+    {
+     "zh": "这一代的大模型只走 12.5 步。",
+     "say": "这一代的大模型只走 12 点 5 步。",
+     "en": "this generation's big model needs only 12.5."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "大模型少走 4 倍的步，细节交给又小又快的 MTP。",
+   "chunks": [
+    {
+     "zh": "大模型少走 4 倍的步，细节交给又小又快的 MTP。",
+     "say": "大模型少走 4 倍的步，细节交给又小又快的 MTP。",
+     "en": "The big model takes 4× fewer steps; the details go to the small, fast MTP."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "用谁的声音，由开头的一个说话人编号决定，比如 Chelsie、Ethan、Aiden。",
+   "chunks": [
+    {
+     "zh": "用谁的声音，由开头的一个说话人编号决定，",
+     "say": "用谁的声音，由开头的一个说话人编号决定，",
+     "en": "Whose voice to use is set by a speaker ID at the start,"
+    },
+    {
+     "zh": "比如 Chelsie、Ethan、Aiden。",
+     "say": "比如 Chelsie、Ethan、Aiden。",
+     "en": "such as Chelsie, Ethan, Aiden."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样说：主干每 80 毫秒预测第 0 层码，MTP 补齐剩下 15 层；文字只读词向量。",
+   "chunks": [
+    {
+     "zh": "面试这样说：主干每 80 毫秒预测第 0 层码，",
+     "say": "面试这样说：主干每 80 毫秒预测第 0 层码，",
+     "en": "In an interview: the backbone predicts the layer-0 code every 80 ms,"
+    },
+    {
+     "zh": "MTP 补齐剩下 15 层；文字只读词向量。",
+     "say": "MTP 补齐剩下 15 层；文字只读词向量。",
+     "en": "MTP fills in the other 15 layers; text is read only as embeddings."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二步：把码还原成波形。先看上一代，分两段：码先变 mel 图，mel 图再变波形。",
+   "chunks": [
+    {
+     "zh": "第二步：把码还原成波形。先看上一代，分两段：",
+     "say": "第二步：把码还原成波形。先看上一代，分两段：",
+     "en": "Step two: turning codes back into a waveform. The previous generation has two stages:"
+    },
+    {
+     "zh": "码先变 mel 图，mel 图再变波形。",
+     "say": "码先变 mel 图，mel 图再变波形。",
+     "en": "codes become a mel spectrogram, then the mel becomes a waveform."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "mel 图前两集见过：横轴时间，纵轴频率，颜色越亮能量越大。",
+   "chunks": [
+    {
+     "zh": "mel 图前两集见过：横轴时间，纵轴频率，",
+     "say": "mel 图前两集见过：横轴时间，纵轴频率，",
+     "en": "You saw mel spectrograms earlier: time across, frequency up,"
+    },
+    {
+     "zh": "颜色越亮能量越大。",
+     "say": "颜色越亮能量越大。",
+     "en": "brighter means more energy."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这里每 10 毫秒一列，每列 80 个数。",
+   "chunks": [
+    {
+     "zh": "这里每 10 毫秒一列，每列 80 个数。",
+     "say": "这里每 10 毫秒一列，每列 80 个数。",
+     "en": "Here there's one column every 10 ms, 80 numbers per column."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "码一秒 50 个，mel 一秒 100 列：所以每个码先复制一遍，正好对上两列。",
+   "chunks": [
+    {
+     "zh": "码一秒 50 个，mel 一秒 100 列：",
+     "say": "码一秒 50 个，mel 一秒 100 列：",
+     "en": "Codes come at 50 per second, mel at 100 columns per second:"
+    },
+    {
+     "zh": "所以每个码先复制一遍，正好对上两列。",
+     "say": "所以每个码先复制一遍，正好对上两列。",
+     "en": "so each code is repeated once to line up with two columns."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "码变 mel 用的是 DiT，一个专门做扩散生成的 Transformer；训练方法叫流匹配。",
+   "chunks": [
+    {
+     "zh": "码变 mel 用的是 DiT，",
+     "say": "码变 mel 用的是 DiT，",
+     "en": "Codes become mel through a DiT,"
+    },
+    {
+     "zh": "一个专门做扩散生成的 Transformer；",
+     "say": "一个专门做扩散生成的 Transformer；",
+     "en": "a Transformer built for diffusion generation;"
+    },
+    {
+     "zh": "训练方法叫流匹配。",
+     "say": "训练方法叫流匹配。",
+     "en": "it's trained with flow matching."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "流匹配的想法：从一团纯噪声出发，模型告诉每个点该往哪走、走多快。",
+   "chunks": [
+    {
+     "zh": "流匹配的想法：从一团纯噪声出发，",
+     "say": "流匹配的想法：从一团纯噪声出发，",
+     "en": "The idea of flow matching: start from pure noise,"
+    },
+    {
+     "zh": "模型告诉每个点该往哪走、走多快。",
+     "say": "模型告诉每个点该往哪走、走多快。",
+     "en": "and the model tells each point which way to move and how fast."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "在玩具平面上看：每个位置都有一个速度箭头，指向数据该在的地方。",
+   "chunks": [
+    {
+     "zh": "在玩具平面上看：每个位置都有一个速度箭头，",
+     "say": "在玩具平面上看：每个位置都有一个速度箭头，",
+     "en": "On a toy plane: every position has a velocity arrow"
+    },
+    {
+     "zh": "指向数据该在的地方。",
+     "say": "指向数据该在的地方。",
+     "en": "pointing to where the data should be."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "沿着箭头走 10 小步，噪声就变成了数据。",
+   "chunks": [
+    {
+     "zh": "沿着箭头走 10 小步，噪声就变成了数据。",
+     "say": "沿着箭头走 10 小步，噪声就变成了数据。",
+     "en": "Follow the arrows for 10 small steps and the noise becomes data."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真实里，每个点是一整张 mel 图。码在这里当条件：它告诉 DiT，这一段该念什么。",
+   "chunks": [
+    {
+     "zh": "真实里，每个点是一整张 mel 图。码在这里当条件：",
+     "say": "真实里，每个点是一整张 mel 图。码在这里当条件：",
+     "en": "In reality each point is a whole mel spectrogram. The codes act as the condition:"
+    },
+    {
+     "zh": "它告诉 DiT，这一段该念什么。",
+     "say": "它告诉 DiT，这一段该念什么。",
+     "en": "they tell the DiT what this stretch should say."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "接着 BigVGAN 声码器把 mel 变成波形：每一列 mel 变成 240 个采样点。",
+   "chunks": [
+    {
+     "zh": "接着 BigVGAN 声码器把 mel 变成波形：",
+     "say": "接着 BigVGAN 声码器把 mel 变成波形：",
+     "en": "Then the BigVGAN vocoder turns mel into a waveform:"
+    },
+    {
+     "zh": "每一列 mel 变成 240 个采样点。",
+     "say": "每一列 mel 变成 240 个采样点。",
+     "en": "each mel column becomes 240 samples."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一秒 100 列，乘 240，正好 24000 个点。",
+   "chunks": [
+    {
+     "zh": "一秒 100 列，乘 240，正好 24000 个点。",
+     "say": "一秒 100 列，乘 240，正好 24000 个点。",
+     "en": "100 columns per second times 240 is exactly 24,000 samples."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "怎么做到边说边放？把码分成一块一块，每块只看前 2 块和后 1 块，一共 4 块。",
+   "chunks": [
+    {
+     "zh": "怎么做到边说边放？把码分成一块一块，",
+     "say": "怎么做到边说边放？把码分成一块一块，",
+     "en": "How does it play while speaking? Codes are split into blocks,"
+    },
+    {
+     "zh": "每块只看前 2 块和后 1 块，一共 4 块。",
+     "say": "每块只看前 2 块和后 1 块，一共 4 块。",
+     "en": "and each block sees only 2 blocks back and 1 ahead, 4 blocks in all."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "后 1 块就是麻烦所在：要合成当前这块，得先等下一块的码生成出来。",
+   "chunks": [
+    {
+     "zh": "后 1 块就是麻烦所在：要合成当前这块，",
+     "say": "后 1 块就是麻烦所在：要合成当前这块，",
+     "en": "The block ahead is the trouble: to synthesize the current block,"
+    },
+    {
+     "zh": "得先等下一块的码生成出来。",
+     "say": "得先等下一块的码生成出来。",
+     "en": "you must wait for the next block's codes to be generated."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "而且扩散要走 10 步，每一步都要把 DiT 完整跑一遍，计算量不小。",
+   "chunks": [
+    {
+     "zh": "而且扩散要走 10 步，每一步都要把 DiT 完整跑一遍，",
+     "say": "而且扩散要走 10 步，每一步都要把 DiT 完整跑一遍，",
+     "en": "And diffusion takes 10 steps, each a full pass through the DiT,"
+    },
+    {
+     "zh": "计算量不小。",
+     "say": "计算量不小。",
+     "en": "which is a lot of compute."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen3-Omni 把这一套换成一个轻量的因果卷积网络，叫 Code2Wav，大约 2 亿参数。",
+   "chunks": [
+    {
+     "zh": "Qwen3-Omni 把这一套换成一个轻量的因果卷积网络，",
+     "say": "Qwen 三 Omni 把这一套换成一个轻量的因果卷积网络，",
+     "en": "Qwen3-Omni replaces all this with a lightweight causal convolutional network"
+    },
+    {
+     "zh": "叫 Code2Wav，大约 2 亿参数。",
+     "say": "叫 Code2Wav，大约 2 亿参数。",
+     "en": "called Code2Wav, about 200M parameters."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "因果的意思：只看左边已经出现的帧，从不等右边。",
+   "chunks": [
+    {
+     "zh": "因果的意思：只看左边已经出现的帧，从不等右边。",
+     "say": "因果的意思：只看左边已经出现的帧，从不等右边。",
+     "en": "Causal: it only looks left at frames that already exist, never waiting for the right."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "为什么能这么简单？16 层码已经把细节记全了，用不着扩散再去补。",
+   "chunks": [
+    {
+     "zh": "为什么能这么简单？16 层码已经把细节记全了，",
+     "say": "为什么能这么简单？16 层码已经把细节记全了，",
+     "en": "Why can it be this simple? The 16 code layers already hold all the detail,"
+    },
+    {
+     "zh": "用不着扩散再去补。",
+     "say": "用不着扩散再去补。",
+     "en": "so there's no need for diffusion to fill it in."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "先把一帧的 16 个码各自查表，取平均，得到一个向量。",
+   "chunks": [
+    {
+     "zh": "先把一帧的 16 个码各自查表，取平均，",
+     "say": "先把一帧的 16 个码各自查表，取平均，",
+     "en": "First look up each of a frame's 16 codes and average them"
+    },
+    {
+     "zh": "得到一个向量。",
+     "say": "得到一个向量。",
+     "en": "into one vector."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "再过 8 层只看左边的 Transformer，最多往回看 72 帧，大约 5.8 秒。",
+   "chunks": [
+    {
+     "zh": "再过 8 层只看左边的 Transformer，",
+     "say": "再过 8 层只看左边的 Transformer，",
+     "en": "Then pass through an 8-layer left-only Transformer"
+    },
+    {
+     "zh": "最多往回看 72 帧，大约 5.8 秒。",
+     "say": "最多往回看 72 帧，大约 5 点 8 秒。",
+     "en": "that looks back at most 72 frames, about 5.8 seconds."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "然后一路上采样：一帧变 2 个、4 个，再乘 8、乘 5、乘 4、乘 3。",
+   "chunks": [
+    {
+     "zh": "然后一路上采样：一帧变 2 个、4 个，",
+     "say": "然后一路上采样：一帧变 2 个、4 个，",
+     "en": "Then upsample all the way: one frame becomes 2, then 4,"
+    },
+    {
+     "zh": "再乘 8、乘 5、乘 4、乘 3。",
+     "say": "再乘 8、乘 5、乘 4、乘 3。",
+     "en": "then times 8, times 5, times 4, times 3."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "2×2×8×5×4×3 等于 1920：一帧正好变成 1920 个采样点，也就是 80 毫秒。",
+   "chunks": [
+    {
+     "zh": "2×2×8×5×4×3 等于 1920：",
+     "say": "2 乘 2 乘 8 乘 5 乘 4 乘 3，等于 1920：",
+     "en": "2 × 2 × 8 × 5 × 4 × 3 = 1,920:"
+    },
+    {
+     "zh": "一帧正好变成 1920 个采样点，也就是 80 毫秒。",
+     "say": "一帧正好变成 1920 个采样点，也就是 80 毫秒。",
+     "en": "one frame becomes exactly 1,920 samples, which is 80 ms."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "所以 Talker 每吐出一帧，马上就能变成 80 毫秒的声音，不用等后面。",
+   "chunks": [
+    {
+     "zh": "所以 Talker 每吐出一帧，",
+     "say": "所以 Talker 每吐出一帧，",
+     "en": "So every frame the Talker emits"
+    },
+    {
+     "zh": "马上就能变成 80 毫秒的声音，不用等后面。",
+     "say": "马上就能变成 80 毫秒的声音，不用等后面。",
+     "en": "immediately becomes 80 ms of sound, without waiting for what follows."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "报告说，这样计算量少得多，音质反而比基于 DiT 的方案还好。",
+   "chunks": [
+    {
+     "zh": "报告说，这样计算量少得多，",
+     "say": "报告说，这样计算量少得多，",
+     "en": "The report says this needs far less compute,"
+    },
+    {
+     "zh": "音质反而比基于 DiT 的方案还好。",
+     "say": "音质反而比基于 DiT 的方案还好。",
+     "en": "and the audio quality is even better than the DiT-based approach."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "把两代放在一起对比一下。",
+   "chunks": [
+    {
+     "zh": "把两代放在一起对比一下。",
+     "say": "把两代放在一起对比一下。",
+     "en": "Let's compare the two generations side by side."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "一句话：上一代靠后面的扩散补细节；这一代把细节都放进码里，后面就能又轻又快。",
+   "chunks": [
+    {
+     "zh": "一句话：上一代靠后面的扩散补细节；",
+     "say": "一句话：上一代靠后面的扩散补细节；",
+     "en": "In one line: the previous generation relies on diffusion afterwards for detail;"
+    },
+    {
+     "zh": "这一代把细节都放进码里，后面就能又轻又快。",
+     "say": "这一代把细节都放进码里，后面就能又轻又快。",
+     "en": "this one puts the detail into the codes, so what follows can be light and fast."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "真实对话里，最在乎的是首包延迟：你说完话，多久能听到第一声。",
+   "chunks": [
+    {
+     "zh": "真实对话里，最在乎的是首包延迟：你说完话，",
+     "say": "真实对话里，最在乎的是首包延迟：你说完话，",
+     "en": "In real conversation what matters most is first-packet latency: after you finish speaking,"
+    },
+    {
+     "zh": "多久能听到第一声。",
+     "say": "多久能听到第一声。",
+     "en": "how long until you hear the first sound."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Qwen3-Omni 报告给的理论值是 234 毫秒。拆开看，时间花在哪。",
+   "chunks": [
+    {
+     "zh": "Qwen3-Omni 报告给的理论值是 234 毫秒。拆开看，",
+     "say": "Qwen 三 Omni 报告给的理论值是 234 毫秒。拆开看，",
+     "en": "Qwen3-Omni's report gives a theoretical 234 ms. Let's break down"
+    },
+    {
+     "zh": "时间花在哪。",
+     "say": "时间花在哪。",
+     "en": "where the time goes."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "72 毫秒：处理最后一段输入，过音频和画面编码器。",
+   "chunks": [
+    {
+     "zh": "72 毫秒：处理最后一段输入，过音频和画面编码器。",
+     "say": "72 毫秒：处理最后一段输入，过音频和画面编码器。",
+     "en": "72 ms: processing the last chunk of input through the audio and vision encoders."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "88 毫秒：Thinker 写出第一个字。",
+   "chunks": [
+    {
+     "zh": "88 毫秒：Thinker 写出第一个字。",
+     "say": "88 毫秒：Thinker 写出第一个字。",
+     "en": "88 ms: the Thinker writes its first token."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "57 毫秒：Talker 拿到它，出第一帧的第 0 层码。",
+   "chunks": [
+    {
+     "zh": "57 毫秒：Talker 拿到它，出第一帧的第 0 层码。",
+     "say": "57 毫秒：Talker 拿到它，出第一帧的第 0 层码。",
+     "en": "57 ms: the Talker takes it and outputs the first frame's layer-0 code."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "14 毫秒：MTP 补齐剩下 15 层；3 毫秒：Code2Wav 把这一帧变成声音。",
+   "chunks": [
+    {
+     "zh": "14 毫秒：MTP 补齐剩下 15 层；3 毫秒：",
+     "say": "14 毫秒：MTP 补齐剩下 15 层；3 毫秒：",
+     "en": "14 ms: MTP fills in the other 15 layers; 3 ms:"
+    },
+    {
+     "zh": "Code2Wav 把这一帧变成声音。",
+     "say": "Code2Wav 把这一帧变成声音。",
+     "en": "Code2Wav turns this frame into sound."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "加起来 72 + 88 + 57 + 14 + 3 = 234 毫秒。输入里有视频时是 547 毫秒。",
+   "chunks": [
+    {
+     "zh": "加起来 72 + 88 + 57 + 14 + 3 = 234 毫秒。",
+     "say": "加起来 72 加 88 加 57 加 14 加 3，等于 234 毫秒。",
+     "en": "Adding up: 72 + 88 + 57 + 14 + 3 = 234 ms."
+    },
+    {
+     "zh": "输入里有视频时是 547 毫秒。",
+     "say": "输入里有视频时是 547 毫秒。",
+     "en": "With video in the input it's 547 ms."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "能这么快，还靠一个流水线技巧：Thinker 预填完一段输入，Talker 立刻拿去预填，Thinker 同时处理下一段。",
+   "chunks": [
+    {
+     "zh": "能这么快，还靠一个流水线技巧：",
+     "say": "能这么快，还靠一个流水线技巧：",
+     "en": "It's this fast thanks to a pipelining trick too:"
+    },
+    {
+     "zh": "Thinker 预填完一段输入，Talker 立刻拿去预填，",
+     "say": "Thinker 预填完一段输入，Talker 立刻拿去预填，",
+     "en": "once the Thinker prefills a chunk of input, the Talker prefills it right away,"
+    },
+    {
+     "zh": "Thinker 同时处理下一段。",
+     "say": "Thinker 同时处理下一段。",
+     "en": "while the Thinker moves on to the next chunk."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "开口之后还得跟得上：每 80 毫秒的声音，生成必须在 80 毫秒内做完。",
+   "chunks": [
+    {
+     "zh": "开口之后还得跟得上：每 80 毫秒的声音，",
+     "say": "开口之后还得跟得上：每 80 毫秒的声音，",
+     "en": "After it starts talking it must keep up: every 80 ms of audio"
+    },
+    {
+     "zh": "生成必须在 80 毫秒内做完。",
+     "say": "生成必须在 80 毫秒内做完。",
+     "en": "has to be generated within 80 ms."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "生成用时除以播放时长，叫实时率 RTF。报告里单路是 0.47，小于 1 就不会卡顿。",
+   "chunks": [
+    {
+     "zh": "生成用时除以播放时长，叫实时率 RTF。",
+     "say": "生成用时除以播放时长，叫实时率 RTF。",
+     "en": "Generation time divided by playback time is the real-time factor, RTF."
+    },
+    {
+     "zh": "报告里单路是 0.47，小于 1 就不会卡顿。",
+     "say": "报告里单路是零点四七，小于 1 就不会卡顿。",
+     "en": "The report gives 0.47 for a single stream; below 1 means no stalling."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "上一代为什么慢一截：DiT 要等后一块的码，还要走 10 步扩散，第一声出来得晚。",
+   "chunks": [
+    {
+     "zh": "上一代为什么慢一截：DiT 要等后一块的码，",
+     "say": "上一代为什么慢一截：DiT 要等后一块的码，",
+     "en": "Why the previous generation is slower: the DiT waits for the next block's codes"
+    },
+    {
+     "zh": "还要走 10 步扩散，第一声出来得晚。",
+     "say": "还要走 10 步扩散，第一声出来得晚。",
+     "en": "and runs 10 diffusion steps, so the first sound comes later."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样说：首包延迟是一条串行的链：编码、Thinker 首字、Talker 首帧、MTP、解码，一项都省不掉。",
+   "chunks": [
+    {
+     "zh": "面试这样说：首包延迟是一条串行的链：",
+     "say": "面试这样说：首包延迟是一条串行的链：",
+     "en": "In an interview: first-packet latency is a serial chain:"
+    },
+    {
+     "zh": "编码、Thinker 首字、Talker 首帧、MTP、解码，",
+     "say": "编码、Thinker 首字、Talker 首帧、MTP、解码，",
+     "en": "encoding, Thinker's first token, Talker's first frame, MTP, decoding;"
+    },
+    {
+     "zh": "一项都省不掉。",
+     "say": "一项都省不掉。",
+     "en": "none of them can be skipped."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "Talker 怎么训？Qwen3-Omni 分四步。",
+   "chunks": [
+    {
+     "zh": "Talker 怎么训？Qwen3-Omni 分四步。",
+     "say": "Talker 怎么训？Qwen 三 Omni 分四步。",
+     "en": "How is the Talker trained? Qwen3-Omni uses four stages."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第一步：用数亿条带多模态上下文的语音数据，让它学会从表示到语音的单调对应。",
+   "chunks": [
+    {
+     "zh": "第一步：用数亿条带多模态上下文的语音数据，",
+     "say": "第一步：用数亿条带多模态上下文的语音数据，",
+     "en": "Stage one: hundreds of millions of speech samples with multimodal context"
+    },
+    {
+     "zh": "让它学会从表示到语音的单调对应。",
+     "say": "让它学会从表示到语音的单调对应。",
+     "en": "teach it a monotonic mapping from representations to speech."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第二步：用高质量数据继续预训练，减少第一步噪声数据带来的幻觉，同时练长上下文。",
+   "chunks": [
+    {
+     "zh": "第二步：用高质量数据继续预训练，",
+     "say": "第二步：用高质量数据继续预训练，",
+     "en": "Stage two: continued pretraining on high-quality data"
+    },
+    {
+     "zh": "减少第一步噪声数据带来的幻觉，同时练长上下文。",
+     "say": "减少第一步噪声数据带来的幻觉，同时练长上下文。",
+     "en": "reduces hallucinations from stage one's noisy data, and trains long context."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第三步：用多语言的好坏语音配对做 DPO，让生成更稳定。",
+   "chunks": [
+    {
+     "zh": "第三步：用多语言的好坏语音配对做 DPO，",
+     "say": "第三步：用多语言的好坏语音配对做 DPO，",
+     "en": "Stage three: DPO on multilingual pairs of good and bad speech"
+    },
+    {
+     "zh": "让生成更稳定。",
+     "say": "让生成更稳定。",
+     "en": "makes generation more stable."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "第四步：说话人微调，学会特定的声音，更自然，也更好控制。",
+   "chunks": [
+    {
+     "zh": "第四步：说话人微调，学会特定的声音，更自然，",
+     "say": "第四步：说话人微调，学会特定的声音，更自然，",
+     "en": "Stage four: speaker fine-tuning learns specific voices, more natural"
+    },
+    {
+     "zh": "也更好控制。",
+     "say": "也更好控制。",
+     "en": "and easier to control."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "上一代是三步：续写、DPO、说话人微调；DPO 的打分看字错率和停顿错误。",
+   "chunks": [
+    {
+     "zh": "上一代是三步：续写、DPO、说话人微调；",
+     "say": "上一代是三步：续写、DPO、说话人微调；",
+     "en": "The previous generation had three: continuation, DPO, speaker fine-tuning;"
+    },
+    {
+     "zh": "DPO 的打分看字错率和停顿错误。",
+     "say": "DPO 的打分看字错率和停顿错误。",
+     "en": "its DPO reward looked at word error rate and pause errors."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "这对你将来微调 Omni 有什么用？先分清要改的是哪一块。",
+   "chunks": [
+    {
+     "zh": "这对你将来微调 Omni 有什么用？",
+     "say": "这对你将来微调 Omni 有什么用？",
+     "en": "What does this mean when you fine-tune Omni later?"
+    },
+    {
+     "zh": "先分清要改的是哪一块。",
+     "say": "先分清要改的是哪一块。",
+     "en": "First, be clear which part you're changing."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "只想改回答的内容和风格，通常只动 Thinker。Qwen3-Omni 的 Talker 读的是字的词向量，新回答照样能念出来。",
+   "chunks": [
+    {
+     "zh": "只想改回答的内容和风格，通常只动 Thinker。",
+     "say": "只想改回答的内容和风格，通常只动 Thinker。",
+     "en": "To change only what the answers say and their style, you usually touch only the Thinker."
+    },
+    {
+     "zh": "Qwen3-Omni 的 Talker 读的是字的词向量，",
+     "say": "Qwen 三 Omni 的 Talker 读的是字的词向量，",
+     "en": "Qwen3-Omni's Talker reads token embeddings,"
+    },
+    {
+     "zh": "新回答照样能念出来。",
+     "say": "新回答照样能念出来。",
+     "en": "so new answers can still be read out."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "想换声音、换腔调，才需要动 Talker，就像报告里的说话人微调。",
+   "chunks": [
+    {
+     "zh": "想换声音、换腔调，才需要动 Talker，",
+     "say": "想换声音、换腔调，才需要动 Talker，",
+     "en": "Only to change voice or tone do you need to touch the Talker,"
+    },
+    {
+     "zh": "就像报告里的说话人微调。",
+     "say": "就像报告里的说话人微调。",
+     "en": "like the speaker fine-tuning in the report."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "codec 的编解码器一般冻住：它定义了每个码是什么意思，一改，Talker 学过的码就对不上了。",
+   "chunks": [
+    {
+     "zh": "codec 的编解码器一般冻住：",
+     "say": "codec 的编解码器一般冻住：",
+     "en": "The codec's encoder and decoder are usually frozen:"
+    },
+    {
+     "zh": "它定义了每个码是什么意思，一改，",
+     "say": "它定义了每个码是什么意思，一改，",
+     "en": "they define what each code means; change them"
+    },
+    {
+     "zh": "Talker 学过的码就对不上了。",
+     "say": "Talker 学过的码就对不上了。",
+     "en": "and the codes the Talker learned no longer match."
+    }
+   ]
+  },
+  {
+   "kind": "say",
+   "zh": "面试这样说：Thinker 定说什么，Talker 定怎么说，codec 定每个码代表什么声音。",
+   "chunks": [
+    {
+     "zh": "面试这样说：Thinker 定说什么，Talker 定怎么说，",
+     "say": "面试这样说：Thinker 定说什么，Talker 定怎么说，",
+     "en": "In an interview: the Thinker decides what to say, the Talker how to say it,"
+    },
+    {
+     "zh": "codec 定每个码代表什么声音。",
+     "say": "codec 定每个码代表什么声音。",
+     "en": "and the codec decides what sound each code stands for."
+    }
+   ]
+  },
+  {
+   "kind": "end_title",
+   "zh": "记住这几点",
+   "chunks": [
+    {
+     "zh": "记住这几点",
+     "say": "记住这几点。",
+     "en": "Key takeaways"
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "波形一秒 24000 个数，太长：先用 codec 压成整数编号",
+   "chunks": [
+    {
+     "zh": "波形一秒 24000 个数，太长：",
+     "say": "波形一秒 24000 个数，太长：",
+     "en": "A waveform is 24,000 numbers per second, too long:"
+    },
+    {
+     "zh": "先用 codec 压成整数编号",
+     "say": "先用 codec 压成整数编号。",
+     "en": "compress it into integer IDs with a codec first."
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "RVQ：多层小码本逐层量化残差；Qwen3-Omni 是 16 层 × 2048",
+   "chunks": [
+    {
+     "zh": "RVQ：多层小码本逐层量化残差；",
+     "say": "RVQ：多层小码本逐层量化残差；",
+     "en": "RVQ: small codebooks quantize the residual layer by layer;"
+    },
+    {
+     "zh": "Qwen3-Omni 是 16 层 × 2048",
+     "say": "Qwen 三 Omni 是 16 层乘 2048。",
+     "en": "Qwen3-Omni uses 16 layers × 2048."
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "Qwen2.5-Omni 双轨：隐状态 + 字 + 上一个码，相加后出下一个码",
+   "chunks": [
+    {
+     "zh": "Qwen2.5-Omni 双轨：隐状态 + 字 + 上一个码，",
+     "say": "Qwen 二点五 Omni 双轨：隐状态加字加上一个码，",
+     "en": "Qwen2.5-Omni dual-track: hidden state + token + previous code,"
+    },
+    {
+     "zh": "相加后出下一个码",
+     "say": "相加后出下一个码。",
+     "en": "summed to produce the next code."
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "Qwen3-Omni：主干每 80 毫秒出第 0 层码，MTP 补齐 15 层",
+   "chunks": [
+    {
+     "zh": "Qwen3-Omni：主干每 80 毫秒出第 0 层码，",
+     "say": "Qwen 三 Omni：主干每 80 毫秒出第 0 层码，",
+     "en": "Qwen3-Omni: the backbone outputs the layer-0 code every 80 ms,"
+    },
+    {
+     "zh": "MTP 补齐 15 层",
+     "say": "MTP 补齐 15 层。",
+     "en": "and MTP fills in 15 layers."
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "还原波形：上一代 DiT + BigVGAN；这一代只看左边的卷积",
+   "chunks": [
+    {
+     "zh": "还原波形：上一代 DiT + BigVGAN；",
+     "say": "还原波形：上一代 DiT 加 BigVGAN；",
+     "en": "Waveform synthesis: DiT + BigVGAN before;"
+    },
+    {
+     "zh": "这一代只看左边的卷积",
+     "say": "这一代只看左边的卷积。",
+     "en": "a left-only convolutional network now."
+    }
+   ]
+  },
+  {
+   "kind": "end_item",
+   "zh": "首包 234 毫秒 = 72 + 88 + 57 + 14 + 3",
+   "chunks": [
+    {
+     "zh": "首包 234 毫秒 = 72 + 88 + 57 + 14 + 3",
+     "say": "首包 234 毫秒，等于 72 加 88 加 57 加 14 加 3。",
+     "en": "First packet 234 ms = 72 + 88 + 57 + 14 + 3."
+    }
+   ]
+  }
+ ]
+}

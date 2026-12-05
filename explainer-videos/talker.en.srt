@@ -1,0 +1,1044 @@
+1
+00:00:00,050 --> 00:00:05,038
+How Omni models speak | Talker · audio codec
+
+2
+00:00:05,058 --> 00:00:09,685
+Residual vector quantization · streaming speech synthesis
+
+3
+00:00:10,517 --> 00:00:15,624
+The last two episodes covered how Omni sees and hears. This one covers the other half:
+
+4
+00:00:15,644 --> 00:00:17,963
+how it speaks.
+
+5
+00:00:17,983 --> 00:00:21,922
+First, the division of labor: the Thinker is the brain; it understands the input
+
+6
+00:00:21,942 --> 00:00:24,730
+and writes the answer one token at a time.
+
+7
+00:00:24,750 --> 00:00:27,912
+The Talker is the mouth: it takes what the Thinker gives it
+
+8
+00:00:27,932 --> 00:00:30,263
+and turns the answer into sound.
+
+9
+00:00:30,283 --> 00:00:32,997
+Let's listen to a sample clip:
+
+10
+00:00:36,150 --> 00:00:40,321
+Inside a computer this sound is a sequence of numbers, called a waveform:
+
+11
+00:00:40,341 --> 00:00:43,497
+each number is the air pressure at one instant.
+
+12
+00:00:43,517 --> 00:00:49,541
+Omni outputs 24 kHz audio: 24,000 numbers per second,
+
+13
+00:00:49,561 --> 00:00:51,330
+called samples.
+
+14
+00:00:51,350 --> 00:00:56,601
+This 2.3-second sentence is about 55,000 numbers.
+
+15
+00:00:56,850 --> 00:01:00,463
+Here's the problem: a language model emits one token per step.
+
+16
+00:01:00,483 --> 00:01:06,530
+If each step emitted one sample, 1 second of audio would take 24,000 steps.
+
+17
+00:01:06,550 --> 00:01:11,114
+The Thinker writes only a few dozen tokens per second. Generating like that,
+
+18
+00:01:11,134 --> 00:01:13,863
+there's no way to keep up with real-time speech.
+
+19
+00:01:13,883 --> 00:01:17,890
+Another difficulty: samples are continuous decimals,
+
+20
+00:01:17,910 --> 00:01:22,165
+while language models are good at picking an ID from a vocabulary.
+
+21
+00:01:22,417 --> 00:01:24,359
+So first we need a way
+
+22
+00:01:24,379 --> 00:01:29,497
+to compress sound into few tokens that are integer IDs.
+
+23
+00:01:29,517 --> 00:01:33,771
+The thing that does this is an audio codec. The IDs it produces
+
+24
+00:01:33,791 --> 00:01:36,830
+are called speech tokens, or codec codes.
+
+25
+00:01:36,850 --> 00:01:40,859
+The whole path has three steps: the Talker writes speech tokens;
+
+26
+00:01:40,879 --> 00:01:45,363
+a decoder turns them back into a waveform; the speaker plays it.
+
+27
+00:01:45,383 --> 00:01:49,083
+We'll cover the codec first, then walk through these three steps,
+
+28
+00:01:49,103 --> 00:01:52,256
+and keep Qwen2.5-Omni and
+
+29
+00:01:52,276 --> 00:01:55,855
+Qwen3-Omni apart: where the two generations differ.
+
+30
+00:01:56,617 --> 00:01:58,741
+Start with the codec's encoder:
+
+31
+00:01:58,761 --> 00:02:04,130
+it turns each short slice of sound into a vector; the slice is called a frame.
+
+32
+00:02:04,150 --> 00:02:08,226
+Qwen3-Omni's output codec cuts a frame every 80 ms,
+
+33
+00:02:08,246 --> 00:02:10,530
+12.5 frames per second.
+
+34
+00:02:10,550 --> 00:02:15,516
+At 24 kHz, 80 ms is 1,920 samples,
+
+35
+00:02:15,536 --> 00:02:18,163
+and they get compressed into one vector.
+
+36
+00:02:18,183 --> 00:02:25,038
+But a vector is still decimals. Turning it into an integer ID takes a codebook.
+
+37
+00:02:25,283 --> 00:02:30,615
+A codebook is a learned table of vectors: each row is a codeword,
+
+38
+00:02:30,635 --> 00:02:33,197
+and the row number is its ID.
+
+39
+00:02:33,217 --> 00:02:37,959
+Toy example: the vector has only 2 dimensions, a point on a plane.
+
+40
+00:02:37,979 --> 00:02:41,563
+The codebook has 4 codewords, IDs 0 to 3.
+
+41
+00:02:41,583 --> 00:02:47,597
+Now a frame arrives; its vector is (0.85, 0.40).
+
+42
+00:02:47,617 --> 00:02:52,001
+Quantizing means finding the nearest codeword. Of the four distances,
+
+43
+00:02:52,021 --> 00:02:55,264
+0.36 to codeword 0 is the smallest.
+
+44
+00:02:55,617 --> 00:03:00,448
+So this frame stores just one integer: 0. To decode, look it up
+
+45
+00:03:00,468 --> 00:03:04,197
+and get back the codeword (0.5, 0.5).
+
+46
+00:03:04,217 --> 00:03:05,669
+The price is error:
+
+47
+00:03:05,689 --> 00:03:10,496
+the original and retrieved points differ by (0.35, −0.10),
+
+48
+00:03:10,516 --> 00:03:12,663
+length 0.36.
+
+49
+00:03:12,683 --> 00:03:16,724
+For more precision, make the codebook bigger, with codewords packed tighter.
+
+50
+00:03:16,744 --> 00:03:21,263
+But every extra bit doubles the codebook.
+
+51
+00:03:21,283 --> 00:03:27,363
+With high precision, one codebook gets too big to store or to train.
+
+52
+00:03:27,383 --> 00:03:31,662
+A common misconception: codec codes are phonemes or pinyin. They're not;
+
+53
+00:03:31,682 --> 00:03:36,591
+codewords are learned, and nobody gives them names.
+
+54
+00:03:37,850 --> 00:03:43,309
+The fix: don't expect one table to do it all; use several small tables
+
+55
+00:03:43,329 --> 00:03:45,263
+and correct layer by layer.
+
+56
+00:03:45,283 --> 00:03:52,263
+The error left after layer 1, (0.35, −0.10), is called the residual.
+
+57
+00:03:52,283 --> 00:03:57,463
+Layer 2's codebook is finer and smaller, and quantizes just this residual.
+
+58
+00:03:57,483 --> 00:04:02,430
+The nearest is codeword 3: (0.25, −0.25).
+
+59
+00:04:02,450 --> 00:04:08,663
+The new residual is (0.10, 0.15); its length drops from 0.36 to 0.18.
+
+60
+00:04:08,683 --> 00:04:14,309
+Layer 3's codebook is smaller again; take codeword 0, (0.1, 0.1),
+
+61
+00:04:14,329 --> 00:04:19,380
+leaving (0.00, 0.05), a length of only 0.05.
+
+62
+00:04:19,617 --> 00:04:24,083
+To decode, add up the codewords from each layer, tip to tail.
+
+63
+00:04:25,417 --> 00:04:28,454
+We get (0.85, 0.35),
+
+64
+00:04:28,474 --> 00:04:33,530
+only 0.05 away from the original (0.85, 0.40).
+
+65
+00:04:33,550 --> 00:04:37,863
+This frame now stores 3 IDs: 0, 3, 0.
+
+66
+00:04:37,883 --> 00:04:42,031
+Three tables of 4 rows store only 12 codewords,
+
+67
+00:04:42,051 --> 00:04:47,230
+yet they combine into 4 × 4 × 4 = 64 options.
+
+68
+00:04:47,250 --> 00:04:52,938
+This is residual vector quantization, RVQ. Early layers are coarse
+
+69
+00:04:52,958 --> 00:04:57,247
+and capture the outline; later layers are fine and add detail.
+
+70
+00:04:57,483 --> 00:05:03,497
+The real Qwen3-Omni: 16 layers, each codebook with 2,048 rows.
+
+71
+00:05:03,517 --> 00:05:08,256
+2,048 is 2 to the 11th, so one ID is 11 bits.
+
+72
+00:05:08,276 --> 00:05:12,930
+16 IDs per frame is 176 bits.
+
+73
+00:05:12,950 --> 00:05:17,753
+A single table would need 2 to the 176th rows;
+
+74
+00:05:17,773 --> 00:05:23,663
+RVQ needs only 16 × 2048 = 32,768 rows.
+
+75
+00:05:23,683 --> 00:05:28,491
+Compression rate: 12.5 frames per second times 176 bits
+
+76
+00:05:28,511 --> 00:05:31,197
+is 2,200 bits per second.
+
+77
+00:05:31,217 --> 00:05:36,034
+The raw waveform is 24,000 samples per second at 16 bits each,
+
+78
+00:05:36,054 --> 00:05:41,598
+384,000 bits: about 175 times more.
+
+79
+00:05:41,850 --> 00:05:45,420
+The previous generation, Qwen2.5-Omni, has a different codec:
+
+80
+00:05:45,440 --> 00:05:49,497
+a single codebook of about 8 thousand codewords.
+
+81
+00:05:49,517 --> 00:05:53,485
+It emits one code every 20 ms, 50 per second;
+
+82
+00:05:53,505 --> 00:05:58,663
+Qwen3-Omni has 12.5 frames per second, 16 codes per frame.
+
+83
+00:05:58,683 --> 00:06:01,346
+One codebook holds limited detail,
+
+84
+00:06:01,366 --> 00:06:06,042
+so the previous generation relies on a heavier model afterwards to fill in the sound,
+
+85
+00:06:06,062 --> 00:06:07,797
+covered in section 6.
+
+86
+00:06:07,817 --> 00:06:12,113
+In an interview: a codec compresses waveforms into discrete IDs;
+
+87
+00:06:12,133 --> 00:06:16,373
+RVQ quantizes the residual layer by layer with small codebooks.
+
+88
+00:06:17,117 --> 00:06:20,801
+Now step one: how the Talker writes codes.
+
+89
+00:06:20,821 --> 00:06:26,063
+It's also a left-only (causal) Transformer that generates one at a time.
+
+90
+00:06:26,083 --> 00:06:31,379
+Qwen2.5-Omni's Talker has 24 layers, width 896;
+
+91
+00:06:31,399 --> 00:06:36,469
+much smaller than the Thinker's 28 layers at width 3,584.
+
+92
+00:06:36,817 --> 00:06:40,830
+It's called dual-track: each step takes in information from two tracks.
+
+93
+00:06:40,850 --> 00:06:45,370
+Text track: the next token the Thinker wrote brings two things:
+
+94
+00:06:45,390 --> 00:06:50,463
+its last-layer hidden state, and the token's own embedding.
+
+95
+00:06:50,483 --> 00:06:55,449
+Speech track: the code the Talker just produced, say 417,
+
+96
+00:06:55,469 --> 00:06:58,030
+is looked up as a vector.
+
+97
+00:06:58,050 --> 00:07:02,630
+All three vectors are 3,584-dimensional and simply added.
+
+98
+00:07:02,650 --> 00:07:07,897
+A linear layer squeezes the sum to 896 dims and feeds it to the Talker.
+
+99
+00:07:07,917 --> 00:07:10,325
+The Talker outputs a table of scores
+
+100
+00:07:10,345 --> 00:07:14,302
+and picks the next code from 8,448 candidates.
+
+101
+00:07:14,550 --> 00:07:18,762
+Why the hidden state? Speech needs its tone decided in advance,
+
+102
+00:07:18,782 --> 00:07:22,063
+but text comes out one token at a time.
+
+103
+00:07:22,083 --> 00:07:26,776
+The hidden state carries the sentence's attitude; before the text is finished,
+
+104
+00:07:26,796 --> 00:07:28,897
+the Talker can already use it.
+
+105
+00:07:28,917 --> 00:07:34,963
+The token itself is needed because hidden states are arranged by meaning, not sound.
+
+106
+00:07:34,983 --> 00:07:37,733
+For example, "gaoxing" and "kaixin" (happy, glad) mean nearly the same,
+
+107
+00:07:37,753 --> 00:07:42,597
+so their hidden states may sit close, yet they sound completely different.
+
+108
+00:07:42,617 --> 00:07:46,231
+Giving it the exact token keeps the pronunciation right.
+
+109
+00:07:46,251 --> 00:07:49,870
+Both reasons are stated in the technical report.
+
+110
+00:07:50,117 --> 00:07:54,159
+The rhythm: each step reads in one text position
+
+111
+00:07:54,179 --> 00:07:56,463
+and emits one code.
+
+112
+00:07:56,483 --> 00:07:59,216
+When the text runs out, an end marker goes in first;
+
+113
+00:07:59,236 --> 00:08:04,297
+after that the text track is filled with padding, and the Talker keeps talking.
+
+114
+00:08:04,317 --> 00:08:08,063
+It keeps going until the Talker itself outputs an end code.
+
+115
+00:08:08,083 --> 00:08:11,749
+One token usually takes several codes to say. The report notes
+
+116
+00:08:11,769 --> 00:08:15,421
+this training needs no word-level alignment between text and audio,
+
+117
+00:08:15,441 --> 00:08:17,830
+which makes data much easier to prepare.
+
+118
+00:08:17,850 --> 00:08:22,365
+Who decides the voice? The Talker handles what to say and how;
+
+119
+00:08:22,385 --> 00:08:24,213
+whose voice it is
+
+120
+00:08:24,233 --> 00:08:29,600
+is set during waveform synthesis by a speaker vector and a reference audio.
+
+121
+00:08:30,350 --> 00:08:34,957
+Qwen3-Omni's Talker changed a lot. First, its size:
+
+122
+00:08:34,977 --> 00:08:41,197
+it's an MoE with 3B total parameters, only 0.3B active per token.
+
+123
+00:08:41,217 --> 00:08:46,277
+20 layers, width 1,024; 128 experts per layer,
+
+124
+00:08:46,297 --> 00:08:49,474
+of which each token uses only 6.
+
+125
+00:08:50,317 --> 00:08:54,548
+Change one: the text track no longer uses the Thinker's hidden state,
+
+126
+00:08:54,568 --> 00:08:56,797
+only the token embedding.
+
+127
+00:08:56,817 --> 00:08:59,947
+The report's reason: for text,
+
+128
+00:08:59,967 --> 00:09:06,082
+the ID and its embedding carry the same information; the hidden state adds little.
+
+129
+00:09:06,317 --> 00:09:09,513
+The benefit is decoupling: text the Thinker writes
+
+130
+00:09:09,533 --> 00:09:13,698
+can go through retrieval, function calling and safety filters
+
+131
+00:09:13,718 --> 00:09:15,797
+before the Talker reads it out.
+
+132
+00:09:15,817 --> 00:09:19,120
+The Thinker and Talker can also have separate system prompts:
+
+133
+00:09:19,140 --> 00:09:24,763
+one for what to say, one for which voice and tone.
+
+134
+00:09:24,783 --> 00:09:27,324
+But for audio and video in the input,
+
+135
+00:09:27,344 --> 00:09:30,709
+the Talker still reads hidden states from a middle Thinker layer,
+
+136
+00:09:30,729 --> 00:09:34,896
+for example to keep the original speaker's tone in speech translation.
+
+137
+00:09:35,450 --> 00:09:40,663
+Change two: each step must output a whole frame, 16 codes.
+
+138
+00:09:40,683 --> 00:09:46,018
+The backbone predicts only the layer-0 code per step, from 3,072 candidates:
+
+139
+00:09:46,038 --> 00:09:50,963
+2,048 are codewords, the rest special markers.
+
+140
+00:09:50,983 --> 00:09:55,387
+The other 15 layers go to a small module called MTP,
+
+141
+00:09:55,407 --> 00:10:00,997
+multi-token prediction. It has just 5 layers and 80M parameters.
+
+142
+00:10:01,017 --> 00:10:05,009
+MTP takes the backbone's last-layer output and the layer-0 code,
+
+143
+00:10:05,029 --> 00:10:08,804
+and predicts layer by layer: layer 1, layer 2,
+
+144
+00:10:08,824 --> 00:10:11,354
+all the way to layer 15.
+
+145
+00:10:13,517 --> 00:10:17,455
+Each layer has its own output head, 15 in total.
+
+146
+00:10:17,475 --> 00:10:23,610
+A fixed 15 steps means memory can be reserved in advance, so it runs fast.
+
+147
+00:10:24,450 --> 00:10:28,941
+Next step's input: look up each of this frame's 16 codes,
+
+148
+00:10:28,961 --> 00:10:32,931
+get 16 vectors, and add them up.
+
+149
+00:10:33,483 --> 00:10:39,375
+Add the next token's embedding, and that's the backbone's next input.
+
+150
+00:10:40,117 --> 00:10:42,763
+How many steps for 1 second of audio?
+
+151
+00:10:42,783 --> 00:10:45,233
+The previous Talker needs 50 steps;
+
+152
+00:10:45,253 --> 00:10:48,897
+this generation's big model needs only 12.5.
+
+153
+00:10:48,917 --> 00:10:54,663
+The big model takes 4× fewer steps; the details go to the small, fast MTP.
+
+154
+00:10:54,683 --> 00:10:59,200
+Whose voice to use is set by a speaker ID at the start,
+
+155
+00:10:59,220 --> 00:11:05,336
+such as Chelsie, Ethan, Aiden.
+
+156
+00:11:05,583 --> 00:11:10,239
+In an interview: the backbone predicts the layer-0 code every 80 ms,
+
+157
+00:11:10,259 --> 00:11:15,605
+MTP fills in the other 15 layers; text is read only as embeddings.
+
+158
+00:11:16,350 --> 00:11:21,754
+Step two: turning codes back into a waveform. The previous generation has two stages:
+
+159
+00:11:21,774 --> 00:11:25,930
+codes become a mel spectrogram, then the mel becomes a waveform.
+
+160
+00:11:25,950 --> 00:11:30,339
+You saw mel spectrograms earlier: time across, frequency up,
+
+161
+00:11:30,359 --> 00:11:32,930
+brighter means more energy.
+
+162
+00:11:32,950 --> 00:11:37,330
+Here there's one column every 10 ms, 80 numbers per column.
+
+163
+00:11:37,350 --> 00:11:40,837
+Codes come at 50 per second, mel at 100 columns per second:
+
+164
+00:11:40,857 --> 00:11:45,934
+so each code is repeated once to line up with two columns.
+
+165
+00:11:46,183 --> 00:11:48,246
+Codes become mel through a DiT,
+
+166
+00:11:48,266 --> 00:11:51,399
+a Transformer built for diffusion generation;
+
+167
+00:11:51,419 --> 00:11:54,097
+it's trained with flow matching.
+
+168
+00:11:54,117 --> 00:11:58,110
+The idea of flow matching: start from pure noise,
+
+169
+00:11:58,130 --> 00:12:02,887
+and the model tells each point which way to move and how fast.
+
+170
+00:12:03,150 --> 00:12:08,040
+On a toy plane: every position has a velocity arrow
+
+171
+00:12:08,060 --> 00:12:10,730
+pointing to where the data should be.
+
+172
+00:12:10,750 --> 00:12:15,879
+Follow the arrows for 10 small steps and the noise becomes data.
+
+173
+00:12:19,250 --> 00:12:24,174
+In reality each point is a whole mel spectrogram. The codes act as the condition:
+
+174
+00:12:24,194 --> 00:12:27,484
+they tell the DiT what this stretch should say.
+
+175
+00:12:27,717 --> 00:12:31,458
+Then the BigVGAN vocoder turns mel into a waveform:
+
+176
+00:12:31,478 --> 00:12:35,030
+each mel column becomes 240 samples.
+
+177
+00:12:35,050 --> 00:12:41,198
+100 columns per second times 240 is exactly 24,000 samples.
+
+178
+00:12:41,450 --> 00:12:45,777
+How does it play while speaking? Codes are split into blocks,
+
+179
+00:12:45,797 --> 00:12:50,803
+and each block sees only 2 blocks back and 1 ahead, 4 blocks in all.
+
+180
+00:12:51,150 --> 00:12:55,638
+The block ahead is the trouble: to synthesize the current block,
+
+181
+00:12:55,658 --> 00:12:58,963
+you must wait for the next block's codes to be generated.
+
+182
+00:12:58,983 --> 00:13:03,913
+And diffusion takes 10 steps, each a full pass through the DiT,
+
+183
+00:13:03,933 --> 00:13:06,143
+which is a lot of compute.
+
+184
+00:13:06,883 --> 00:13:12,390
+Qwen3-Omni replaces all this with a lightweight causal convolutional network
+
+185
+00:13:12,410 --> 00:13:16,530
+called Code2Wav, about 200M parameters.
+
+186
+00:13:16,550 --> 00:13:22,397
+Causal: it only looks left at frames that already exist, never waiting for the right.
+
+187
+00:13:22,417 --> 00:13:27,368
+Why can it be this simple? The 16 code layers already hold all the detail,
+
+188
+00:13:27,388 --> 00:13:30,306
+so there's no need for diffusion to fill it in.
+
+189
+00:13:30,550 --> 00:13:34,913
+First look up each of a frame's 16 codes and average them
+
+190
+00:13:34,933 --> 00:13:37,191
+into one vector.
+
+191
+00:13:37,750 --> 00:13:40,713
+Then pass through an 8-layer left-only Transformer
+
+192
+00:13:40,733 --> 00:13:45,561
+that looks back at most 72 frames, about 5.8 seconds.
+
+193
+00:13:45,817 --> 00:13:50,193
+Then upsample all the way: one frame becomes 2, then 4,
+
+194
+00:13:50,213 --> 00:13:54,023
+then times 8, times 5, times 4, times 3.
+
+195
+00:13:56,583 --> 00:14:01,649
+2 × 2 × 8 × 5 × 4 × 3 = 1,920:
+
+196
+00:14:01,669 --> 00:14:07,582
+one frame becomes exactly 1,920 samples, which is 80 ms.
+
+197
+00:14:07,817 --> 00:14:10,058
+So every frame the Talker emits
+
+198
+00:14:10,078 --> 00:14:15,324
+immediately becomes 80 ms of sound, without waiting for what follows.
+
+199
+00:14:17,417 --> 00:14:20,010
+The report says this needs far less compute,
+
+200
+00:14:20,030 --> 00:14:23,682
+and the audio quality is even better than the DiT-based approach.
+
+201
+00:14:23,917 --> 00:14:27,238
+Let's compare the two generations side by side.
+
+202
+00:14:28,983 --> 00:14:32,345
+In one line: the previous generation relies on diffusion afterwards for detail;
+
+203
+00:14:32,365 --> 00:14:38,129
+this one puts the detail into the codes, so what follows can be light and fast.
+
+204
+00:14:38,883 --> 00:14:44,279
+In real conversation what matters most is first-packet latency: after you finish speaking,
+
+205
+00:14:44,299 --> 00:14:46,863
+how long until you hear the first sound.
+
+206
+00:14:46,883 --> 00:14:53,156
+Qwen3-Omni's report gives a theoretical 234 ms. Let's break down
+
+207
+00:14:53,176 --> 00:14:55,130
+where the time goes.
+
+208
+00:14:55,150 --> 00:15:01,830
+72 ms: processing the last chunk of input through the audio and vision encoders.
+
+209
+00:15:01,850 --> 00:15:05,897
+88 ms: the Thinker writes its first token.
+
+210
+00:15:05,917 --> 00:15:11,030
+57 ms: the Talker takes it and outputs the first frame's layer-0 code.
+
+211
+00:15:11,050 --> 00:15:15,652
+14 ms: MTP fills in the other 15 layers; 3 ms:
+
+212
+00:15:15,672 --> 00:15:19,130
+Code2Wav turns this frame into sound.
+
+213
+00:15:19,150 --> 00:15:25,624
+Adding up: 72 + 88 + 57 + 14 + 3 = 234 ms.
+
+214
+00:15:25,644 --> 00:15:29,722
+With video in the input it's 547 ms.
+
+215
+00:15:29,983 --> 00:15:32,951
+It's this fast thanks to a pipelining trick too:
+
+216
+00:15:32,971 --> 00:15:37,451
+once the Thinker prefills a chunk of input, the Talker prefills it right away,
+
+217
+00:15:37,471 --> 00:15:40,492
+while the Thinker moves on to the next chunk.
+
+218
+00:15:41,950 --> 00:15:46,401
+After it starts talking it must keep up: every 80 ms of audio
+
+219
+00:15:46,421 --> 00:15:49,830
+has to be generated within 80 ms.
+
+220
+00:15:49,850 --> 00:15:54,515
+Generation time divided by playback time is the real-time factor, RTF.
+
+221
+00:15:54,535 --> 00:15:59,663
+The report gives 0.47 for a single stream; below 1 means no stalling.
+
+222
+00:15:59,683 --> 00:16:04,133
+Why the previous generation is slower: the DiT waits for the next block's codes
+
+223
+00:16:04,153 --> 00:16:08,397
+and runs 10 diffusion steps, so the first sound comes later.
+
+224
+00:16:08,417 --> 00:16:12,706
+In an interview: first-packet latency is a serial chain:
+
+225
+00:16:12,726 --> 00:16:17,566
+encoding, Thinker's first token, Talker's first frame, MTP, decoding;
+
+226
+00:16:17,586 --> 00:16:19,922
+none of them can be skipped.
+
+227
+00:16:20,683 --> 00:16:25,130
+How is the Talker trained? Qwen3-Omni uses four stages.
+
+228
+00:16:25,150 --> 00:16:28,765
+Stage one: hundreds of millions of speech samples with multimodal context
+
+229
+00:16:28,785 --> 00:16:32,497
+teach it a monotonic mapping from representations to speech.
+
+230
+00:16:32,517 --> 00:16:35,642
+Stage two: continued pretraining on high-quality data
+
+231
+00:16:35,662 --> 00:16:41,430
+reduces hallucinations from stage one's noisy data, and trains long context.
+
+232
+00:16:41,450 --> 00:16:45,099
+Stage three: DPO on multilingual pairs of good and bad speech
+
+233
+00:16:45,119 --> 00:16:47,263
+makes generation more stable.
+
+234
+00:16:47,283 --> 00:16:52,441
+Stage four: speaker fine-tuning learns specific voices, more natural
+
+235
+00:16:52,461 --> 00:16:54,397
+and easier to control.
+
+236
+00:16:54,417 --> 00:16:59,385
+The previous generation had three: continuation, DPO, speaker fine-tuning;
+
+237
+00:16:59,405 --> 00:17:03,457
+its DPO reward looked at word error rate and pause errors.
+
+238
+00:17:03,717 --> 00:17:06,698
+What does this mean when you fine-tune Omni later?
+
+239
+00:17:06,718 --> 00:17:09,630
+First, be clear which part you're changing.
+
+240
+00:17:09,650 --> 00:17:14,292
+To change only what the answers say and their style, you usually touch only the Thinker.
+
+241
+00:17:14,312 --> 00:17:17,946
+Qwen3-Omni's Talker reads token embeddings,
+
+242
+00:17:17,966 --> 00:17:20,797
+so new answers can still be read out.
+
+243
+00:17:20,817 --> 00:17:24,639
+Only to change voice or tone do you need to touch the Talker,
+
+244
+00:17:24,659 --> 00:17:27,630
+like the speaker fine-tuning in the report.
+
+245
+00:17:27,650 --> 00:17:30,264
+The codec's encoder and decoder are usually frozen:
+
+246
+00:17:30,284 --> 00:17:33,931
+they define what each code means; change them
+
+247
+00:17:33,951 --> 00:17:37,030
+and the codes the Talker learned no longer match.
+
+248
+00:17:37,050 --> 00:17:41,783
+In an interview: the Thinker decides what to say, the Talker how to say it,
+
+249
+00:17:41,803 --> 00:17:45,312
+and the codec decides what sound each code stands for.
+
+250
+00:17:45,850 --> 00:17:47,697
+Key takeaways
+
+251
+00:17:47,717 --> 00:17:51,500
+A waveform is 24,000 numbers per second, too long:
+
+252
+00:17:51,520 --> 00:17:54,597
+compress it into integer IDs with a codec first.
+
+253
+00:17:54,617 --> 00:17:57,856
+RVQ: small codebooks quantize the residual layer by layer;
+
+254
+00:17:57,876 --> 00:18:02,130
+Qwen3-Omni uses 16 layers × 2048.
+
+255
+00:18:02,150 --> 00:18:07,456
+Qwen2.5-Omni dual-track: hidden state + token + previous code,
+
+256
+00:18:07,476 --> 00:18:09,963
+summed to produce the next code.
+
+257
+00:18:09,983 --> 00:18:15,013
+Qwen3-Omni: the backbone outputs the layer-0 code every 80 ms,
+
+258
+00:18:15,033 --> 00:18:17,663
+and MTP fills in 15 layers.
+
+259
+00:18:17,683 --> 00:18:20,990
+Waveform synthesis: DiT + BigVGAN before;
+
+260
+00:18:21,010 --> 00:18:23,830
+a left-only convolutional network now.
+
+261
+00:18:23,850 --> 00:18:30,267
+First packet 234 ms = 72 + 88 + 57 + 14 + 3.
+
